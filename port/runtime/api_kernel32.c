@@ -22,7 +22,9 @@ static gaddr cmdline_a, cmdline_w, env_a, env_w;
 
 static void build_strings(void)
 {
-    const char *cmd = "\"" GUEST_GAME_DIR "\\FEAR.exe\"";
+    char cmd[1024];                                       /* GP_ARGS: extra command line, e.g. "+runworld Worlds\\Release\\Intro" */
+    const char *extra = getenv("GP_ARGS");
+    snprintf(cmd, sizeof cmd, "\"" GUEST_GAME_DIR "\\FEAR.exe\"%s%s", extra ? " " : "", extra ? extra : "");
     cmdline_a = gp_strdup_guest(cmd);
     cmdline_w = gp_wstrdup_guest(cmd);
     /* double-NUL-terminated environment block */
@@ -592,7 +594,9 @@ static uint32_t LoadLibraryA_(gp_thread *t)
     }
     gaddr h = gp_native_module(n);
     if (h) return h;
-    gp_log("LoadLibraryA(\"%s\"): not available", n);
+    static char last[260];                                     /* PunkBuster asks again every frame */
+    if (strcmp(last, n)) gp_log("LoadLibraryA(\"%s\"): not available", n);
+    snprintf(last, sizeof last, "%s", n);
     set_error(t, ERROR_MOD_NOT_FOUND);
     return 0;
 }

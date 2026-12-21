@@ -12,7 +12,7 @@ game files and no code derived from the game.
 1. Download `FEAR-Native-macOS-ARM64.zip` from the Releases page and unzip it.
 2. Open **FEAR Native.app**. It looks for your F.E.A.R. folder and shows it in the launcher. Use **Change…** if it
    picked the wrong one or found none. The folder is the installed game (it contains `FEAR.exe` and the `.Arch00` files).
-3. Choose a resolution, and MetalFX and HDR if you want them, then press **Play**.
+3. Choose a resolution, and MetalFX upscaling if you want it, then press **Play**.
 
 The first launch converts the game on your Mac. This takes about 6 minutes, uses several GB of memory and about
 90 MB of disk space, and needs nothing installed. Later launches start straight away. The result is stored in
@@ -21,6 +21,21 @@ Your game folder is not modified.
 
 Downloaded apps with an ad-hoc signature need approval the first time: open System Settings > Privacy & Security and
 choose Open Anyway. The app is not notarized.
+
+## Graphics options
+
+The Mac version adds four options to the game's own menu, under **Options > Performance > Advanced video card options >
+Mac**. Use the mouse to pick a group on the left. Changes apply when you leave the Performance page and are saved with
+your player profile.
+
+| Option | Values | What it does |
+|---|---|---|
+| Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Darkens corners, creases and the places where objects touch. |
+| HDR Display Output (EDR) | Off, On | Shows bright lights above normal white on Apple XDR and other HDR displays. |
+| Contact-Hardening Shadows (PCSS) | Off, Low, Medium, Maximum | Shadows are sharp at the point of contact and soften with distance. Off uses the original stencil shadows. |
+| Tone Mapping | Original, GT7 | GT7 keeps detail and color in bright lights that the original clips to white. |
+
+The defaults are Medium ambient occlusion, Medium PCSS, GT7, and HDR off.
 
 ## Supported
 
@@ -36,7 +51,9 @@ choose Open Anyway. The app is not notarized.
   The cause is not found yet.
 - Separate button for Activate (doors, items) is not mapped on the controller.
 - Not tested on a Mac without Xcode; tested on one Mac only.
-- MetalFX and HDR work but have had little visual checking.
+- MetalFX and HDR have had little checking on real displays.
+- Distant buildings and water have wrong green and purple colors in the Docks level. The new graphics options do not cause it.
+- Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion.
 
 ## Build from source
 
@@ -53,6 +70,7 @@ This builds the SR recompiler, `llasm`, the runtime and the bundled converter to
 ## Credits and licences
 
 The static recompiler is SR/SRW by Roman Pauer (MIT), kept in `port/third_party/SR` with the changes this port needed.
-Controller support is based on EchoPatch by Wemino (github.com/Wemino/EchoPatch, GPL-3.0): the byte signatures used to find the game's input functions, and the default button layout, come from it. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
+Controller support is based on EchoPatch by Wemino (github.com/Wemino/EchoPatch, GPL-3.0): the byte signatures used to find the game's input functions, and the default button layout, come from it. Ambient occlusion is CORTAO, which builds on Intel's XeGTAO (both MIT). The PCSS shadows are ported from vwa-code by Andrey Proskurin and
+UnityPCSS by TheMasonX (both MIT). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
 capstone and pefile; their licences are in the app under `Contents/Resources/licenses`. See `LICENSE.md`.
 "F.E.A.R." is a trademark of its owners; this project is not affiliated with them.

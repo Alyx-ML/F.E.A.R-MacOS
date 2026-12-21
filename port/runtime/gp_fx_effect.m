@@ -963,8 +963,26 @@ static fx_shader *shader_of_value(fx_inst *e, fx_param *v, gaddr *obj)
     return sh;
 }
 
+/* the effect whose pass was applied last, for the renderer's own use of its parameters (gp_enhance.m) */
+static fx_inst *applied;
+static void gp_fx_forget(fx_inst *e) { if (applied == e) applied = NULL; }
+bool gp_fx_applied_param(const char *name, uint32_t rows, uint32_t cols, float *out)
+{
+    if (!applied) return false;
+    fx_effect *fx = applied->fx;
+    for (uint32_t i = 0; i < fx->nparams; i++) {
+        fx_param *p = &fx->params[i];
+        if (!p->name || strcmp(p->name, name)) continue;
+        if (!p->data || !numeric(p) || p->elements || p->rows < rows || p->cols < cols) return false;
+        for (uint32_t r = 0; r < rows; r++) for (uint32_t c = 0; c < cols; c++) out[r * cols + c] = getf(p, mindex(p, r, c));
+        return true;
+    }
+    return false;
+}
+
 static void apply_pass(fx_inst *e, fx_pass *ps, bool commit)
 {
+    applied = e;
     extern volatile bool gp_trace_frame_active;
     for (uint32_t i = 0; i < ps->nstates; i++) {
         fx_state *s = &ps->states[i];
@@ -1097,6 +1115,7 @@ static uint32_t ReleaseFx_(gp_thread *t)
     if (r) return r;
     fx_inst *e = inst(A(0));
     uint32_t idx = rd32(A(0) + 8);
+    gp_fx_forget(e);
     /* release textures held by parameters and the device shaders */
     for (uint32_t i = 0; i < e->fx->nparams; i++) {
         fx_param *p = &e->fx->params[i];

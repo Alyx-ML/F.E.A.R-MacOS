@@ -1,6 +1,7 @@
 /* Game controllers through SDL3 (Xbox, PlayStation, Switch and other supported pads), read by the DirectInput
    layer as one joystick. SDL is used for the gamepad subsystem only; the window and audio stay native. */
 #include "gp_gamepad.h"
+#include "gp_enhance.h"
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -221,13 +222,15 @@ void gp_pad_engine_init(const char *cache)
     if (!f) gp_fatal("%s is missing: the converted game does not have the controller hooks; convert the game again", path);
     char name[64];
     unsigned addr;
+    bool client = false;
     while (fscanf(f, "%63s %x", name, &addr) == 2) {
         if (!strcmp(name, "OnCommandOn")) addr_on_command_on = addr;
         else if (!strcmp(name, "OnCommandOff")) addr_on_command_off = addr;
         else if (!strcmp(name, "ShellVariable")) addr_shell_var = addr;
+        else if (!strcmp(name, "ClientVariable")) { gp_enh_set_client(addr); client = true; }
     }
     fclose(f);
-    if (!addr_on_command_on || !addr_on_command_off || !addr_shell_var) gp_fatal("%s is incomplete", path);
+    if (!addr_on_command_on || !addr_on_command_off || !addr_shell_var || !client) gp_fatal("%s is incomplete", path);
     engine_ready = true;
 }
 

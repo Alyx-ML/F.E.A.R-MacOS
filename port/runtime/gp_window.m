@@ -6,7 +6,9 @@
 #include "gp_api.h"
 #include "gp_win.h"
 #include "gp_window.h"
+#include "gp_present.h"
 #include "gp_gamepad.h"
+#include "gp_enhance.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -282,6 +284,55 @@ static void app_init(void)
 /* the launcher and the game share one NSApplication */
 void gp_app_init(void) { app_init(); }
 
+/* ------------------------------------------------------- pointer
+   The menus work with window messages and GetCursorPos. Both use the game's own pixels: the image is scaled to fit the
+   window (gp_present_encode), so host points are converted through the same rectangle. */
+static int32_t headless_x, headless_y;                              /* the pointer of a run without a window */
+static bool image_rect(gwin *w, double *x, double *y, double *k)
+{
+    uint32_t iw = gp_present_width, ih = gp_present_height;
+    if (!iw || !ih) client_size(w, &iw, &ih);
+    NSSize v = w->view.bounds.size;
+    if (!iw || !ih || v.width <= 0 || v.height <= 0) return false;
+    *k = fmin(v.width / iw, v.height / ih);
+    *x = (v.width - iw * *k) / 2; *y = (v.height - ih * *k) / 2;
+    return true;
+}
+/* the host pointer in game pixels, relative to the game window's client area; false outside the window */
+static bool pointer_client(int32_t *px, int32_t *py)
+{
+    if (gp_headless()) { *px = headless_x; *py = headless_y; return true; }
+    gwin *w = win(game_hwnd);
+    double x, y, k;
+    *px = *py = 0;
+    if (!w || !w->ns || !image_rect(w, &x, &y, &k)) return false;
+    NSPoint p = [w->view convertPoint:[w->ns convertPointFromScreen:NSEvent.mouseLocation] fromView:nil];
+    NSSize v = w->view.bounds.size;
+    bool inside = p.x >= 0 && p.y >= 0 && p.x < v.width && p.y < v.height;
+    if (!w->view.isFlipped) p.y = v.height - p.y;
+    *px = (int32_t)floor((p.x - x) / k); *py = (int32_t)floor((p.y - y) / k);
+    return inside;
+}
+static void pointer_message(uint32_t msg, uint32_t wheel)
+{
+    int32_t x, y;
+    if (!game_hwnd) return;
+    bool inside = pointer_client(&x, &y), release = msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP;
+    if (!inside && !release) return;                                 /* the title bar, or another window */
+    uint32_t keys = (gp_mouse_buttons[0] ? 1u : 0) | (gp_mouse_buttons[1] ? 2u : 0) | (gp_mouse_buttons[2] ? 0x10u : 0);
+    uint32_t at = ((uint32_t)y << 16) | ((uint32_t)x & 0xffff);
+    if (msg == WM_MOUSEMOVE && qtail != qhead) {                     /* Windows keeps one move message in the queue */
+        qmsg *last = &queue[(qtail - 1) % QSIZE];
+        if (last->msg == WM_MOUSEMOVE && last->hwnd == game_hwnd) { last->wparam = keys; last->lparam = at; return; }
+    }
+    post(game_hwnd, msg, keys | wheel << 16, at);
+}
+static void pointer_button(int b, bool down)
+{
+    static const uint32_t msg[3][2] = { { WM_LBUTTONUP, WM_LBUTTONDOWN }, { WM_RBUTTONUP, WM_RBUTTONDOWN }, { WM_MBUTTONUP, WM_MBUTTONDOWN } };
+    if (b >= 0 && b < 3) pointer_message(msg[b][down], 0);
+}
+
 static void handle_ns_event(NSEvent *e)
 {
     init_keys();
@@ -321,6 +372,7 @@ static void handle_ns_event(NSEvent *e)
         if ((int32_t)e.deltaX) gp_dinput_mouse(0, (uint32_t)(int32_t)e.deltaX);    /* DIMOFS_X */
         if ((int32_t)e.deltaY) gp_dinput_mouse(4, (uint32_t)(int32_t)e.deltaY);    /* DIMOFS_Y */
         pthread_mutex_unlock(&gp_input_lock);
+        pointer_message(WM_MOUSEMOVE, 0);
         break;
     case NSEventTypeLeftMouseDown: case NSEventTypeLeftMouseUp:
     case NSEventTypeRightMouseDown: case NSEventTypeRightMouseUp:
@@ -335,6 +387,7 @@ static void handle_ns_event(NSEvent *e)
         }
         static const uint8_t vk[3] = { 0x01, 0x02, 0x04 };
         if (b < 3) gp_vk_state[vk[b]] = down ? 0x80 : 0;
+        pointer_button((int)b, down);
         break;
     }
     case NSEventTypeScrollWheel:
@@ -343,36 +396,15 @@ static void handle_ns_event(NSEvent *e)
             int32_t dz = (int32_t)(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 120));
             gp_mouse_dz += dz;
             if (dz) gp_dinput_mouse(8, (uint32_t)dz);                              /* DIMOFS_Z */
+            static int32_t notches;                                                /* menus scroll by whole notches */
+            notches += dz;
+            if (abs(notches) >= 120) { int32_t n = notches / 120 * 120; notches -= n; pointer_message(WM_MOUSEWHEEL, (uint32_t)n & 0xffff); }
         }
         pthread_mutex_unlock(&gp_input_lock);
         break;
     default: break;
     }
     [NSApp sendEvent:e];
-}
-
-/* headless input script on stdin: "down <scan>" / "up <scan>" (hex or decimal) */
-static void pump_stdin(void)
-{
-    static char buf[4096];
-    static size_t len;
-    static bool nonblock;
-    if (!nonblock) { fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK); nonblock = true; }
-    ssize_t n = read(0, buf + len, sizeof buf - 1 - len);
-    if (n > 0) len += (size_t)n;
-    char *nl;
-    while ((nl = memchr(buf, '\n', len))) {
-        *nl = 0;
-        char verb[16]; unsigned scan;
-        if (sscanf(buf, "%15s %i", verb, (int *)&scan) == 2) {
-            init_keys();
-            uint32_t vk = 0;
-            for (int i = 0; i < 128; i++) if (mac_keys[i].scan == (scan & 0x7f) && mac_keys[i].extended == !!(scan & 0x80)) vk = mac_keys[i].vk;
-            key_event(vk, scan & 0x7f, scan & 0x80, !strcmp(verb, "down"), 0);
-        }
-        len -= (size_t)(nl + 1 - buf);
-        memmove(buf, nl + 1, len);
-    }
 }
 
 /* injection for the controller emulation: the same paths real host events take */
@@ -401,6 +433,7 @@ void gp_inject_mouse_button(int b, bool down)
     pthread_mutex_unlock(&gp_input_lock);
     static const uint8_t vk[3] = { 0x01, 0x02, 0x04 };
     if (b < 3) gp_vk_state[vk[b]] = down ? 0x80 : 0;
+    pointer_button(b, down);
 }
 void gp_inject_wheel(int delta)
 {
@@ -408,6 +441,48 @@ void gp_inject_wheel(int delta)
     gp_mouse_dz += delta;
     gp_dinput_mouse(8, (uint32_t)delta);
     pthread_mutex_unlock(&gp_input_lock);
+}
+
+/* headless input script on stdin: "down <scan>" / "up <scan>" (hex or decimal), "char <code>", "move <dx> <dy>",
+   "press <button>" / "release <button>" (0 left, 1 right), "cursor <x> <y>" and "click <x> <y>" (pointer position and its messages),
+   "shot <file.png>" (the back buffer), "trace" (the next frame), "enh <option> <value>" (gp_enhance.h) */
+static void pump_stdin(void)
+{
+    static char buf[4096];
+    static size_t len;
+    static bool nonblock;
+    if (!nonblock) { fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK); nonblock = true; }
+    ssize_t n = read(0, buf + len, sizeof buf - 1 - len);
+    if (n > 0) len += (size_t)n;
+    char *nl;
+    while ((nl = memchr(buf, '\n', len))) {
+        *nl = 0;
+        char verb[16], word[1024]; unsigned scan;
+        int dx, dy;
+        extern void gp_d3d9_request_shot(const char *path);
+        extern void gp_d3d9_request_trace(void);
+        if (sscanf(buf, "shot %1023[^\n]", word) == 1) gp_d3d9_request_shot(word);
+        else if (!strcmp(buf, "trace")) gp_d3d9_request_trace();
+        else if (sscanf(buf, "enh %1023s %d", word, &dx) == 2) gp_enh_override(word, dx);
+        else if (sscanf(buf, "move %d %d", &dx, &dy) == 2) gp_inject_mouse_move(dx, dy);
+        else if (sscanf(buf, "cursor %d %d", &dx, &dy) == 2) { headless_x = dx; headless_y = dy; pointer_message(WM_MOUSEMOVE, 0); }
+        else if (sscanf(buf, "click %d %d", &dx, &dy) == 2) {
+            headless_x = dx; headless_y = dy;
+            pointer_message(WM_MOUSEMOVE, 0);
+            gp_inject_mouse_button(0, true); gp_inject_mouse_button(0, false);
+        }
+        else if (sscanf(buf, "press %d", &dx) == 1) gp_inject_mouse_button(dx, true);
+        else if (sscanf(buf, "release %d", &dx) == 1) gp_inject_mouse_button(dx, false);
+        else if (sscanf(buf, "char %d", &dx) == 1) { if (game_hwnd) post(game_hwnd, WM_CHAR, (uint32_t)dx, 1); }
+        else if (sscanf(buf, "%15s %i", verb, (int *)&scan) == 2) {
+            init_keys();
+            uint32_t vk = 0;
+            for (int i = 0; i < 128; i++) if (mac_keys[i].scan == (scan & 0x7f) && mac_keys[i].extended == !!(scan & 0x80)) vk = mac_keys[i].vk;
+            key_event(vk, scan & 0x7f, scan & 0x80, !strcmp(verb, "down"), 0);
+        }
+        len -= (size_t)(nl + 1 - buf);
+        memmove(buf, nl + 1, len);
+    }
 }
 
 void gp_pump_events(void)
@@ -681,11 +756,10 @@ static uint32_t GetClassLongA_(gp_thread *t)
 static uint32_t GetCursorPos_(gp_thread *t)
 {
     (void)t;
-    int32_t x = 0, y = 0;
-    if (!gp_headless()) {
-        NSPoint p = NSEvent.mouseLocation;
-        x = (int32_t)p.x; y = (int32_t)(NSScreen.screens[0].frame.size.height - p.y);   /* Win32: origin top-left */
-    }
+    int32_t x, y;
+    pointer_client(&x, &y);
+    gwin *w = win(game_hwnd);
+    if (w) { x += w->x; y += w->y; }
     wr32(A(0), (uint32_t)x); wr32(A(0) + 4, (uint32_t)y);
     return 1;
 }
@@ -789,7 +863,14 @@ static uint32_t DestroyCursor_(gp_thread *t) { (void)t; return 1; }
 static uint32_t SetCursorPos_(gp_thread *t)
 {
     /* the game recentres the pointer for mouse look; host relative motion comes from event deltas */
-    if (!gp_headless()) CGWarpMouseCursorPosition(CGPointMake((CGFloat)(int32_t)A(0), (CGFloat)(int32_t)A(1)));
+    gwin *w = win(game_hwnd);
+    double x, y, k;
+    if (gp_headless()) { headless_x = (int32_t)A(0) - (w ? w->x : 0); headless_y = (int32_t)A(1) - (w ? w->y : 0); return 1; }
+    if (!w || !w->ns || !image_rect(w, &x, &y, &k)) return 1;
+    NSPoint p = { x + ((int32_t)A(0) - w->x + 0.5) * k, y + ((int32_t)A(1) - w->y + 0.5) * k };
+    if (!w->view.isFlipped) p.y = w->view.bounds.size.height - p.y;
+    p = [w->ns convertPointToScreen:[w->view convertPoint:p toView:nil]];
+    CGWarpMouseCursorPosition(CGPointMake(p.x, NSScreen.screens[0].frame.size.height - p.y));      /* origin top-left */
     return 1;
 }
 static uint32_t ClipCursor_(gp_thread *t)

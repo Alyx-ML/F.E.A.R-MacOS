@@ -161,7 +161,7 @@ static NSString *find_game(NSString *converter)
 }
 
 /* ------------------------------------------------------------ settings
-   MetalFX and HDR are read by the renderer from these preferences (gp_present.m). The resolution is the game's own
+   MetalFX is read by the renderer from these preferences (gp_present.m). The resolution is the game's own
    setting: it lives in the game's settings.cfg in the user folder, which is edited here. */
 static NSString *settings_cfg_path(void)
 {
@@ -197,7 +197,7 @@ static void current_resolution(int *w, int *h)
 @property (strong) NSWindow *window;
 @property (strong) NSTextField *gamePath;
 @property (strong) NSPopUpButton *resolution;
-@property (strong) NSButton *metalfx, *hdr, *playButton;
+@property (strong) NSButton *metalfx, *playButton;
 @property (copy) NSString *game;
 @property BOOL play;
 @end
@@ -273,11 +273,10 @@ static NSString *run_launcher_window(NSString *found_game)
     c.metalfx.frame = NSMakeRect(24, 156, 472, 20);
     c.metalfx.state = [d boolForKey:@"MetalFX"] ? NSControlStateValueOn : NSControlStateValueOff;
     [v addSubview:c.metalfx];
-    c.hdr = [NSButton checkboxWithTitle:@"HDR (expands bright highlights on an HDR display; the game itself is not HDR)" target:nil action:nil];
-    c.hdr.frame = NSMakeRect(24, 128, 472, 20);
-    c.hdr.state = [d boolForKey:@"HDR"] ? NSControlStateValueOn : NSControlStateValueOff;
-    [v addSubview:c.hdr];
-    NSTextField *note = label(@"Controller: plug in or pair an Xbox or PlayStation controller before you press Play. Its buttons are in gamepad.cfg.", NSMakeRect(24, 82, 472, 36), NO);
+    NSTextField *more = label(@"HDR, tone mapping, PCSS shadows and ambient occlusion are in the game: Options > Performance > Advanced video card options > Mac.", NSMakeRect(24, 114, 472, 36), NO);
+    more.textColor = NSColor.secondaryLabelColor; more.lineBreakMode = NSLineBreakByWordWrapping;
+    [v addSubview:more];
+    NSTextField *note = label(@"Controller: plug in or pair an Xbox or PlayStation controller before you press Play. Its buttons are in gamepad.cfg.", NSMakeRect(24, 74, 472, 36), NO);
     note.textColor = NSColor.secondaryLabelColor; note.lineBreakMode = NSLineBreakByWordWrapping;
     [v addSubview:note];
 
@@ -298,7 +297,6 @@ static NSString *run_launcher_window(NSString *found_game)
     [w orderOut:nil];
     if (!c.play || !c.game) exit(0);
     [d setBool:c.metalfx.state == NSControlStateValueOn forKey:@"MetalFX"];
-    [d setBool:c.hdr.state == NSControlStateValueOn forKey:@"HDR"];
     [d setObject:c.game forKey:DEFAULTS_KEY];
     write_resolution(sizes[c.resolution.indexOfSelectedItem][0], sizes[c.resolution.indexOfSelectedItem][1]);
     return c.game;

@@ -4,6 +4,8 @@
 #include "gp_d3d9_shader.h"
 #include "gp_sm.h"
 #include "gp_ff.h"
+#include "gp_debug.h"
+#include "gp_enhance.h"
 uint64_t gp_d3d9_draws_total;
 #include <math.h>
 #include <stdio.h>
@@ -129,6 +131,7 @@ typedef struct {
     uint32_t stride_mask;                     /* streams used */
     MTLVertexFormat attr_fmt[16]; uint8_t attr_stream[16]; uint16_t attr_offset[16]; uint16_t attr_mask;
     uint32_t stream_step[16];                 /* instancing: 0 per-vertex, else per-instance rate */
+    uint32_t shadow_map;                      /* a shadow map caster (gp_enhance.h): depth only, no pixel shader */
     uintptr_t vs, ps;
 } pso_key;
 
@@ -175,6 +178,7 @@ static id<MTLRenderPipelineState> pipeline(const pso_key *k, id<MTLFunction> vs,
         }
     }
     if (k->depth) { d.depthAttachmentPixelFormat = k->depth; d.stencilAttachmentPixelFormat = k->depth; }
+    if (k->shadow_map) { d.depthAttachmentPixelFormat = GP_ENH_MAP_FORMAT; d.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle; }
     NSError *e = nil;
     id<MTLRenderPipelineState> p = [gp_mtl newRenderPipelineStateWithDescriptor:d error:&e];
     if (!p) gp_fatal("Metal pipeline creation failed: %s", e.localizedDescription.UTF8String);
@@ -275,7 +279,7 @@ static void make_tables(void)
 {
     if (vtable) return;
     MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new];
-    d.maxBufferBindCount = 19; d.maxTextureBindCount = 16; d.maxSamplerStateBindCount = 16;
+    d.maxBufferBindCount = 19; d.maxTextureBindCount = 17; d.maxSamplerStateBindCount = 16;
     d.supportAttributeStrides = YES; d.initializeBindings = YES;
     NSError *e = nil;
     vtable = [gp_mtl newArgumentTableWithDescriptor:d error:&e];
@@ -371,10 +375,69 @@ static void trace_draw(const gp_vdecl *decl, const stream_bind *streams)
     (void)streams;
 }
 
+/* set by prepare() when the draw is a shadow map caster: the caller adds the vertices to `caster` and hands it over */
+static bool is_caster;
+
+static uint32_t vertex_inputs(const gp_vdecl *decl, sm_key *vk, pso_key *pk)
+{
+    sm_info vi;
+    char err[128];
+    uint32_t stream_used = 0;
+    gp_shader *sh = gp_res_at(D.vs)->priv;
+    if (!sm_scan(sh->code, sh->words, &vi, err, sizeof err)) gp_fatal("vertex shader: %s", err);
+    for (int r = 0; r < 16; r++) {
+        if (!(vi.input_mask & (1u << r))) continue;
+        for (uint32_t i = 0; i < decl->n; i++)
+            if (decl->e[i].usage == vi.usage[r] && decl->e[i].index == vi.usage_index[r]) {
+                vfmt f = decl_format(decl->e[i].type);
+                vk->input_class[r] = f.cls;
+                pk->attr_mask |= (uint16_t)(1u << r);
+                pk->attr_fmt[r] = f.fmt; pk->attr_stream[r] = (uint8_t)decl->e[i].stream; pk->attr_offset[r] = decl->e[i].offset;
+                stream_used |= 1u << decl->e[i].stream;
+                break;
+            }
+    }
+    return stream_used;
+}
+static uint64_t vertex_ints(void)
+{
+    struct { int32_t i[16][4]; uint32_t b[16]; } ints;
+    memcpy(ints.i, D.vs_const_i, sizeof ints.i); memcpy(ints.b, D.vs_const_b, sizeof ints.b);
+    return gp_transient(&ints, sizeof ints, 256, NULL);
+}
+
+/* a shadow volume whose vertex shader fills a shadow map */
+static gp_enh_draw caster;
+static void prepare_caster(const stream_bind *streams)
+{
+    extern const char *gp_fx_last_technique;
+    sm_key vk = {0};
+    pso_key pk = {0};
+    caster = (gp_enh_draw){0};
+    caster.streams = pk.stride_mask = vertex_inputs(current_decl(), &vk, &pk);
+    vk.shadow = strncmp(gp_fx_last_technique, "Directional", 11) ? 1 : 2;
+    pk.shadow_map = 1;
+    id<MTLFunction> vs = shader_variant(D.vs, &vk, NULL);
+    pk.vs = (uintptr_t)(__bridge void *)vs;
+    caster.pso = pipeline(&pk, vs, nil);
+    for (int s = 0; s < 16; s++) {
+        if (!(caster.streams & (1u << s))) continue;
+        if (!streams[s].addr) gp_fatal("draw reads vertex stream %d but nothing is bound", s);
+        caster.addr[s] = streams[s].addr; caster.stride[s] = streams[s].stride;
+    }
+    sm_vs_misc vm = {0};
+    caster.constants = gp_transient(D.vs_const, sizeof D.vs_const, 256, NULL);
+    caster.misc = gp_transient(&vm, sizeof vm, 256, NULL);
+    caster.ints = vertex_ints();
+}
+
 static bool prepare(stream_bind *streams, uint32_t nstreams_user)
 {
     (void)nstreams_user;
     make_tables();
+    const int enh = D.vs ? gp_enh_draw_begin() : (gp_enh_draw_begin(), GP_ENH_PLAIN);
+    is_caster = enh == GP_ENH_CASTER;
+    if (is_caster) { prepare_caster(streams); return true; }
     if (!D.enc || D.pass_invalid) gp_d3d9_begin_pass(false, 0, false, 0, false, 0);
     const gp_vdecl *decl = current_decl();
 
@@ -385,22 +448,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     pso_key pk = {0};
     uint32_t stream_used = 0;
     if (vsr) {
-        sm_info vi;
-        char err[128];
-        gp_shader *sh = vsr->priv;
-        if (!sm_scan(sh->code, sh->words, &vi, err, sizeof err)) gp_fatal("vertex shader: %s", err);
-        for (int r = 0; r < 16; r++) {
-            if (!(vi.input_mask & (1u << r))) continue;
-            for (uint32_t i = 0; i < decl->n; i++)
-                if (decl->e[i].usage == vi.usage[r] && decl->e[i].index == vi.usage_index[r]) {
-                    vfmt f = decl_format(decl->e[i].type);
-                    vk.input_class[r] = f.cls;
-                    pk.attr_mask |= (uint16_t)(1u << r);
-                    pk.attr_fmt[r] = f.fmt; pk.attr_stream[r] = (uint8_t)decl->e[i].stream; pk.attr_offset[r] = decl->e[i].offset;
-                    stream_used |= 1u << decl->e[i].stream;
-                    break;
-                }
-        }
+        stream_used = vertex_inputs(decl, &vk, &pk);
         vk.clip_planes = (uint8_t)(D.rs[152] & 0x3f);
         vs = shader_variant(D.vs, &vk, NULL);
     } else {
@@ -414,6 +462,9 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     if (psr) {
         for (int s = 0; s < 16; s++) pkk.sampler_type[s] = tex_type(D.textures[s]);
         for (int s = 0; s < 8; s++) pkk.ps_texcoord_projected[s] = (D.tss[s][24] & 0x100) != 0;   /* D3DTTFF_PROJECTED */
+        gp_res *target = gp_res_at(D.rt[0]);
+        pkk.float_target = target && target->tex.pixelFormat == MTLPixelFormatRGBA16Float;
+        pkk.shadow_mask = enh == GP_ENH_MASKED;
         ps = shader_variant(D.ps, &pkk, &pinfo);
     } else {
         ps = gp_ff_fragment_function(&pinfo.sampler_mask);
@@ -438,7 +489,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
             pk.stream_step[s] = D.streams[s].freq & 0x3fffffffu;
     pk.vs = (uintptr_t)(__bridge void *)vs; pk.ps = (uintptr_t)(__bridge void *)ps;
     [D.enc setRenderPipelineState:pipeline(&pk, vs, ps)];
-    [D.enc setDepthStencilState:depth_state(dsr != NULL, dsr && dsr->fmt->stencil)];
+    [D.enc setDepthStencilState:depth_state(dsr != NULL, dsr && dsr->fmt->stencil && enh != GP_ENH_MASKED)];
     if (dsr && dsr->fmt->stencil && D.rs[52]) [D.enc setStencilReferenceValue:D.rs[57] & 0xff];
 
     /* ---- raster state ---- */
@@ -472,9 +523,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         for (int i = 0; i < 6; i++) memcpy(vm.clip_planes[i], D.clip_planes[i], 16);
         [vtable setAddress:gp_transient(D.vs_const, sizeof D.vs_const, 256, NULL) atIndex:16];
         [vtable setAddress:gp_transient(&vm, sizeof vm, 256, NULL) atIndex:17];
-        struct { int32_t i[16][4]; uint32_t b[16]; } ints;
-        memcpy(ints.i, D.vs_const_i, sizeof ints.i); memcpy(ints.b, D.vs_const_b, sizeof ints.b);
-        [vtable setAddress:gp_transient(&ints, sizeof ints, 256, NULL) atIndex:18];
+        [vtable setAddress:vertex_ints() atIndex:18];
     } else gp_ff_bind_vertex(vtable, (float)vp.x, (float)vp.y, (float)vp.w, (float)vp.h);
     [D.enc setArgumentTable:vtable atStages:MTLRenderStageVertex];
 
@@ -507,8 +556,10 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         [ftable setTexture:mt.gpuResourceID atIndex:(NSUInteger)s];
         [ftable setSamplerState:sampler(s, ty == SM_TEX_SHADOW2D).gpuResourceID atIndex:(NSUInteger)s];
     }
+    if (enh == GP_ENH_MASKED) [ftable setTexture:gp_enh_mask().gpuResourceID atIndex:16];
     [D.enc setArgumentTable:ftable atStages:MTLRenderStageFragment];
     trace_draw(decl, streams);
+    gp_debug_trace("draw");
     D.pass_draws++;
     gp_d3d9_draws_total++;
     return true;
@@ -631,6 +682,12 @@ static uint32_t DrawPrimitive_impl(gp_thread *t)
     stream_bind s[16];
     bind_streams(s);
     if (!prepare(s, 0)) return D3D_OK;
+    if (is_caster) {
+        if (type != 4 && type != 5) gp_fatal("a shadow volume of primitive type %u", type);
+        caster.prim = pt; caster.first = start; caster.count = nv;
+        gp_enh_caster(&caster);
+        return D3D_OK;
+    }
     if (type == 6) {
         uint32_t n;
         uint64_t ib = fan_indices(count, start, &n);
@@ -653,6 +710,13 @@ static uint32_t DrawIndexedPrimitive_impl(gp_thread *t)
     bind_streams(s);
     if (!prepare(s, 0)) return D3D_OK;
     uint64_t addr = gp_d3d9_buffer_gpu(ib) + (uint64_t)start * isize;
+    if (is_caster) {
+        if (type != 4 && type != 5) gp_fatal("a shadow volume of primitive type %u", type);
+        caster.prim = pt; caster.indexed = true; caster.count = nv; caster.base = base;
+        caster.index_type = isize == 4 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16; caster.indices = addr; caster.index_bytes = ib->size - start * isize;
+        gp_enh_caster(&caster);
+        return D3D_OK;
+    }
     if (type == 6) {
         /* indexed fan: expand the fan through the index buffer contents */
         uint32_t *ix; uint32_t n = count * 3;
@@ -694,6 +758,7 @@ static uint32_t DrawPrimitiveUP_impl(gp_thread *t)
     gp_d3d9_bind(&D.streams[0].vb, 0);
     D.streams[0].offset = 0; D.streams[0].stride = 0;
     if (!prepare(s, 1)) return D3D_OK;
+    if (is_caster) gp_fatal("a shadow volume drawn with DrawPrimitiveUP");
     if (type == 6) {
         uint32_t n;
         uint64_t ib = fan_indices(count, 0, &n);
@@ -715,6 +780,7 @@ static uint32_t DrawIndexedPrimitiveUP_impl(gp_thread *t)
     gp_d3d9_bind(&D.indices, 0);
     D.streams[0].offset = 0; D.streams[0].stride = 0;
     if (!prepare(s, 1)) return D3D_OK;
+    if (is_caster) gp_fatal("a shadow volume drawn with DrawIndexedPrimitiveUP");
     if (type == 6) {
         uint32_t *ix; uint32_t n = count * 3;
         uint64_t a = gp_transient(NULL, 4 * n, 4, (void **)&ix);
@@ -790,6 +856,11 @@ static uint32_t StretchRect_(gp_thread *t)
     if (!read_rect(A(2), src, &sl, &st, &sr, &sb) || !read_rect(A(4), dst, &dl, &dt, &dr, &db)) return D3DERR_INVALIDCALL;
     uint32_t slevel = src->owner ? src->level : 0, sface = src->owner ? src->face : 0;
     uint32_t dlevel = dst->owner ? dst->level : 0, dface = dst->owner ? dst->face : 0;
+    if (gp_debug_tracing()) {
+        char what[64];
+        snprintf(what, sizeof what, "StretchRect %u->%u(%dx%d)", rd32(A(1) + 8), rd32(A(3) + 8), dr - dl, db - dt);
+        gp_debug_trace(what);
+    }
     if (src->fmt->depth || dst->fmt->depth) {
         if (!src->fmt->depth || !dst->fmt->depth || src->format != dst->format || A(2) || A(4) ||
             src->width != dst->width || src->height != dst->height) return D3DERR_INVALIDCALL;
@@ -801,6 +872,7 @@ static uint32_t StretchRect_(gp_thread *t)
         return D3D_OK;
     }
     if (filter > 2) gp_fatal("StretchRect filter %u", filter);
+    gp_enh_stretch(rd32(A(1) + 8), rd32(A(3) + 8));
     if (!(dst->tex.usage & MTLTextureUsageRenderTarget)) gp_fatal("StretchRect into a surface that is not a render target (format %u)", dst->format);
     make_tables();
     gp_d3d9_begin_frame();

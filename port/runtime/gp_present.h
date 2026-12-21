@@ -8,5 +8,6 @@
 void gp_present_setup(CAMetalLayer *layer, uint32_t game_w, uint32_t game_h);
 /* encode back buffer -> drawable into the frame's command buffer */
 void gp_present_encode(id<MTL4CommandBuffer> cmd, id<MTLTexture> back_buffer, id<CAMetalDrawable> drawable);
+extern uint32_t gp_present_width, gp_present_height;
 
 #endif

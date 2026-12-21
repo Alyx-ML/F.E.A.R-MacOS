@@ -151,7 +151,7 @@ static uint32_t GetPrivateProfileStringW_(gp_thread *t)
 static bool write_value(const char *path, const char *section, const char *key, const char *value)
 {
     char *text = read_all(path);
-    size_t cap = (text ? strlen(text) : 0) + strlen(section) + strlen(key) + (value ? strlen(value) : 0) + 64;
+    size_t cap = (text ? strlen(text) : 0) + strlen(section) + (key ? strlen(key) : 0) + (value ? strlen(value) : 0) + 64;
     char *out = malloc(cap);
     out[0] = 0;
     bool in = false, done = false, seen_section = false;
@@ -198,6 +198,7 @@ static bool write_value(const char *path, const char *section, const char *key, 
 
 static uint32_t WritePrivateProfileStringA_(gp_thread *t)
 {
+    if (!A(0)) return 0;                                    /* all NULL: write out cached data; this runtime keeps none */
     char *path = ini_path(gstr(A(3)));
     if (!path) { set_error(t, ERROR_PATH_NOT_FOUND); return 0; }
     pthread_mutex_lock(&ini_lock);
@@ -209,6 +210,7 @@ static uint32_t WritePrivateProfileStringA_(gp_thread *t)
 }
 static uint32_t WritePrivateProfileStringW_(gp_thread *t)
 {
+    if (!A(0)) return 0;
     char *sec = narrow(A(0)), *key = A(1) ? narrow(A(1)) : NULL, *val = A(2) ? narrow(A(2)) : NULL, *file = narrow(A(3));
     char *path = ini_path(file);
     bool ok = false;

@@ -20,7 +20,7 @@ chmod u+w "$APP/Contents/Frameworks/libSDL3.0.dylib"
 install_name_tool -id @rpath/libSDL3.0.dylib "$APP/Contents/Frameworks/libSDL3.0.dylib"
 install_name_tool -change /opt/homebrew/opt/sdl3/lib/libSDL3.0.dylib @rpath/libSDL3.0.dylib "$APP/Contents/MacOS/FEARNative"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/FEARNative"
-cp "$PORT"/tools/{convert,prepare,recover,bind_imports,translate,ltar,hooks,splitir}.py "$PORT/tools/module_hashes.json" "$CONV/tools/"
+cp "$PORT"/tools/{convert,prepare,recover,bind_imports,translate,ltar,hooks,splitir,options}.py "$PORT/tools/module_hashes.json" "$CONV/tools/"
 cp -R "$PORT/tools/stub" "$CONV/tools/stub"
 "$PORT/tools/make_toolchain.sh" "$CONV/toolchain"
 cp "$PORT/build/srw/srw" "$CONV/build/srw/srw"
@@ -37,9 +37,12 @@ cp "$CONV"/toolchain/licenses/*.txt "$RES/licenses/"
 cp "$PORT/.pydeps/capstone-5.0.9.dist-info/LICENSE.TXT" "$RES/licenses/capstone-LICENSE.txt"
 cp "$PORT/.pydeps/pefile-2024.8.26.dist-info/LICENSE" "$RES/licenses/pefile-LICENSE.txt"
 cp "$PORT/third_party/SR/SR/README.md" "$RES/licenses/SR-README.md" 2>/dev/null || true
+cp "$PORT"/third_party/licenses/*.txt "$PORT"/third_party/CORTAO/LICENSE-*.txt "$RES/licenses/"
 cat > "$RES/licenses/NOTICE.txt" <<'N'
 The converter uses SR (static recompiler, MIT licence, Roman Pauer), udis86 (BSD), capstone (BSD) and pefile (MIT).
 Game controllers use SDL3 (zlib licence).
+Graphics: CORTAO and XeGTAO (MIT) for ambient occlusion, vwa-code and UnityPCSS (MIT) for PCSS shadows, GT7 tone mapping
+by Polyphony Digital (MIT).
 The first-launch converter bundles LLVM/LLD (Apache-2.0 with LLVM exception), zstd (BSD), z3 (MIT) and CPython (PSF licence).
 The app contains no game files and no code derived from the game. The converted game code is created on the
 player's own Mac from the player's own copy of the game and is kept in ~/Library/Application Support/FEAR Native.

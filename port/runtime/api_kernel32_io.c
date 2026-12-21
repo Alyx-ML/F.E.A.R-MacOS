@@ -141,14 +141,56 @@ void gp_seed_default_settings(void)
     for (char *p = tmp + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(tmp, 0755); *p = '/'; }
     mkdir(tmp, 0755);
     snprintf(path, sizeof path, "%s/settings.cfg", dir);
-    if (access(path, F_OK) == 0) return;
-    FILE *f = fopen(path, "w");
+    /* the Mac options (gp_enhance.h) start with these values; a saved player profile overrides them. The game rewrites this
+       file without them, so they are added at every start */
+    static const struct { const char *name, *value; } mac[] = { { "MacToneMapping", "1" }, { "MacHDR", "0" }, { "MacPCSS", "2" }, { "MacAmbientOcclusion", "2" } };
+    static char have[65536];
+    size_t n = 0;
+    FILE *f = fopen(path, "r");
+    if (f) { n = fread(have, 1, sizeof have - 1, f); fclose(f); }
+    have[n] = 0;
+    f = fopen(path, "a");
     if (!f) gp_fatal("cannot write %s: %s", path, strerror(errno));
-    fputs("\"BitDepth\" \"32\"\n\"ScreenWidth\" \"1920\"\n\"ScreenHeight\" \"1080\"\n", f);
+    if (!n) fputs("\"BitDepth\" \"32\"\n\"ScreenWidth\" \"1920\"\n\"ScreenHeight\" \"1080\"\n", f);
+    else if (have[n - 1] != '\n') fputc('\n', f);
+    for (int i = 0; i < 4; i++) if (!strcasestr(have, mac[i].name)) fprintf(f, "\"%s\" \"%s\"\n", mac[i].name, mac[i].value);
     if (fclose(f)) gp_fatal("cannot write %s: %s", path, strerror(errno));
 }
 
 const char *gp_user_root(void) { return user_root(); }
+
+/* The options menu additions (tools/options.py) are an extra game archive in the converter's cache. The engine learns of
+   it through its archive list: Default.archcfg is served from the cache with one more line. */
+#define MAC_ARCHIVE "FEARMac.Arch00"
+#define ARCHIVE_LIST "Default.archcfg"
+static char overlay_dir[PATH_MAX];
+void gp_files_add_options_archive(const char *cache)
+{
+    char src[PATH_MAX], dst[PATH_MAX], path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/" MAC_ARCHIVE, cache);
+    if (access(path, R_OK) != 0) { gp_log("%s is missing: the game's options menu has no Mac options", path); return; }
+    snprintf(src, sizeof src, "%s/" ARCHIVE_LIST, gp_game_dir);
+    snprintf(dst, sizeof dst, "%s/" ARCHIVE_LIST, cache);
+    FILE *in = fopen(src, "rb"), *out = fopen(dst, "wb");
+    if (!in || !out) gp_fatal("cannot copy the archive list %s to %s: %s", src, dst, strerror(errno));
+    int c, last = '\n';
+    while ((c = fgetc(in)) != EOF) { fputc(c, out); last = c; }
+    if (last != '\n') fputs("\r\n", out);
+    fputs(MAC_ARCHIVE "\r\n", out);
+    if (ferror(in) || fclose(out)) gp_fatal("cannot write %s: %s", dst, strerror(errno));
+    fclose(in);
+    snprintf(overlay_dir, sizeof overlay_dir, "%s", cache);
+}
+static bool overlay_file(const char *host, char *out, size_t cap)
+{
+    if (!overlay_dir[0]) return false;
+    const char *name = strrchr(host, '/');
+    size_t dir = name ? (size_t)(name - host) : 0;
+    if (!name || dir != strlen(gp_game_dir) || strncmp(host, gp_game_dir, dir)) return false;    /* only in the game folder itself */
+    const char *file = !strcasecmp(name + 1, MAC_ARCHIVE) ? MAC_ARCHIVE : !strcasecmp(name + 1, ARCHIVE_LIST) ? ARCHIVE_LIST : NULL;
+    if (file) snprintf(out, cap, "%s/%s", overlay_dir, file);
+    return file != NULL;
+}
 
 /* append one component, matching an existing entry case-insensitively */
 static void append_component(char *out, size_t cap, const char *comp, size_t n)
@@ -199,6 +241,8 @@ char *gp_path_to_host(const char *guest)
         while (*p && *p != '\\' && *p != '/') p++;
         if (p > s) append_component(out, sizeof out, s, (size_t)(p - s));
     }
+    char over[PATH_MAX];
+    if (overlay_file(out, over, sizeof over)) return strdup(over);
     return strdup(out);
 }
 
@@ -267,7 +311,7 @@ static uint32_t create_file(gp_thread *t, const char *guest, uint32_t access, ui
         if (tr) gp_log("CreateFile(\"%s\") failed: %s", guest, strerror(errno));
         set_error(t, errno_to_win(errno)); free(host); return 0xffffffffu;
     }
-    if (getenv("GP_TRACE_FILES") && strcmp(getenv("GP_TRACE_FILES"), "2") == 0) gp_log("CreateFile(\"%s\") opened", guest);
+    if (getenv("GP_TRACE_FILES") && strcmp(getenv("GP_TRACE_FILES"), "2") == 0) gp_log("CreateFile(\"%s\") opened%s", guest, access & GENERIC_WRITE ? " to write" : "");
     set_error(t, (exists && (disposition == 2 || disposition == 4)) ? ERROR_ALREADY_EXISTS : 0);
     return gp_handle_new((gp_handle){ .type = H_FILE, .fd = fd, .path = host });
 }
@@ -546,22 +590,26 @@ static uint32_t GetTempFileNameA_(gp_thread *t)
 }
 
 /* ---------------------------------------------------------------- find */
+static bool find_entry(const char *host, const char *name, gaddr data)
+{
+    struct stat st;
+    if (stat(host, &st)) return false;
+    memset(G(data), 0, 320);
+    wr32(data, attributes(&st));
+    wr64(data + 4, to_filetime(st.st_birthtimespec)); wr64(data + 12, to_filetime(st.st_atimespec));
+    wr64(data + 20, to_filetime(st.st_mtimespec));
+    wr32(data + 28, (uint32_t)((uint64_t)st.st_size >> 32)); wr32(data + 32, (uint32_t)st.st_size);
+    snprintf((char *)G(data + 44), 260, "%s", name);
+    return true;
+}
 static bool find_next(gp_handle *h, gaddr data)
 {
     struct dirent *e;
-    while ((e = readdir(h->dir))) {
+    while (h->dir && (e = readdir(h->dir))) {
         if (fnmatch(h->pattern, e->d_name, FNM_CASEFOLD)) continue;
         char full[PATH_MAX];
         snprintf(full, sizeof full, "%s/%s", h->path, e->d_name);
-        struct stat st;
-        if (stat(full, &st)) continue;
-        memset(G(data), 0, 320);
-        wr32(data, attributes(&st));
-        wr64(data + 4, to_filetime(st.st_birthtimespec)); wr64(data + 12, to_filetime(st.st_atimespec));
-        wr64(data + 20, to_filetime(st.st_mtimespec));
-        wr32(data + 28, (uint32_t)((uint64_t)st.st_size >> 32)); wr32(data + 32, (uint32_t)st.st_size);
-        snprintf((char *)G(data + 44), 260, "%s", e->d_name);
-        return true;
+        if (find_entry(full, e->d_name, data)) return true;
     }
     return false;
 }
@@ -571,13 +619,23 @@ static uint32_t FindFirstFileA_(gp_thread *t)
     const char *slash = strrchr(g, '\\');
     const char *s2 = strrchr(g, '/');
     if (s2 > slash) slash = s2;
+    const char *pat = slash ? slash + 1 : g;
+    if (*pat && !strpbrk(pat, "*?")) {
+        /* one name: the same lookup as opening it. This also finds the folders the runtime maps itself (C:\FEARUSER, whose
+           parent C:\ cannot be listed) and the options archive. The C library's stat() asks this way. */
+        char *host = gp_path_to_host(g);
+        bool found = host && find_entry(host, pat, A(1));
+        free(host);
+        if (found) return gp_handle_new((gp_handle){ .type = H_FIND, .fd = -1 });
+        set_error(t, ERROR_FILE_NOT_FOUND);
+        return 0xffffffffu;
+    }
     char dir[PATH_MAX];
     if (slash) { snprintf(dir, sizeof dir, "%.*s", (int)(slash - g), g); if (!dir[0] || dir[strlen(dir) - 1] == ':') strcat(dir, "\\"); }
     else snprintf(dir, sizeof dir, ".");
     char *host = gp_path_to_host(dir);
     DIR *d = host ? opendir(host) : NULL;
     if (!d) { free(host); set_error(t, ERROR_PATH_NOT_FOUND); return 0xffffffffu; }
-    const char *pat = slash ? slash + 1 : g;
     /* Windows "*.*" matches every name, including ones without a dot */
     gp_handle h = { .type = H_FIND, .fd = -1, .path = host, .pattern = strdup(strcmp(pat, "*.*") ? pat : "*"), .dir = d };
     if (!find_next(&h, A(1))) {

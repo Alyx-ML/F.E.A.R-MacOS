@@ -2,6 +2,7 @@
  * run statically imported DLL initialisers, then the game's entry point.
  * usage: fear-runtime <cache dir> <game dir>   (no arguments: app mode, see gp_launcher.m) */
 #include "gp.h"
+#include "gp_enhance.h"
 #include "gp_gamepad.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,7 @@
 
 char gp_game_dir[1024];
 void gp_seed_default_settings(void);
+void gp_files_add_options_archive(const char *cache);
 void gp_launcher_prepare(char *game_out, size_t game_cap, char *cache_out, size_t cache_cap);
 
 int main(int argc, char **argv)
@@ -32,6 +34,8 @@ int main(int argc, char **argv)
     if (access(dylib, F_OK) == 0 && !dlopen(dylib, RTLD_NOW | RTLD_GLOBAL))
         gp_fatal("cannot load the converted game code %s: %s", dylib, dlerror());
     gp_seed_default_settings();
+    gp_enh_setup();
+    gp_files_add_options_archive(cache);
     gp_vm_init();
     gp_modules_load(cache);
     gp_pad_engine_init(cache);

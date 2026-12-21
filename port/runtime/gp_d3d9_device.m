@@ -5,6 +5,8 @@
 #include "gp_d3d9_state.h"
 #include "gp_window.h"
 #include "gp_present.h"
+#include "gp_debug.h"
+#include "gp_enhance.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -87,6 +89,11 @@ static void make_backbuffers(void)
     if (D.auto_depth_format) {
         D.auto_depth = gp_d3d9_new_surface(D.auto_depth_format, D.width, D.height, 2, true);
         gp_d3d9_new_object("IDirect3DSurface9", D.auto_depth);
+    }
+    gp_res *bb = gp_res_at(D.backbuffer);
+    if (gp_enh_backbuffer_format() != bb->tex.pixelFormat) {
+        gp_residency_remove(bb->tex);
+        bb->tex = new_texture(gp_enh_backbuffer_format(), D.width, D.height, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget, MTLStorageModePrivate);
     }
     memset(D.rt, 0, sizeof D.rt);
     D.rt[0] = D.backbuffer;
@@ -331,6 +338,12 @@ static uint32_t Clear_(gp_thread *t)
     if (getenv("GP_TRACE_CLEAR") && c)
         gp_log("Clear color 0x%08x flags 0x%x count %u on rt %u (%ux%u fmt %u usage 0x%x)", color, flags, count, D.rt[0],
                tgt ? tgt->width : 0, tgt ? tgt->height : 0, tgt ? tgt->format : 0, tgt ? tgt->usage : 0);
+    if (gp_debug_tracing()) {
+        char what[64];
+        snprintf(what, sizeof what, "Clear f%u c%08x z%g s%u n%u", flags, color, z, stencil, count);
+        gp_debug_trace(what);
+    }
+    gp_enh_clear(flags);
     if (!tgt) tgt = gp_res_at(D.ds);
     bool full = !count && tgt && D.viewport.x == 0 && D.viewport.y == 0 && D.viewport.w == tgt->width && D.viewport.h == tgt->height
                 && !(D.rs[174] /* SCISSORTESTENABLE */);
@@ -369,6 +382,9 @@ static void frame_stats(void)
 static uint32_t Present_(gp_thread *t)
 {
     (void)t;
+    gp_debug_trace_frame_end();
+    gp_enh_frame_done();
+    if (gp_debug_shot_wanted()) gp_debug_write_shot(gp_res_at(D.backbuffer)->tex);
     gp_d3d9_begin_frame();
     gp_d3d9_end_pass();
     gp_res *bb = gp_res_at(D.backbuffer);
@@ -390,6 +406,7 @@ static uint32_t Present_(gp_thread *t)
     [D.queue signalEvent:D.frame_event value:D.frame_serial];
     if (drawable) { [D.queue signalDrawable:drawable]; [drawable present]; }
     D.recording = false;
+    gp_enh_frame_start();
     if (!D.layer && D.interval != 0x80000000u) {
         /* headless: no display link, so pace presentation like a 60 Hz vsync */
         static uint64_t next;

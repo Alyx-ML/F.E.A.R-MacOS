@@ -1,0 +1,48 @@
+/* Mac graphics enhancements: GT7 tone mapping, HDR (EDR) output, PCSS soft shadows, CORTAO ambient occlusion.
+   Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's profile keeps. */
+#ifndef GP_ENHANCE_H
+#define GP_ENHANCE_H
+#include "gp.h"
+#ifdef __OBJC__
+#import <Metal/Metal.h>
+#endif
+
+typedef struct {
+    int tonemap;                      /* 1: GT7, 0: the game's own clipping */
+    int hdr;                          /* 1: EDR output */
+    int pcss;                         /* 0 off (the game's stencil shadows), 1 low, 2 medium, 3 high */
+    int ao;                           /* 0 off, 1 low, 2 medium, 3 high */
+} gp_enh_options;
+extern gp_enh_options gp_enh;         /* the options of the current frame */
+
+/* settings */
+void gp_enh_setup(void);                              /* reads the options of the last session */
+void gp_enh_set_client(uint32_t address);            /* where the game keeps its pointer to the engine's client interface */
+void gp_enh_override(const char *name, int value);    /* developer override (headless input script): tonemap, hdr, pcss, ao */
+
+#ifdef __OBJC__
+/* renderer hooks */
+enum { GP_ENH_PLAIN, GP_ENH_CASTER, GP_ENH_MASKED };
+/* before a draw. PLAIN: draw as usual. CASTER: a shadow volume that becomes a shadow map caster: hand the draw to
+   gp_enh_caster instead of encoding it. MASKED: a shadowed light: multiply by gp_enh_mask() instead of the stencil test. */
+int gp_enh_draw_begin(void);
+id<MTLTexture> gp_enh_mask(void);
+typedef struct {
+    id<MTLRenderPipelineState> pso;   /* layered, depth only, instance = layer (shader key "shadow") */
+    uint32_t streams; uint64_t addr[16]; uint32_t stride[16];
+    uint64_t constants, misc, ints;   /* vertex buffers 16, 17, 18; 19 is the light (sm_shadow) */
+    MTLPrimitiveType prim; bool indexed;
+    uint32_t count, first; int32_t base;
+    MTLIndexType index_type; uint64_t indices; uint64_t index_bytes;
+} gp_enh_draw;
+void gp_enh_caster(const gp_enh_draw *d);
+#define GP_ENH_MAP_FORMAT MTLPixelFormatDepth32Float
+void gp_enh_clear(uint32_t flags);                    /* IDirect3DDevice9::Clear, before it is encoded */
+void gp_enh_stretch(uint32_t src, uint32_t dst);      /* StretchRect between two whole surfaces, before it is encoded */
+void gp_enh_frame_done(void);                         /* in Present, before the back buffer is shown */
+void gp_enh_frame_start(void);                        /* in Present, after the frame was submitted */
+MTLPixelFormat gp_enh_backbuffer_format(void);
+void gp_enh_copy(id<MTLTexture> from, id<MTLTexture> to);   /* same size; converts the format */
+float gp_enh_headroom(void);                          /* the display's peak in units of SDR white, 1 or more */
+#endif
+#endif

@@ -537,13 +537,18 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
             }
             put(b, "};\n");
         }
-        put(b, "struct vout { float4 pos [[position]]; float4 d0 [[user(d0)]]; float4 d1 [[user(d1)]];"
+        if (key->shadow)
+            put(b, "struct sm_shadow { float4 m[3]; float near, far; uint directional, pad; };\n"
+                   "struct vout { float4 pos [[position]]; %s float4 d0, d1, t0, t1, t2, t3, t4, t5, t6, t7; float fog, psize; };\n",
+                   key->shadow == 1 ? "uint layer [[render_target_array_index]];" : "");
+        else put(b, "struct vout { float4 pos [[position]]; float4 d0 [[user(d0)]]; float4 d1 [[user(d1)]];"
                " float4 t0 [[user(t0)]]; float4 t1 [[user(t1)]]; float4 t2 [[user(t2)]]; float4 t3 [[user(t3)]];"
                " float4 t4 [[user(t4)]]; float4 t5 [[user(t5)]]; float4 t6 [[user(t6)]]; float4 t7 [[user(t7)]];"
                " float fog [[user(fog)]]; float psize [[point_size]]; float clip [[clip_distance]] [%d]; };\n",
                key->clip_planes ? 6 : 1);
         put(b, "vertex vout gp_main(%sconstant float4 *c [[buffer(16)]], constant sm_vs_misc *m [[buffer(17)]],"
-               " constant sm_ints *ints [[buffer(18)]]) {\n", any ? "vin vi [[stage_in]], " : "");
+               " constant sm_ints *ints [[buffer(18)]]%s) {\n", any ? "vin vi [[stage_in]], " : "",
+               key->shadow ? ", constant sm_shadow *sh [[buffer(19)]], uint face [[instance_id]]" : "");
         put(b, "    vout o = {};\n    o.d0 = float4(0.0f); o.d1 = float4(0.0f);\n    float ofog = 1.0f; float opts = 1.0f;\n    int4 a0 = int4(0);\n");
         for (int r = 0; r < 16; r++) {
             if (!(info->input_mask & (1u << r))) continue;
@@ -564,7 +569,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         if (depth) put(b, " float depth [[depth(any)]];");
         put(b, " };\n");
         put(b, "fragment pout gp_main(sm_varyings in [[stage_in]], constant float4 *c [[buffer(0)]], constant sm_ps_misc *m [[buffer(1)]],"
-               " constant sm_ints *ints [[buffer(2)]]");
+               " constant sm_ints *ints [[buffer(2)]]%s", key->shadow_mask ? ", texture2d<float, access::read> shadow [[texture(16)]]" : "");
         for (int s = 0; s < 16; s++) {
             if (!(info->sampler_mask & (1u << s))) continue;
             uint8_t ty = sampler_type(&g, s);
@@ -626,7 +631,20 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
     }
     if (p.failed) { free(p.ins); free(b->s); return NULL; }
 
-    if (!p.pixel) {
+    if (!p.pixel && key->shadow) {
+        /* o.pos is (px x, py y, z, view z); sh->m takes (x, y, w) into light space */
+        put(b, "    float4 h = float4(o.pos.xy, o.pos.w, 1.0f);\n"
+               "    float3 q = float3(dot(sh->m[0], h), dot(sh->m[1], h), dot(sh->m[2], h));\n");
+        if (key->shadow == 1)
+            put(b, "    float3 f;\n"                                   /* s, t, major axis of each cube face */
+                   "    switch (face) { case 0: f = float3(-q.z, -q.y, q.x); break; case 1: f = float3(q.z, -q.y, -q.x); break;\n"
+                   "    case 2: f = float3(q.x, q.z, q.y); break; case 3: f = float3(q.x, -q.z, -q.y); break;\n"
+                   "    case 4: f = float3(q.x, -q.y, q.z); break; default: f = float3(-q.x, -q.y, -q.z); break; }\n"
+                   "    o.pos = float4(f.x, -f.y, sh->far / (sh->far - sh->near) * (f.z - sh->near), f.z);\n"
+                   "    o.layer = face;\n");
+        else put(b, "    o.pos = float4(q.x * 2.0f - 1.0f, 1.0f - q.y * 2.0f, q.z, 1.0f);\n");
+        put(b, "    return o;\n}\n");
+    } else if (!p.pixel) {
         put(b, "    o.pos.xy += m->pos_fixup.xy * o.pos.w;\n");
         put(b, "    o.d0 = saturate(o.d0); o.d1 = saturate(o.d1);\n");
         put(b, "    o.fog = saturate(ofog);\n    o.psize = opts;\n");
@@ -649,6 +667,8 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                "        else f = exp(-(m->fog_density * z) * (m->fog_density * z));\n"
                "        oC0.xyz = mix(m->fog_color.xyz, oC0.xyz, saturate(f));\n"
                "    }\n");
+        if (key->float_target) put(b, "    oC0 = float4(clamp(oC0.xyz, -64.0f, 64.0f), saturate(oC0.w));\n");
+        if (key->shadow_mask) put(b, "    oC0.xyz *= shadow.read(uint2(in.pos.xy)).x;\n");
         for (int k = 0; k < 4; k++) if (info->color_outputs & (1u << k)) put(b, "    o.c%d = oC%d;\n", k, k);
         if (info->writes_depth) put(b, "    o.depth = odepth;\n");
         put(b, "    return o;\n}\n");

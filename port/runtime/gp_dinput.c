@@ -246,7 +246,7 @@ static uint32_t SetDataFormat_(gp_thread *t)
     if (kind_of(o) == DEV_JOYSTICK) gp_log("DirectInput: joystick data format set (%u bytes, %u objects)", size, n);
     return DI_OK;
 }
-static uint32_t SetCooperativeLevel_(gp_thread *t) { wr32(DEV_COOP(A(0)), A(2)); return DI_OK; }
+static uint32_t SetCooperativeLevel_(gp_thread *t) { if (kind_of(A(0)) == DEV_MOUSE) gp_log("DirectInput: mouse cooperative level 0x%x", A(2)); wr32(DEV_COOP(A(0)), A(2)); return DI_OK; }
 
 static void capture_mouse(bool on)
 {

@@ -7,7 +7,7 @@ usage: convert.py <game dir> <cache dir>          convert (resumable), then writ
        convert.py --supported <game dir>          exit 0 when the folder holds the supported version of the game
 
 Pipeline: prepare (pin, extract, rebase) -> recover (per module) -> bind imports -> translate (SRW -> LLasm ->
-LLVM IR -> ARM64 object per module) -> link one guest.dylib. Nothing here executes guest code.
+LLVM IR -> ARM64 object per module) -> link one guest.dylib -> options menu archive (options.py). Nothing here executes guest code.
 Progress is printed as "PROGRESS <0..1> <message>" lines. Uses the LLVM tools in ROOT/toolchain (nothing from Xcode is needed).
 """
 import hashlib, json, os, shutil, subprocess, sys, time
@@ -93,7 +93,7 @@ def cache_valid(game, cache):
     except (OSError, ValueError):
         return False
     return (m.get('converter') == converter_id() and m.get('game') == game_identity(game)
-            and os.path.isfile(os.path.join(cache, 'guest.dylib')))
+            and all(os.path.isfile(os.path.join(cache, f)) for f in ('guest.dylib', 'FEARMac.Arch00')))
 
 
 def run(cmd, log, cwd=None, env=None):
@@ -197,6 +197,8 @@ def convert(game, cache):
     for name in names:
         d = os.path.join(modules, os.path.splitext(name)[0])
         shutil.copy(os.path.join(d, name + '.bound.pe'), images)
+    import options                                          # the Mac graphics options for the game's own menu
+    options.build(game, os.path.join(cache, 'FEARMac.Arch00'))
     shutil.rmtree(work)                                     # intermediates are not needed to run
     json.dump({'converter': cid, 'game': ident, 'created': time.time(), 'modules': names}, open(manifest_path(cache), 'w'), indent=1)
     progress(1.0, 'Done')

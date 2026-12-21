@@ -22,6 +22,10 @@ typedef struct {
     bool point_size;                  /* the vertex shader writes oPts / point sprites are drawn */
     uint8_t clip_planes;              /* D3DRS_CLIPPLANEENABLE bits for vertex shaders */
     bool ps_texcoord_projected[8];    /* ps_1_x "tex" honours D3DTTFF_PROJECTED */
+    /* graphics enhancements (gp_enhance.m) */
+    uint8_t shadow;                   /* vertex: render into a shadow map; 1 = cube faces by instance, 2 = directional. buffer(19) = sm_shadow */
+    bool shadow_mask;                 /* pixel: colour times the shadow mask, texture(16) */
+    bool float_target;                /* pixel: the render target is floating point: keep alpha in 0..1 as an 8-bit target does */
 } sm_key;
 
 typedef struct {

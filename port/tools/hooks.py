@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Engine hooks for the game controller, applied while a module is converted.
+"""Engine hooks for the game controller and the graphics options, applied while a module is converted.
 
 F.E.A.R. has no controller support of its own. The community patch EchoPatch (github.com/Wemino/EchoPatch) adds it
 by hooking GameClient.dll's command functions; it finds them by byte signatures. This tool does the same job at
@@ -35,6 +35,13 @@ def locate(pe_path):
     pe = pefile.PE(pe_path)
     base = pe.OPTIONAL_HEADER.ImageBase
     image = pe.get_memory_mapped_image()
+    # the engine's client interface (console variables, for the Mac graphics options): GetConsoleVariable("MouseSensitivityMin")
+    # is mov ecx,[client]; ...; mov edx,[ecx]; push name; mov edi,ecx; call [edx+0x10c]
+    name = image.find(b'\0MouseSensitivityMin\0') + 1
+    push = b'\x8b\x11\x68' + struct.pack('<I', base + name) + bytes.fromhex('8BF9FF920C010000')
+    loads = {image[m.start(1):m.end(1)] for m in re.finditer(rb'\x8b\x0d(.{4})(?:(?!\x8b\x0d).){0,40}' + re.escape(push), image, re.S)}
+    if not name or len(loads) != 1:
+        raise SystemExit('graphics options: the client interface was not found; this GameClient.dll is not the supported version')
     shell, off = scan(image, base, 'pGameClientShell', SIG_SHELL)
     rel = lambda o: struct.unpack_from('<i', image, off + o)[0]
     return {
@@ -44,6 +51,7 @@ def locate(pe_path):
         'OnCommandOn': (shell + rel(0x21) + 0x25) & 0xffffffff,
         'OnCommandOff': (shell + rel(0x28) + 0x2c) & 0xffffffff,
         'ShellVariable': struct.unpack_from('<I', image, off + 0x1a)[0],      # global that holds the shell pointer
+        'ClientVariable': struct.unpack('<I', loads.pop())[0],                # global that holds the client interface pointer
     }
 
 
@@ -116,7 +124,7 @@ def apply(work_dir, pe_path, hooks_out):
     if done != set(targets):
         raise SystemExit(f'controller hooks: functions {[hex(x) for x in set(targets) - done]} were not found in the converted code')
     with open(hooks_out, 'w') as f:
-        for k in ('OnCommandOn', 'OnCommandOff', 'ShellVariable'):
+        for k in ('OnCommandOn', 'OnCommandOff', 'ShellVariable', 'ClientVariable'):
             f.write(f'{k} {a[k]:08x}\n')
     return a
 
