@@ -143,7 +143,13 @@ const static double const_ln2 = M_LN2;
 
 #define CLEAR_X87_FLAG(x) { st_sw_cond &= (~(x)) & X87_CX; }
 
-#define CLEAR_X87_FLAGS { st_sw_cond = 0; }
+// Only compares set C0/C2/C3. Arithmetic, stores and exchanges leave them as they are on real FPUs, and MSVC relies
+// on it: it schedules such instructions (e.g. FST) between an FCOM and its FNSTSW. They do clear C1, but C1 (stack
+// fault, rounding direction) is never set here, so there is nothing to clear.
+#define CLEAR_X87_FLAGS { }
+
+// FSIN, FCOS and FPTAN also clear C2: operand in range
+#define CLEAR_X87_TRIG_FLAGS CLEAR_X87_FLAG(X87_C2)
 
 #define X87_CMP(x, y)  { \
     if ( (x) < (y) ) { \
@@ -160,9 +166,9 @@ const static double const_ln2 = M_LN2;
 #define ST1 ST(1)
 
 
-#define PUSH_REGS { { CLEAR_X87_FLAG(X87_C1); st_top = (st_top + 7) & 7; } }
-#define POP_REGS { st_top = (st_top + 1) & 7; CLEAR_X87_FLAG(X87_C1); }
-#define POP2_REGS { st_top = (st_top + 2) & 7; CLEAR_X87_FLAG(X87_C1); }
+#define PUSH_REGS { st_top = (st_top + 7) & 7; }
+#define POP_REGS { st_top = (st_top + 1) & 7; }
+#define POP2_REGS { st_top = (st_top + 2) & 7; }
 
 
 // fpu instructions
@@ -246,7 +252,7 @@ EXTERNC void CCALL x87_fcomp_double(CPU, uint32_t num_low, uint32_t num_high)
 EXTERNC void CCALL x87_fcos_void(CPU)
 {
     ST0 = cos(ST0);
-    CLEAR_X87_FLAGS;
+    CLEAR_X87_TRIG_FLAGS;
 }
 
 EXTERNC void CCALL x87_fdiv_float(CPU, float_int num)
@@ -662,7 +668,7 @@ EXTERNC void CCALL x87_fptan_void(CPU)
     ST0 = tan(ST0);
     PUSH_REGS;
     ST0 = const_1_0;
-    CLEAR_X87_FLAGS;
+    CLEAR_X87_TRIG_FLAGS;
 }
 
 EXTERNC void CCALL x87_frstor_void(CPU, const uint8_t *state)
@@ -676,7 +682,7 @@ EXTERNC void CCALL x87_frstor_void(CPU, const uint8_t *state)
     st_cw = *(uint32_t *)(state) & 0xffff;
     sw = *(uint32_t *)(state + 4);
     st_top = (sw >> 11) & 7;
-    st_sw_cond = sw & X87_CX;
+    st_sw_cond = sw & (X87_CX & ~X87_C1);
 
     for (index = 0; index <= 7; index++)
     {
@@ -738,7 +744,7 @@ EXTERNC void CCALL x87_fnsave_void(CPU, uint8_t *state)
 EXTERNC void CCALL x87_fsin_void(CPU)
 {
     ST0 = sin(ST0);
-    CLEAR_X87_FLAGS;
+    CLEAR_X87_TRIG_FLAGS;
 }
 
 EXTERNC void CCALL x87_fsqrt_void(CPU)

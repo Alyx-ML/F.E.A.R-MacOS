@@ -49,7 +49,7 @@ white square just disappears while the ring around it stays visible. macOS does 
 nits; the port estimates it, so the nit values are approximate.
 
 At 1920x1080 on an M4 Pro, the first room of the Admin level runs at about 80 frames per second with the default settings,
-150 with MetalFX Quality and 205 with MetalFX Performance.
+150 with MetalFX Quality and 150 to 220 with MetalFX Performance.
 
 ## Supported
 
@@ -61,8 +61,6 @@ At 1920x1080 on an M4 Pro, the first room of the Admin level runs at about 80 fr
 
 ## Known problems
 
-- The levels WTF_Entry and WTF_Exfil crash when they are started directly ("heap free of invalid block"). Not yet tried by
-  playing up to them.
 - Looping stereo sound (mostly ambience and music) is muted by default because it played with background distortion.
   The cause is not found yet.
 - Separate button for Activate (doors, items) is not mapped on the controller.
