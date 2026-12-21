@@ -26,6 +26,7 @@ typedef struct {
     /* graphics enhancements (gp_enhance.m) */
     uint8_t shadow;                   /* vertex: render into a shadow map; 1 = cube faces by instance, 2 = directional. buffer(19) = sm_shadow */
     bool shadow_mask;                 /* pixel: colour times the shadow mask, texture(16) */
+    uint8_t material;                 /* pixel: also writes the material to color 1; 1: none (zero), 2: the specular map (texture(17)) and its gloss */
     bool float_target;                /* pixel: the render target is floating point: keep alpha in 0..1 as an 8-bit target does */
 } sm_key;
 
@@ -39,12 +40,13 @@ typedef struct {
     float alpha_ref;                  /* 0..1 */
     uint32_t alpha_func;              /* D3DCMPFUNC; 8 = always (no test) */
     uint32_t fog_mode;                /* 0 off, 1 exp, 2 exp2, 3 linear (table fog), 4 vertex fog factor */
-    float fog_start, fog_end, fog_density, pad[2];
+    float fog_start, fog_end, fog_density;
+    float spec_power, pad;            /* spec_power: the material's fMaxSpecularPower (sm_key.material) */
     float fog_color[4];
     float lod_bias[16];
     float bumpenv[8][4];              /* ps_1_x texbem matrices (00 01 10 11) */
 } sm_ps_misc;
-_Static_assert(offsetof(sm_ps_misc, fog_color) == 32 && offsetof(sm_ps_misc, lod_bias) == 48 && offsetof(sm_ps_misc, bumpenv) == 112,
+_Static_assert(offsetof(sm_ps_misc, fog_color) == 32 && offsetof(sm_ps_misc, lod_bias) == 48 && offsetof(sm_ps_misc, bumpenv) == 112 && sizeof(sm_ps_misc) == 240,
                "sm_ps_misc differs from the shader's struct");
 
 /* usage/index of each vertex shader input register (from dcl), filled by sm_translate */

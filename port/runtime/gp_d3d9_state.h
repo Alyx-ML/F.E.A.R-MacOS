@@ -25,6 +25,12 @@ typedef struct {
     id<MTL4RenderCommandEncoder> enc;
     uint32_t pass_w, pass_h, pass_draws;
     bool pass_invalid;
+    /* graphics enhancements (gp_enhance.m): the scene may be drawn into smaller textures than the game's back buffer has */
+    float scale_x, scale_y, mip_bias; /* texture pixels per game pixel of the back buffer; the matching mipmap bias */
+    id<MTLTexture> gbuffer, pass_gbuffer;     /* second color target of the next draw / of the open pass: specular color and gloss */
+    bool material_clear;              /* the next pass with it starts from zero */
+    uint32_t material_map;            /* specular map of the next draw (resource index), 0: none */
+    float material_power;
     CAMetalLayer *layer;
     /* presentation */
     uint32_t focus_hwnd, hwnd, behavior, width, height, bb_format, auto_depth_format, interval;
@@ -51,6 +57,15 @@ typedef struct {
 } gp_dev;
 extern gp_dev D;
 
+static inline bool gp_d3d9_scaled(void) { return D.scale_x != 1.0f && D.rt[0] == D.backbuffer; }
+
+/* a rectangle in game pixels of the current target -> pixels of its texture */
+static inline d3d_rect gp_d3d9_target_rect(d3d_rect r)
+{
+    if (!gp_d3d9_scaled()) return r;
+    return (d3d_rect){ (int32_t)((float)r.l * D.scale_x), (int32_t)((float)r.t * D.scale_y),
+                       (int32_t)((float)r.r * D.scale_x + 0.999f), (int32_t)((float)r.b * D.scale_y + 0.999f) };
+}
 void gp_d3d9_state_defaults(void);
 void gp_d3d9_frame_begin(void);
 void gp_d3d9_begin_frame(void);   /* opens the frame's command buffer if none is recording */

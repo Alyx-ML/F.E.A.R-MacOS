@@ -90,6 +90,8 @@ static void make_backbuffers(void)
         D.auto_depth = gp_d3d9_new_surface(D.auto_depth_format, D.width, D.height, 2, true);
         gp_d3d9_new_object("IDirect3DSurface9", D.auto_depth);
     }
+    D.scale_x = D.scale_y = 1; D.mip_bias = 0; D.gbuffer = D.pass_gbuffer = nil;
+    gp_enh_reset();
     gp_res *bb = gp_res_at(D.backbuffer);
     if (gp_enh_backbuffer_format() != bb->tex.pixelFormat) {
         gp_residency_remove(bb->tex);
@@ -202,8 +204,18 @@ void gp_d3d9_begin_pass(bool clear_color, uint32_t color, bool clear_depth, floa
         ca.storeAction = MTLStoreActionStore;
         ca.clearColor = MTLClearColorMake(((color >> 16) & 0xff) / 255.0, ((color >> 8) & 0xff) / 255.0, (color & 0xff) / 255.0, (color >> 24) / 255.0);
         /* the pass covers the area every attachment has (D3D9 tolerates a smaller depth buffer) */
-        if (!w || r->width < w) w = r->width;
-        if (!h || r->height < h) h = r->height;
+        const bool bb = D.rt[i] == D.backbuffer;               /* its texture may be smaller (gp_enhance.m) */
+        uint32_t rw = bb ? (uint32_t)r->tex.width : r->width, rh = bb ? (uint32_t)r->tex.height : r->height;
+        if (!w || rw < w) w = rw;
+        if (!h || rh < h) h = rh;
+    }
+    D.pass_gbuffer = D.rt[0] == D.backbuffer && !D.rt[1] ? D.gbuffer : nil;
+    if (D.pass_gbuffer) {
+        rp.colorAttachments[1].texture = D.pass_gbuffer;
+        rp.colorAttachments[1].loadAction = D.material_clear ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.colorAttachments[1].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        rp.colorAttachments[1].storeAction = MTLStoreActionStore;
+        D.material_clear = false;
     }
     gp_res *ds = gp_res_at(D.ds);
     if (ds) {
@@ -215,8 +227,10 @@ void gp_d3d9_begin_pass(bool clear_color, uint32_t color, bool clear_depth, floa
         rp.stencilAttachment.loadAction = clear_stencil ? MTLLoadActionClear : MTLLoadActionLoad;
         rp.stencilAttachment.storeAction = MTLStoreActionStore;
         rp.stencilAttachment.clearStencil = stencil & 0xff;
-        if (!w || ds->width < w) w = ds->width;
-        if (!h || ds->height < h) h = ds->height;
+        const bool own = D.ds == D.auto_depth;
+        uint32_t dw = own ? (uint32_t)ds->tex.width : ds->width, dh = own ? (uint32_t)ds->tex.height : ds->height;
+        if (!w || dw < w) w = dw;
+        if (!h || dh < h) h = dh;
     }
     if (!w) gp_fatal("render pass without render targets");
     rp.renderTargetWidth = w; rp.renderTargetHeight = h;

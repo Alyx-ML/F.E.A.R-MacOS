@@ -21,21 +21,50 @@ HIGH, MEDIUM, LOW = 'PerformanceOptionSetting_Maximum', 'PerformanceOptionSettin
 
 # record, console variable, [(setting text, value) highest first], (score range of the automatic detection), name, help.
 # The variables are read by runtime/gp_enhance.m. Records are found by name in sorted order: the names sort last.
+DEFAULT_ON, DEFAULT_OFF = (0.0, 1.0), (1.0e9, 2.0e9)              # the automatic detection picks the highest or the last setting
+NITS = lambda values: [(f'PerformanceOptionSetting_MacNits{v}', v) for v in values]
+AUTO = 'PerformanceOptionSetting_MacAutomatic'
+NONE = -1                                                        # Off of the options where 0 means never chosen (gp_enhance.m)
 OPTIONS = [
-    ('ZMacAmbientOcclusion', 'MacAmbientOcclusion', [(HIGH, 3), (MEDIUM, 2), (LOW, 1), (OFF, 0)], (0.0, 1.0),
+    ('ZMacA_AmbientOcclusion', 'MacAmbientOcclusion', [(HIGH, 3), (MEDIUM, 2), (LOW, 1), (OFF, 0)], DEFAULT_ON,
      'Ambient Occlusion (CORTAO)',
      'Darkens corners, creases and the places where objects touch. Higher settings are smoother but slower.'),
-    ('ZMacHDR', 'MacHDR', [(ON, 1), (OFF, 0)], (1.0e9, 2.0e9),
-     'HDR Display Output (EDR)',
-     'Shows bright lights above normal white on Apple XDR and other HDR displays.'),
-    ('ZMacSoftShadows', 'MacPCSS', [(HIGH, 3), (MEDIUM, 2), (LOW, 1), (OFF, 0)], (0.0, 1.0),
+    ('ZMacB_Bloom', 'MacBloom', [(HIGH, 3), (MEDIUM, 2), (LOW, 1), (OFF, NONE)], DEFAULT_ON,
+     'Bloom (Dual Kawase)',
+     'Bright lights glow softly. Higher settings glow more strongly.'),
+    ('ZMacC_SoftShadows', 'MacPCSS', [(HIGH, 3), (MEDIUM, 2), (LOW, 1), (OFF, 0)], DEFAULT_ON,
      'Contact-Hardening Shadows (PCSS)',
      'Shadows are sharp at the point of contact and soften with distance. Off uses the original shadows.'),
-    ('ZMacToneMapping', 'MacToneMapping', [('PerformanceOptionSetting_MacGT7', 1), ('PerformanceOptionSetting_MacOriginal', 0)], (0.0, 1.0),
+    ('ZMacD_HDR', 'MacHDR', [(ON, 1), (OFF, 0)], DEFAULT_OFF,
+     'HDR Display Output (EDR)',
+     'Shows bright lights above normal white on Apple XDR and other HDR displays.'),
+    ('ZMacE_HDRPaperWhite', 'MacHDRPaperWhite', NITS([500, 400, 300, 250, 203, 150, 100, 80]) + [(AUTO, 0)], DEFAULT_OFF,
+     'HDR Paper White',
+     'Brightness of the white of menus and of normal surfaces, in nits. Automatic follows the brightness of your display.'),
+    ('ZMacF_HDRPeak', 'MacHDRPeak', NITS([4000, 3000, 2000, 1600, 1400, 1200, 1000, 800, 600, 400]) + [(AUTO, 0)], DEFAULT_OFF,
+     'HDR Peak Brightness',
+     'Brightest light your display can show, in nits. Automatic uses what the display reports. Turn on the HDR Test Image to adjust it.'),
+    ('ZMacG_HDRTestImage', 'MacHDRCalibration', [(ON, 1), (OFF, 0)], DEFAULT_OFF,
+     'HDR Test Image',
+     'With HDR on, shows a test image. Raise HDR Peak Brightness until the disc in the square just disappears.'),
+    ('ZMacH_LessBanding', 'MacLessBanding', [(ON, 1), (OFF, NONE)], DEFAULT_ON,
+     'Reduced Color Banding',
+     'Draws the picture with 16 bits per color so that fog, smoke and dark walls show smooth gradients.'),
+    ('ZMacI_MetalFX', 'MacMetalFX', [('PerformanceOptionSetting_MacFXWindow', 100), ('PerformanceOptionSetting_MacFXQuality', 67),
+                                    ('PerformanceOptionSetting_MacFXBalanced', 59), ('PerformanceOptionSetting_MacFXPerformance', 50), (OFF, NONE)], DEFAULT_OFF,
+     'MetalFX Upscaling',
+     'Draws the 3D picture smaller and scales it up with MetalFX: faster, less sharp. Full Size only scales the finished picture to the window.'),
+    ('ZMacJ_Reflections', 'MacReflections', [(HIGH, 3), (MEDIUM, 2), (LOW, 1), (OFF, NONE)], DEFAULT_ON,
+     'Screen-Space Reflections',
+     'Polished floors, metal and glass mirror what is on the screen. Higher settings are sharper but slower.'),
+    ('ZMacK_ToneMapping', 'MacToneMapping', [('PerformanceOptionSetting_MacGT7', 1), ('PerformanceOptionSetting_MacOriginal', 0)], DEFAULT_ON,
      'Tone Mapping',
      'GT7 keeps detail and color in bright lights that the original game clips to white.'),
 ]
 TEXTS = {LOW: 'Low', 'PerformanceOptionSetting_MacGT7': 'GT7', 'PerformanceOptionSetting_MacOriginal': 'Original',
+         AUTO: 'Automatic', 'PerformanceOptionSetting_MacFXWindow': 'Full Size', 'PerformanceOptionSetting_MacFXQuality': 'Quality (67%)',
+         'PerformanceOptionSetting_MacFXBalanced': 'Balanced (59%)', 'PerformanceOptionSetting_MacFXPerformance': 'Performance (50%)',
+         **{key: f'{v} nits' for _, _, settings, *_ in OPTIONS for key, v in settings if 'MacNits' in key},
          'PerformanceOptionGroup_Mac': 'Mac',
          'PerformanceOptionGroupHelp_Mac': 'Graphics features added by the Mac version.'}
 GROUP = 'ZMac'

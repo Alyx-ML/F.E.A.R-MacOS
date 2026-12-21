@@ -1,5 +1,6 @@
 /* kernel32.dll: handles, files, directories, paths, find, synchronisation objects, threads. */
 #include "gp_api.h"
+#include "gp_enhance.h"
 #include "gp_win.h"
 #include "gp_handles.h"
 #include <dirent.h>
@@ -143,7 +144,6 @@ void gp_seed_default_settings(void)
     snprintf(path, sizeof path, "%s/settings.cfg", dir);
     /* the Mac options (gp_enhance.h) start with these values; a saved player profile overrides them. The game rewrites this
        file without them, so they are added at every start */
-    static const struct { const char *name, *value; } mac[] = { { "MacToneMapping", "1" }, { "MacHDR", "0" }, { "MacPCSS", "2" }, { "MacAmbientOcclusion", "2" } };
     static char have[65536];
     size_t n = 0;
     FILE *f = fopen(path, "r");
@@ -153,7 +153,12 @@ void gp_seed_default_settings(void)
     if (!f) gp_fatal("cannot write %s: %s", path, strerror(errno));
     if (!n) fputs("\"BitDepth\" \"32\"\n\"ScreenWidth\" \"1920\"\n\"ScreenHeight\" \"1080\"\n", f);
     else if (have[n - 1] != '\n') fputc('\n', f);
-    for (int i = 0; i < 4; i++) if (!strcasestr(have, mac[i].name)) fprintf(f, "\"%s\" \"%s\"\n", mac[i].name, mac[i].value);
+    int value, i = 0;
+    for (const char *name; (name = gp_enh_default(i, &value)); i++) {
+        char quoted[64];                                        /* one name may start with another */
+        snprintf(quoted, sizeof quoted, "\"%s\"", name);
+        if (!strcasestr(have, quoted)) fprintf(f, "%s \"%d\"\n", quoted, value);
+    }
     if (fclose(f)) gp_fatal("cannot write %s: %s", path, strerror(errno));
 }
 

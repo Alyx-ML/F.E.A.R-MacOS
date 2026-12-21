@@ -161,8 +161,8 @@ static NSString *find_game(NSString *converter)
 }
 
 /* ------------------------------------------------------------ settings
-   MetalFX is read by the renderer from these preferences (gp_present.m). The resolution is the game's own
-   setting: it lives in the game's settings.cfg in the user folder, which is edited here. */
+   The resolution is the game's own setting: it lives in the game's settings.cfg in the user folder, which is edited
+   here. The Mac graphics options are in the game's menu (gp_enhance.h). */
 static NSString *settings_cfg_path(void)
 {
     return [NSString stringWithFormat:@"%s/Shared Documents/Monolith Productions/FEAR/settings.cfg", gp_user_root()];
@@ -197,7 +197,7 @@ static void current_resolution(int *w, int *h)
 @property (strong) NSWindow *window;
 @property (strong) NSTextField *gamePath;
 @property (strong) NSPopUpButton *resolution;
-@property (strong) NSButton *metalfx, *playButton;
+@property (strong) NSButton *playButton;
 @property (copy) NSString *game;
 @property BOOL play;
 @end
@@ -269,11 +269,7 @@ static NSString *run_launcher_window(NSString *found_game)
     [v addSubview:c.resolution];
 
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    c.metalfx = [NSButton checkboxWithTitle:@"MetalFX upscaling (render at the game's resolution, upscale to the window)" target:nil action:nil];
-    c.metalfx.frame = NSMakeRect(24, 156, 472, 20);
-    c.metalfx.state = [d boolForKey:@"MetalFX"] ? NSControlStateValueOn : NSControlStateValueOff;
-    [v addSubview:c.metalfx];
-    NSTextField *more = label(@"HDR, tone mapping, PCSS shadows and ambient occlusion are in the game: Options > Performance > Advanced video card options > Mac.", NSMakeRect(24, 114, 472, 36), NO);
+    NSTextField *more = label(@"MetalFX upscaling, HDR, reflections, bloom, shadows, ambient occlusion and tone mapping are in the game: Options > Performance > Advanced video card options > Mac.", NSMakeRect(24, 126, 472, 50), NO);
     more.textColor = NSColor.secondaryLabelColor; more.lineBreakMode = NSLineBreakByWordWrapping;
     [v addSubview:more];
     NSTextField *note = label(@"Controller: plug in or pair an Xbox or PlayStation controller before you press Play. Its buttons are in gamepad.cfg.", NSMakeRect(24, 74, 472, 36), NO);
@@ -296,7 +292,6 @@ static NSString *run_launcher_window(NSString *found_game)
     [NSApp runModalForWindow:w];
     [w orderOut:nil];
     if (!c.play || !c.game) exit(0);
-    [d setBool:c.metalfx.state == NSControlStateValueOn forKey:@"MetalFX"];
     [d setObject:c.game forKey:DEFAULTS_KEY];
     write_resolution(sizes[c.resolution.indexOfSelectedItem][0], sizes[c.resolution.indexOfSelectedItem][1]);
     return c.game;

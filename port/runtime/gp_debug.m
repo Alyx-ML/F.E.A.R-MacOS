@@ -19,7 +19,7 @@ bool gp_debug_shot_wanted(void) { return shot_path[0] != 0; }
 void gp_debug_write_shot(id<MTLTexture> tex)
 {
     NSUInteger w = tex.width, h = tex.height;
-    if (tex.pixelFormat == MTLPixelFormatRGBA16Float) {                  /* 0..1 of a floating point back buffer; brighter HDR parts clip */
+    if (tex.pixelFormat != MTLPixelFormatBGRA8Unorm) {                   /* 0..1 of a 16-bit back buffer; brighter HDR parts clip */
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
         d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate;
         id<MTLTexture> t = [gp_mtl newTextureWithDescriptor:d];
@@ -29,7 +29,6 @@ void gp_debug_write_shot(id<MTLTexture> tex)
         gp_residency_remove(t);
         return;
     }
-    if (tex.pixelFormat != MTLPixelFormatBGRA8Unorm) gp_fatal("screenshot of a texture of format %lu", (unsigned long)tex.pixelFormat);
     id<MTLBuffer> buf = [gp_mtl newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
     gp_residency_add(buf);
     id<MTL4ComputeCommandEncoder> ce = gp_d3d9_blit_encoder();

@@ -1,6 +1,7 @@
 /* Direct3D 9 resources: textures, surfaces, vertex/index buffers. */
 #import <Metal/Metal.h>
 #include "gp_d3d9_state.h"
+#include "gp_enhance.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -177,7 +178,9 @@ static uint32_t create_texture(gp_thread *t, int kind, uint32_t w, uint32_t h, u
     if (usage & USAGE_AUTOGENMIPMAP) levels = full;
     MTLTextureDescriptor *d = [MTLTextureDescriptor new];
     d.textureType = kind == R_CUBE ? MTLTextureTypeCube : kind == R_VOLUME ? MTLTextureType3D : MTLTextureType2D;
-    d.pixelFormat = f->mtl;
+    /* less color banding (gp_enhance.h): the views the game renders for mirrors and monitors get 16 bits per channel */
+    const bool deep = gp_enh.banding && kind == R_TEXTURE && (usage & USAGE_RENDERTARGET) && pool == POOL_DEFAULT && f->mtl == MTLPixelFormatBGRA8Unorm;
+    d.pixelFormat = deep ? MTLPixelFormatRGBA16Unorm : f->mtl;
     d.width = w; d.height = kind == R_CUBE ? w : h; d.depth = kind == R_VOLUME ? depth : 1;
     d.mipmapLevelCount = levels;
     d.storageMode = MTLStorageModePrivate;

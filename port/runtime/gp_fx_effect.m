@@ -761,6 +761,9 @@ static uint32_t IsParameterUsed_(gp_thread *t)
     fx_param *p = param_of(e, A(1));
     fx_technique *tq = tech_of(e, A(2));
     if (!p || !tq) return 0;
+    /* The game sets only the parameters that a technique uses. The reflections (gp_enhance.m) need the specular map while the
+       ambient pass draws, which itself does not read it. */
+    if (tq->name && !strcmp(tq->name, "Ambient") && p->name && (!strcmp(p->name, "tSpecularMap") || !strcmp(p->name, "fMaxSpecularPower"))) return 1;
     fx_param *top = p->top;
     for (uint32_t k = 0; k < tq->npasses; k++)
         for (uint32_t s = 0; s < tq->passes[k].nstates; s++) {
@@ -978,6 +981,21 @@ bool gp_fx_applied_param(const char *name, uint32_t rows, uint32_t cols, float *
         return true;
     }
     return false;
+}
+
+/* the texture object a texture parameter of that effect holds, 0: none */
+gaddr gp_fx_applied_texture(const char *name)
+{
+    if (!applied) return 0;
+    fx_effect *fx = applied->fx;
+    for (uint32_t i = 0; i < fx->nparams; i++) {
+        fx_param *p = &fx->params[i];
+        if (!p->name || strcmp(p->name, name)) continue;
+        uint32_t o = 0;
+        if (p->data && fx_is_texture(p->type) && !p->elements) memcpy(&o, p->data, 4);
+        return o;
+    }
+    return 0;
 }
 
 static void apply_pass(fx_inst *e, fx_pass *ps, bool commit)

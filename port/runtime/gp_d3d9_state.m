@@ -261,6 +261,7 @@ static uint32_t GetPixelShaderConstantB_(gp_thread *t) { return get_const(true, 
 void gp_d3d9_log_backbuffer_stats(uint64_t frame)
 {
     gp_res *bb = gp_res_at(D.backbuffer);
+    if (bb->tex.pixelFormat != MTLPixelFormatBGRA8Unorm) { gp_log("frame %llu: no statistics for a 16-bit back buffer", (unsigned long long)frame); return; }
     uint32_t w = bb->width, h = bb->height;
     id<MTLBuffer> buf = [gp_mtl newBufferWithLength:(NSUInteger)w * h * 4 options:MTLResourceStorageModeShared];
     gp_residency_add(buf);

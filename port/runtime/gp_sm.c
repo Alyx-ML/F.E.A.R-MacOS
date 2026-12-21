@@ -485,9 +485,10 @@ static const char *prelude =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct sm_vs_misc { float4 pos_fixup; float4 clip[6]; };\n"
-    "struct sm_ps_misc { float alpha_ref; uint alpha_func; uint fog_mode; float fog_start, fog_end, fog_density;"
-    " float2 pad; float4 fog_color; float lod_bias[16]; float4 bumpenv[8]; };\n"
+    "struct sm_ps_misc { float alpha_ref; uint alpha_func; uint fog_mode; float fog_start, fog_end, fog_density, spec_power, pad;"
+    " float4 fog_color; float lod_bias[16]; float4 bumpenv[8]; };\n"
     "struct sm_ints { int4 i[16]; uint b[16]; };\n"
+    "static_assert(sizeof(sm_ps_misc) == 240, \"differs from the struct of gp_sm.h\");\n"
     "static inline float sm_log(float x) { float a = abs(x); return a == 0.0f ? -3.402823466e38f : log2(a); }\n"
     "static inline float4 sm_expp(float x) { float f = floor(x); return float4(exp2(f), x - f, exp2(x), 1.0f); }\n"
     "static inline float4 sm_logp(float x) { float a = abs(x); if (a == 0.0f) return float4(-3.402823466e38f, 1.0f, -3.402823466e38f, 1.0f);"
@@ -566,10 +567,13 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         bool depth = false;
         for (int i = 0; i < p.n; i++) if (p.ins[i].has_dst && p.ins[i].dst.type == R_DEPTHOUT) depth = true;
         info->writes_depth = depth;
+        const bool material = key->material && !(outs & 2);
+        if (material) put(b, " float4 c1 [[color(1)]];");
         if (depth) put(b, " float depth [[depth(any)]];");
         put(b, " };\n");
         put(b, "fragment pout gp_main(sm_varyings in [[stage_in]], constant float4 *c [[buffer(0)]], constant sm_ps_misc *m [[buffer(1)]],"
                " constant sm_ints *ints [[buffer(2)]]%s", key->shadow_mask ? ", texture2d<float, access::read> shadow [[texture(16)]]" : "");
+        if (material && key->material == 2) put(b, ", texture2d<float> spec_map [[texture(17)]]");
         for (int s = 0; s < 16; s++) {
             if (!(info->sampler_mask & (1u << s))) continue;
             uint8_t ty = sampler_type(&g, s);
@@ -670,6 +674,11 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         if (key->float_target) put(b, "    oC0 = float4(clamp(oC0.xyz, -64.0f, 64.0f), saturate(oC0.w));\n");
         if (key->shadow_mask) put(b, "    oC0.xyz *= shadow.read(uint2(in.pos.xy)).x;\n");
         for (int k = 0; k < 4; k++) if (info->color_outputs & (1u << k)) put(b, "    o.c%d = oC%d;\n", k, k);
+        if (key->material == 1 && !(info->color_outputs & 2)) put(b, "    o.c1 = float4(0.0f);\n");
+        if (key->material == 2 && !(info->color_outputs & 2))      /* the game's lit shaders read all maps of a material at t0 */
+            put(b, "    constexpr sampler spec_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"
+                   "    float4 spec = spec_map.sample(spec_s, in.t0.xy);\n"
+                   "    o.c1 = float4(spec.rgb, saturate(log2(1.0f + max(spec.a * m->spec_power, 0.0f)) / 8.0f));\n");
         if (info->writes_depth) put(b, "    o.depth = odepth;\n");
         put(b, "    return o;\n}\n");
     }

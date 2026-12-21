@@ -249,10 +249,13 @@ static MTLSamplerAddressMode addr_mode(uint32_t a)
 }
 typedef struct smp_entry { uint64_t key; id<MTLSamplerState> s; struct smp_entry *next; } smp_entry;
 static smp_entry *smp_list;
-static id<MTLSamplerState> sampler(int slot, bool compare)
+/* mipmapped: a 2D texture with mip levels. Its minification is always filtered with 16x anisotropy between two mip levels,
+   whatever the game's texture filtering option says. Textures the game samples without filtering keep that. */
+static id<MTLSamplerState> sampler(int slot, bool compare, bool mipmapped)
 {
     uint32_t *ss = D.ss[slot];
-    uint32_t k[9] = { ss[1], ss[2], ss[3], ss[4], ss[5], ss[6], ss[7], ss[9] | (ss[10] << 16), compare };
+    const bool best = mipmapped && !compare && ss[5] != 1 && ss[6] != 1 && ss[7] != 0;
+    uint32_t k[9] = { ss[1], ss[2], ss[3], ss[4], ss[5], ss[6], ss[7], ss[9] | (ss[10] << 16), compare | (best ? 2u : 0u) };
     uint64_t h = fnv(k, sizeof k, FNV0);
     for (smp_entry *e = smp_list; e; e = e->next) if (e->key == h) return e->s;
     MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
@@ -263,7 +266,8 @@ static id<MTLSamplerState> sampler(int slot, bool compare)
     d.magFilter = mag == 1 ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
     d.minFilter = min == 1 ? MTLSamplerMinMagFilterNearest : MTLSamplerMinMagFilterLinear;
     d.mipFilter = mip == 0 ? MTLSamplerMipFilterNotMipmapped : mip == 1 ? MTLSamplerMipFilterNearest : MTLSamplerMipFilterLinear;
-    if (min == 3 || mag == 3) d.maxAnisotropy = aniso < 1 ? 1 : aniso > 16 ? 16 : aniso;   /* D3DTEXF_ANISOTROPIC */
+    if (best) { d.mipFilter = MTLSamplerMipFilterLinear; d.maxAnisotropy = 16; }
+    else if (min == 3 || mag == 3) d.maxAnisotropy = aniso < 1 ? 1 : aniso > 16 ? 16 : aniso;   /* D3DTEXF_ANISOTROPIC */
     d.lodMinClamp = (float)ss[9];                                             /* D3DSAMP_MAXMIPLEVEL: most detailed level used */
     if (compare) d.compareFunction = MTLCompareFunctionLessEqual;
     d.supportArgumentBuffers = YES;
@@ -279,7 +283,7 @@ static void make_tables(void)
 {
     if (vtable) return;
     MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new];
-    d.maxBufferBindCount = 19; d.maxTextureBindCount = 17; d.maxSamplerStateBindCount = 16;
+    d.maxBufferBindCount = 19; d.maxTextureBindCount = 18; d.maxSamplerStateBindCount = 16;
     d.supportAttributeStrides = YES; d.initializeBindings = YES;
     NSError *e = nil;
     vtable = [gp_mtl newArgumentTableWithDescriptor:d error:&e];
@@ -439,7 +443,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     const int enh = D.vs ? gp_enh_draw_begin() : (gp_enh_draw_begin(), GP_ENH_PLAIN);
     is_caster = enh == GP_ENH_CASTER;
     if (is_caster) { prepare_caster(streams); return true; }
-    if (!D.enc || D.pass_invalid) gp_d3d9_begin_pass(false, 0, false, 0, false, 0);
+    if (!D.enc || D.pass_invalid || D.pass_gbuffer != D.gbuffer) gp_d3d9_begin_pass(false, 0, false, 0, false, 0);
     const gp_vdecl *decl = current_decl();
 
     /* ---- vertex shader and its inputs ---- */
@@ -466,6 +470,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         gp_res *target = gp_res_at(D.rt[0]);
         pkk.float_target = target && target->tex.pixelFormat == MTLPixelFormatRGBA16Float;
         pkk.shadow_mask = enh == GP_ENH_MASKED;
+        pkk.material = !D.pass_gbuffer || D.rs[27] ? 0 : D.material_map ? 2 : 1;
         ps = shader_variant(D.ps, &pkk, &pinfo);
     } else {
         ps = gp_ff_fragment_function(&pinfo.sampler_mask);
@@ -476,6 +481,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pk.color[i] = rt ? rt->tex.pixelFormat : MTLPixelFormatInvalid;
         pk.write[i] = i == 0 ? (D.rs[168] & 0xf) : (D.rs[189 + i] & 0xf);
     }
+    if (D.pass_gbuffer) { pk.color[1] = D.pass_gbuffer.pixelFormat; pk.write[1] = pkk.material ? 0xf : 0; }
     gp_res *dsr = gp_res_at(D.ds);
     pk.depth = dsr ? dsr->tex.pixelFormat : MTLPixelFormatInvalid;
     pk.blend_enable = D.rs[27];
@@ -501,10 +507,13 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     memcpy(&bias, &D.rs[195], 4); memcpy(&slope, &D.rs[175], 4);
     [D.enc setDepthBias:bias * (dsr && dsr->format == D3DFMT_D16 ? 65535.0f : 16777215.0f) slopeScale:slope clamp:0];
     d3d_viewport vp = D.viewport;
-    [D.enc setViewport:(MTLViewport){ vp.x, vp.y, vp.w, vp.h, vp.minz, vp.maxz }];
+    const bool scaled = gp_d3d9_scaled();
+    const float kx = scaled ? D.scale_x : 1.0f, ky = scaled ? D.scale_y : 1.0f;
+    [D.enc setViewport:(MTLViewport){ vp.x * kx, vp.y * ky, vp.w * kx, vp.h * ky, vp.minz, vp.maxz }];
     if (D.rs[174]) {
-        int32_t l = D.scissor.l < 0 ? 0 : D.scissor.l, t = D.scissor.t < 0 ? 0 : D.scissor.t;
-        int32_t r = D.scissor.r > (int32_t)D.pass_w ? (int32_t)D.pass_w : D.scissor.r, b = D.scissor.b > (int32_t)D.pass_h ? (int32_t)D.pass_h : D.scissor.b;
+        const d3d_rect sc = gp_d3d9_target_rect(D.scissor);
+        int32_t l = sc.l < 0 ? 0 : sc.l, t = sc.t < 0 ? 0 : sc.t;
+        int32_t r = sc.r > (int32_t)D.pass_w ? (int32_t)D.pass_w : sc.r, b = sc.b > (int32_t)D.pass_h ? (int32_t)D.pass_h : sc.b;
         if (r <= l || b <= t) return false;                              /* empty scissor: nothing is drawn */
         [D.enc setScissorRect:(MTLScissorRect){ (NSUInteger)l, (NSUInteger)t, (NSUInteger)(r - l), (NSUInteger)(b - t) }];
     } else [D.enc setScissorRect:(MTLScissorRect){ 0, 0, D.pass_w, D.pass_h }];
@@ -519,8 +528,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     }
     if (vsr) {
         sm_vs_misc vm = {0};
-        vm.pos_fixup[0] = 1.0f / (float)vp.w;                          /* D3D9 pixel centres: +0.5 px right, */
-        vm.pos_fixup[1] = -1.0f / (float)vp.h;                         /* +0.5 px down */
+        vm.pos_fixup[0] = 1.0f / ((float)vp.w * kx);                   /* D3D9 pixel centres: +0.5 px right, */
+        vm.pos_fixup[1] = -1.0f / ((float)vp.h * ky);                        /* +0.5 px down */
         for (int i = 0; i < 6; i++) memcpy(vm.clip_planes[i], D.clip_planes[i], 16);
         [vtable setAddress:gp_transient(D.vs_const, sizeof D.vs_const, 256, NULL) atIndex:16];
         [vtable setAddress:gp_transient(&vm, sizeof vm, 256, NULL) atIndex:17];
@@ -542,6 +551,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
             pm.fog_color[0] = ((fc >> 16) & 255) / 255.0f; pm.fog_color[1] = ((fc >> 8) & 255) / 255.0f; pm.fog_color[2] = (fc & 255) / 255.0f; pm.fog_color[3] = 1;
         }
         for (int s = 0; s < 16; s++) memcpy(&pm.lod_bias[s], &D.ss[s][8], 4);
+        if (scaled) for (int s = 0; s < 16; s++) pm.lod_bias[s] += D.mip_bias;
+        pm.spec_power = D.material_power;
         for (int s = 0; s < 8; s++) for (int k = 0; k < 4; k++) memcpy(&pm.bumpenv[s][k], &D.tss[s][7 + k], 4);
         [ftable setAddress:gp_transient(D.ps_const, sizeof D.ps_const, 256, NULL) atIndex:0];
         [ftable setAddress:gp_transient(&pm, sizeof pm, 256, NULL) atIndex:1];
@@ -555,9 +566,10 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         uint8_t ty = psr ? (pinfo.sampler_dcl[s] != 255 ? pinfo.sampler_dcl[s] : pkk.sampler_type[s]) : tex_type(D.textures[s]);
         id<MTLTexture> mt = t && t->tex ? t->tex : null_texture(ty);
         [ftable setTexture:mt.gpuResourceID atIndex:(NSUInteger)s];
-        [ftable setSamplerState:sampler(s, ty == SM_TEX_SHADOW2D).gpuResourceID atIndex:(NSUInteger)s];
+        [ftable setSamplerState:sampler(s, ty == SM_TEX_SHADOW2D, ty == SM_TEX_2D && t && t->tex && t->levels > 1).gpuResourceID atIndex:(NSUInteger)s];
     }
     if (enh == GP_ENH_MASKED) [ftable setTexture:gp_enh_mask().gpuResourceID atIndex:16];
+    if (pkk.material == 2) [ftable setTexture:gp_res_at(D.material_map)->tex.gpuResourceID atIndex:17];
     [D.enc setArgumentTable:ftable atStages:MTLRenderStageFragment];
     trace_draw(decl, streams);
     gp_debug_trace("draw");
@@ -602,6 +614,7 @@ static uint32_t count_magenta(void)
 {
     gp_res *rt = gp_res_at(D.rt[0]);
     if (!rt || !rt->tex || (rt->format != D3DFMT_A8R8G8B8 && rt->format != D3DFMT_X8R8G8B8)) return 0;
+    if (rt->tex.pixelFormat != MTLPixelFormatBGRA8Unorm) return 0;
     uint32_t w = rt->width, h = rt->height;
     static id<MTLBuffer> buf;
     if (!buf || buf.length < (NSUInteger)w * h * 4) { buf = [gp_mtl newBufferWithLength:(NSUInteger)w * h * 4 options:MTLResourceStorageModeShared]; gp_residency_add(buf); }
@@ -894,13 +907,13 @@ static uint32_t StretchRect_(gp_thread *t)
     if (!enc) gp_fatal("Metal: cannot open the StretchRect pass");
     GP_SYNC_BARRIER(enc);
     [enc setRenderPipelineState:blit_pipeline(dst->tex.pixelFormat)];
-    [enc setViewport:(MTLViewport){ dl, dt, dr - dl, db - dt, 0, 1 }];
-    [enc setScissorRect:(MTLScissorRect){ (NSUInteger)dl, (NSUInteger)dt, (NSUInteger)(dr - dl), (NSUInteger)(db - dt) }];
+    const float kx = rd32(A(3) + 8) == D.backbuffer ? D.scale_x : 1.0f, ky = rd32(A(3) + 8) == D.backbuffer ? D.scale_y : 1.0f;
+    [enc setViewport:(MTLViewport){ dl * kx, dt * ky, (dr - dl) * kx, (db - dt) * ky, 0, 1 }];
     float sw = (float)src->width, sh = (float)src->height;
     float u[4] = { sl / sw, st / sh, sr / sw, sb / sh };
     [vtable setAddress:gp_transient(u, sizeof u, 256, NULL) atIndex:0];
     static id<MTLSamplerState> smp[2];
-    int lin = filter == 2;
+    int lin = filter == 2 || src->tex.width != src->width;    /* a back buffer drawn smaller (gp_enhance.m) */
     if (!smp[lin]) {
         MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
         d.minFilter = d.magFilter = lin ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
@@ -1051,7 +1064,8 @@ uint32_t gp_d3d9_clear_rects(uint32_t count, gaddr rects, uint32_t flags, uint32
     if (s && !dsr->fmt->stencil) return D3DERR_INVALIDCALL;
     if (count && !rects) return D3DERR_INVALIDCALL;
     make_tables();
-    if (!D.enc || D.pass_invalid) gp_d3d9_begin_pass(false, 0, false, 0, false, 0);
+    D.gbuffer = nil;
+    if (!D.enc || D.pass_invalid || D.pass_gbuffer) gp_d3d9_begin_pass(false, 0, false, 0, false, 0);
     clear_key k = {0};
     for (int i = 0; i < 4; i++) {
         gp_res *rt = gp_res_at(D.rt[i]);
@@ -1082,10 +1096,6 @@ uint32_t gp_d3d9_clear_rects(uint32_t count, gaddr rects, uint32_t flags, uint32
         if (D.scissor.r < vr) vr = D.scissor.r;
         if (D.scissor.b < vb) vb = D.scissor.b;
     }
-    if (vr > (int32_t)D.pass_w) vr = (int32_t)D.pass_w;
-    if (vb > (int32_t)D.pass_h) vb = (int32_t)D.pass_h;
-    if (vl < 0) vl = 0;
-    if (vt < 0) vt = 0;
     uint32_t n = count ? count : 1;
     for (uint32_t i = 0; i < n; i++) {
         int32_t l = vl, t = vt, r = vr, b = vb;
@@ -1097,6 +1107,9 @@ uint32_t gp_d3d9_clear_rects(uint32_t count, gaddr rects, uint32_t flags, uint32
             if (x2 < r) r = x2;
             if (y2 < b) b = y2;
         }
+        const d3d_rect area = gp_d3d9_target_rect((d3d_rect){ l, t, r, b });
+        l = area.l < 0 ? 0 : area.l; t = area.t < 0 ? 0 : area.t;
+        r = area.r > (int32_t)D.pass_w ? (int32_t)D.pass_w : area.r; b = area.b > (int32_t)D.pass_h ? (int32_t)D.pass_h : area.b;
         if (r <= l || b <= t) continue;
         [D.enc setScissorRect:(MTLScissorRect){ (NSUInteger)l, (NSUInteger)t, (NSUInteger)(r - l), (NSUInteger)(b - t) }];
         [D.enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];

@@ -1,4 +1,5 @@
-/* Mac graphics enhancements: GT7 tone mapping, HDR (EDR) output, PCSS soft shadows, CORTAO ambient occlusion.
+/* Mac graphics enhancements: GT7 tone mapping, HDR (EDR) output and its calibration, PCSS soft shadows, CORTAO ambient
+   occlusion, screen-space reflections, bloom, less color banding, MetalFX upscaling.
    Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's profile keeps. */
 #ifndef GP_ENHANCE_H
 #define GP_ENHANCE_H
@@ -12,13 +13,21 @@ typedef struct {
     int hdr;                          /* 1: EDR output */
     int pcss;                         /* 0 off (the game's stencil shadows), 1 low, 2 medium, 3 high */
     int ao;                           /* 0 off, 1 low, 2 medium, 3 high */
+    int ssr;                          /* screen-space reflections: 0 off, 1 low, 2 medium, 3 high */
+    int bloom;                        /* dual Kawase bloom: 0 off, 1 low, 2 medium, 3 high */
+    int banding;                      /* 1: 16 bits per color channel, dithered on the way to the display */
+    int metalfx;                      /* percent of the game's resolution the scene is drawn at; 100: only the finished image is
+                                         scaled to the window; 0 off */
+    int peak, paper;                  /* HDR: peak brightness and paper white in cd/m2; 0: what the display reports */
+    int calibration;                  /* 1: shows the HDR calibration image */
 } gp_enh_options;
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 
 /* settings */
+const char *gp_enh_default(int index, int *value);    /* console variable and starting value of an option; NULL after the last */
 void gp_enh_setup(void);                              /* reads the options of the last session */
 void gp_enh_set_client(uint32_t address);            /* where the game keeps its pointer to the engine's client interface */
-void gp_enh_override(const char *name, int value);    /* developer override (headless input script): tonemap, hdr, pcss, ao */
+void gp_enh_override(const char *name, int value);    /* developer override (headless input script); names: gp_enhance.m */
 
 #ifdef __OBJC__
 /* renderer hooks */
@@ -44,5 +53,7 @@ void gp_enh_frame_start(void);                        /* in Present, after the f
 MTLPixelFormat gp_enh_backbuffer_format(void);
 void gp_enh_copy(id<MTLTexture> from, id<MTLTexture> to);   /* same size; converts the format */
 float gp_enh_headroom(void);                          /* the display's peak in units of SDR white, 1 or more */
+float gp_enh_paper_white(void);                       /* HDR: the white of the game's image in the same units */
+void gp_enh_reset(void);                              /* the back buffers are new: forget the old ones */
 #endif
 #endif

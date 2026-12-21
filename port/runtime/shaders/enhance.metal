@@ -1,5 +1,6 @@
 // Shaders of the Mac graphics enhancements (gp_enhance.m): PCSS soft shadows, the application of the ambient
-// occlusion, GT7 tone mapping with SDR or EDR (HDR) output.
+// occlusion, screen-space reflections, dual Kawase bloom, GT7 tone mapping with SDR or EDR (HDR) output and the HDR
+// calibration image.
 //
 // Percentage-Closer Soft Shadows (Fernando 2005): blocker search, penumbra estimate, filtering with a kernel of the
 // penumbra's size. The passes and the penumbra formulas are ported from
@@ -28,7 +29,7 @@ struct PC {
     float4 unit;                    // directional: 1 / length of the rows of m (world units per u, v, depth)
 };
 
-static float3 view_pos(depth2d<float, access::read> zt, int2 p, constant PC &k)
+template <typename K> static float3 view_pos(depth2d<float, access::read> zt, int2 p, constant K &k)
 {
     p = clamp(p, int2(0), int2(k.size) - 1);
     float z = min(zt.read(uint2(p)), 0.9999999f);
@@ -44,14 +45,14 @@ static float3 to_light(float3 v, constant PC &k)
 }
 // Two edges of the surface at the pixel. Depth is linear in screen space across a plane, so of the two sides the one whose
 // two pixels extrapolate to this pixel's depth lies on the same surface; the nearer one can belong to the other side of a crease.
-static float off_plane(depth2d<float, access::read> zt, int2 p, int2 d, float z, constant PC &k)
+template <typename K> static float off_plane(depth2d<float, access::read> zt, int2 p, int2 d, float z, constant K &k)
 {
     int2 hi = int2(k.size) - 1;
     int2 q = p + 2 * d;
     if (any(q < 0) || any(q > hi)) return 1.0e9f;
     return abs(2.0f * zt.read(uint2(p + d)) - zt.read(uint2(q)) - z);
 }
-static void surface(depth2d<float, access::read> zt, int2 p, float3 v, constant PC &k, thread float3 &dx, thread float3 &dy)
+template <typename K> static void surface(depth2d<float, access::read> zt, int2 p, float3 v, constant K &k, thread float3 &dx, thread float3 &dy)
 {
     float z = zt.read(uint2(p));
     int2 x = int2(1, 0), y = int2(0, 1);
@@ -178,6 +179,240 @@ fragment float4 ao_fs(FV in [[stage_in]], texture2d<float, access::read> t [[tex
     return float4(float3(pow(saturate(t.read(uint2(in.pos.xy)).r), 1.0f / 2.2f)), 1.0f);
 }
 
+static float3 decode(float3 c) { return select(pow((c + 0.055f) / 1.055f, 2.4f), c / 12.92f, c <= 0.04045f); }
+static float3 encode(float3 c)                  // sRGB, continued above 1 and mirrored below 0
+{
+    float3 a = abs(c);
+    return sign(c) * select(1.055f * pow(a, 1.0f / 2.4f) - 0.055f, a * 12.92f, a <= 0.0031308f);
+}
+
+// ------------------------------------------------------------------------------------------------ screen-space reflections
+// The game's materials have a specular map (color of the mirrored light) and a gloss (the exponent of the highlight).
+// The game uses them for its lights only; here the same surfaces also mirror the scene on the screen.
+//   ssr_trace   one ray per pixel (or per 2x2 pixels) through the depth buffer, refined by bisection. The color comes from
+//               a mip level of the scene as wide as the lobe of the surface at the hit.
+//   ssr_accum   mean over the last frames, at the place the surface had then, limited to what this frame sees around it
+//   ssr_fs      adds the result to the scene: Fresnel term, specular color, gloss
+// The march and the history follow the author's port of Singularity (d3d9_enhance.m), rewritten for these inputs.
+struct SR {
+    float4 proj;                    // as in PC
+    float4 prev[4];                 // view space -> clip space of the last frame (rows)
+    uint2 size, traced;             // screen, size of the reflection textures
+    uint div, steps, frame, valid;  // size / traced; valid: there is a last frame
+    float maxd, pad0, pad1, pad2;
+};
+static float gloss_power(float a) { return exp2(a * 8.0f) - 1.0f; }
+static float mirror(float a) { return smoothstep(0.28f, 0.72f, a); }                 // exponent 4: nothing, 53: all
+static float view_z(float z, constant SR &k) { return k.proj.w / (min(z, 0.9999999f) - k.proj.z); }
+static float2 to_pixel(float3 v, constant SR &k)
+{
+    float2 n = v.xy * k.proj.xy / v.z;
+    return float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) * float2(k.size);
+}
+static float3 normal_at(depth2d<float, access::read> zt, int2 p, float3 v, constant SR &k)
+{
+    float3 ex, ey;
+    surface(zt, p, v, k, ex, ey);
+    float3 n = normalize(cross(ex, ey));
+    return dot(n, v) > 0.0f ? -n : n;
+}
+
+kernel void ssr_trace(depth2d<float, access::read> zt [[texture(0)]], texture2d<float> scene [[texture(1)]],
+                      texture2d<float, access::read> mat [[texture(2)]], texture2d<float, access::write> out [[texture(3)]],
+                      constant SR &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+{
+    constexpr sampler tri(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    out.write(float4(0.0f), g);
+    int2 p = min(int2(g * k.div), int2(k.size) - 1);
+    float4 m = mat.read(uint2(p));
+    float z = zt.read(uint2(p));
+    if (z >= 1.0f || max3(m.r, m.g, m.b) * mirror(m.a) < 0.02f) return;
+    float3 v = view_pos(zt, p, k), N = normal_at(zt, p, v, k), I = normalize(v), R = reflect(I, N);
+    float toward = saturate(1.0f + 1.6f * R.z);                          // rays back to the camera find little on the screen
+    if (toward <= 0.0f) return;
+    float3 a = v + N * (0.3f + 0.0015f * v.z);
+    float len = k.maxd;
+    if (R.z < 0.0f) len = min(len, 0.9f * a.z / -R.z);
+    float3 b = a + R * len;
+    float2 pa = to_pixel(a, k), d = to_pixel(b, k) - pa, hi = float2(k.size) - 1.0f;
+    float tmax = 1.0f;                                                   // to the edge of the screen
+    if (d.x != 0.0f) tmax = min(tmax, ((d.x > 0.0f ? hi.x : 0.0f) - pa.x) / d.x);
+    if (d.y != 0.0f) tmax = min(tmax, ((d.y > 0.0f ? hi.y : 0.0f) - pa.y) / d.y);
+    float len_px = length(d);
+    if (!(len_px * tmax > 2.0f)) return;
+    float ia = 1.0f / a.z, ib = 1.0f / b.z;                              // 1 / z is linear on the screen
+    float jit = fract(noise(uint2(g) + uint2(5, 11) * (k.frame % 64u)));
+    float t0 = 1.0f / len_px, lo = t0, hit = -1.0f, zp = a.z;
+    for (uint i = 0; i < k.steps; i++) {
+        float f = (float(i) + jit + 0.05f) / float(k.steps), t = t0 + (tmax - t0) * f * mix(f, 1.0f, 0.35f);
+        float zr = 1.0f / mix(ia, ib, t);
+        float zs = view_z(zt.read(uint2(clamp(pa + d * t + 0.5f, 0.0f, hi))), k);
+        float over = zr - zs;
+        if (over > 0.0f && over < max(4.0f + 0.02f * zs, 1.3f * abs(zr - zp))) { hit = t; break; }
+        lo = t; zp = zr;
+    }
+    if (hit < 0.0f) return;
+    float up = hit;
+    for (uint i = 0; i < 5u; i++) {
+        float t = 0.5f * (lo + up);
+        if (1.0f / mix(ia, ib, t) > view_z(zt.read(uint2(clamp(pa + d * t + 0.5f, 0.0f, hi))), k)) up = t; else lo = t;
+    }
+    float2 ph = clamp(pa + d * up, 0.0f, hi);
+    int2 q = int2(ph + 0.5f);
+    q = min(q, int2(k.size) - 1);
+    float zq = zt.read(uint2(q));
+    if (zq >= 1.0f) return;
+    float3 vq = view_pos(zt, q, k), h = a + R * (len * up * ib / max(mix(ia, ib, up), 1e-9f));   // the ray at that depth
+    if (abs(vq.z - h.z) > 6.0f + 0.03f * vq.z || dot(normal_at(zt, q, vq, k), R) > 0.1f) return;
+    float2 uv = (ph + 0.5f) / float2(k.size), edge = min(uv, 1.0f - uv);
+    float w = toward * saturate(min(edge.x, edge.y) * 9.0f) * (1.0f - smoothstep(0.65f, 1.0f, length(h - a) / k.maxd));
+    float spread = sqrt(2.0f / (gloss_power(m.a) + 2.0f)) * 0.35f;       // the lobe's half width at the hit, in pixels of `scene`
+    float px = spread * length(h - a) / h.z * k.proj.x * 0.5f * float(scene.get_width());
+    float3 c = scene.sample(tri, uv, level(clamp(log2(max(px, 1.0f)), 0.0f, 5.0f))).rgb;
+    out.write(float4(min(c, 8.0f) * w, w), g);
+}
+
+kernel void ssr_accum(texture2d<float, access::read> now [[texture(0)]], texture2d<float> hist [[texture(1)]],
+                      texture2d<float> zhist [[texture(2)]], depth2d<float, access::read> zt [[texture(3)]],
+                      texture2d<float, access::write> out [[texture(4)]], texture2d<float, access::write> zout [[texture(5)]],
+                      constant SR &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+{
+    constexpr sampler lin(filter::linear, address::clamp_to_edge);
+    int2 p = min(int2(g * k.div), int2(k.size) - 1), top = int2(k.traced) - 1;
+    float z = zt.read(uint2(p));
+    float4 c = now.read(g);
+    zout.write(float4(z >= 1.0f ? 1.0e9f : view_z(z, k)), g);
+    if (k.valid != 0u && z < 1.0f) {
+        float4 v = float4(view_pos(zt, p, k), 1.0f);
+        float3 q = float3(dot(k.prev[0], v), dot(k.prev[1], v), dot(k.prev[3], v));
+        // the pixel p stands for the position (p / size); its texel in the history has its centre at (g + 0.5) / traced
+        float2 uv = float2(q.x / q.z * 0.5f + 0.5f, 0.5f - q.y / q.z * 0.5f) + 0.5f / float2(k.traced);
+        if (q.z > 0.0f && all(uv > 0.0f) && all(uv < 1.0f) && abs(zhist.sample(s_near, uv).r - q.z) < 1.0f + 0.02f * q.z) {
+            float4 m1 = 0.0f, m2 = 0.0f;
+            for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+                float4 s = now.read(uint2(clamp(int2(g) + int2(x, y) * 2, int2(0), top)));
+                m1 += s; m2 += s * s;
+            }
+            m1 /= 9.0f;
+            float4 dev = sqrt(max(m2 / 9.0f - m1 * m1, 0.0f)) * 1.5f + 0.004f;
+            float moved = length((uv - 0.5f / float2(k.traced)) * float2(k.size) - float2(p));
+            c = mix(clamp(hist.sample(lin, uv), m1 - dev, m1 + dev), c, mix(0.08f, 0.3f, saturate(moved / 12.0f)));
+        }
+    }
+    out.write(c, g);
+}
+
+fragment float4 ssr_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> refl [[texture(0)]],
+                       depth2d<float, access::read> zt [[texture(1)]], texture2d<float, access::read> mat [[texture(2)]],
+                       constant SR &k [[buffer(0)]])
+{
+    int2 p = int2(in.pos.xy);
+    float4 m = mat.read(uint2(p));
+    float s = mirror(m.a), z = zt.read(uint2(p));
+    if (z >= 1.0f || max3(m.r, m.g, m.b) * s < 0.02f) return dst;
+    float3 v = view_pos(zt, p, k), N = normal_at(zt, p, v, k);
+    float4 r = 0.0f;
+    if (k.div == 1u) r = refl.read(uint2(p));
+    else {                                                               // the nearby samples that lie on the same surface
+        float2 h = float2(p) / float(k.div);
+        int2 b = int2(floor(h)), top = int2(k.traced) - 1;
+        float2 f = h - float2(b);
+        float sum = 0.0f;
+        for (int i = 0; i < 4; i++) {
+            int2 o = int2(i & 1, i >> 1), q = clamp(b + o, int2(0), top);
+            float3 vq = view_pos(zt, q * int(k.div), k);
+            float w = (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) * saturate(1.0f - abs(dot(vq - v, N)) / (0.5f + 0.004f * v.z)) + 1e-5f;
+            r += refl.read(uint2(q)) * w; sum += w;
+        }
+        r /= sum;
+    }
+    float fresnel = pow(1.0f - saturate(dot(N, -normalize(v))), 4.0f);
+    float3 F = saturate(m.rgb) * s * (0.22f + 0.78f * fresnel);
+    float3 c = decode(max(dst.rgb, 0.0f));
+    return float4(encode(c * (1.0f - F * r.a) + r.rgb * F), dst.a);
+}
+// the scene in linear light, at half size (the ray hits read its mip levels)
+struct HP { float2 texel; };
+fragment float4 linear_fs(FV in [[stage_in]], texture2d<float> t [[texture(0)]], constant HP &k [[buffer(0)]])
+{
+    constexpr sampler lin(filter::linear, address::clamp_to_edge);
+    float3 c = max(t.sample(lin, in.pos.xy * k.texel).rgb, 0.0f);
+    return float4(decode(select(float3(0.0f), min(c, 4.0f), isfinite(c))), 1.0f);
+}
+
+// ------------------------------------------------------------------------------------------------ dual Kawase bloom
+// M. Bjorge, "Bandwidth-Efficient Rendering" (SIGGRAPH 2015): a chain of half-size passes down with 5 bilinear samples
+// each, then up again with 8. The first pass keeps what is brighter than the threshold, with weights that stop single
+// bright pixels from flickering (B. Karis).
+struct BP { float2 texel, step; float threshold, knee, scale, pad; };    // 1 / size of the output; sample distance
+constexpr sampler s_bloom(filter::linear, address::clamp_to_edge);
+static float3 bright(texture2d<float> t, float2 uv)
+{
+    float3 c = t.sample(s_bloom, uv).rgb;
+    return decode(select(float3(0.0f), clamp(c, 0.0f, 4.0f), isfinite(c)));
+}
+fragment float4 bloom_pre_fs(FV in [[stage_in]], texture2d<float> t [[texture(0)]], constant BP &k [[buffer(0)]])
+{
+    float2 uv = in.pos.xy * k.texel, o = k.step;
+    float3 s[5];                                                         // the centre and four overlapping 2x2 boxes
+    s[0] = 0.25f * (bright(t, uv + o * float2(-1, -1)) + bright(t, uv + o * float2(1, -1)) + bright(t, uv + o * float2(-1, 1)) + bright(t, uv + o));
+    float3 a = bright(t, uv + o * float2(-2, -2)), b = bright(t, uv + o * float2(0, -2)), c = bright(t, uv + o * float2(2, -2));
+    float3 d = bright(t, uv + o * float2(-2, 0)), e = bright(t, uv), f = bright(t, uv + o * float2(2, 0));
+    float3 g = bright(t, uv + o * float2(-2, 2)), h = bright(t, uv + o * float2(0, 2)), i = bright(t, uv + o * float2(2, 2));
+    s[1] = 0.25f * (a + b + d + e); s[2] = 0.25f * (b + c + e + f); s[3] = 0.25f * (d + e + g + h); s[4] = 0.25f * (e + f + h + i);
+    float3 sum = 0.0f; float n = 0.0f;
+    for (int j = 0; j < 5; j++) { float w = (j == 0 ? 0.5f : 0.125f) / (1.0f + max3(s[j].r, s[j].g, s[j].b)); sum += s[j] * w; n += w; }
+    sum /= n;
+    float m = max3(sum.r, sum.g, sum.b), soft = clamp(m - k.threshold + k.knee, 0.0f, 2.0f * k.knee);
+    soft = soft * soft / (4.0f * k.knee + 1e-5f);
+    return float4(sum * max(soft, m - k.threshold) / max(m, 1e-5f), 1.0f);
+}
+fragment float4 bloom_down_fs(FV in [[stage_in]], texture2d<float> t [[texture(0)]], constant BP &k [[buffer(0)]])
+{
+    float2 uv = in.pos.xy * k.texel, h = k.step;
+    return (t.sample(s_bloom, uv) * 4.0f + t.sample(s_bloom, uv - h) + t.sample(s_bloom, uv + h) +
+            t.sample(s_bloom, uv + float2(h.x, -h.y)) + t.sample(s_bloom, uv + float2(-h.x, h.y))) / 8.0f;
+}
+static float3 bloom_up8(texture2d<float> t, float2 uv, float2 h)
+{
+    float3 s = t.sample(s_bloom, uv + float2(-2.0f * h.x, 0)).rgb + t.sample(s_bloom, uv + float2(2.0f * h.x, 0)).rgb +
+               t.sample(s_bloom, uv + float2(0, -2.0f * h.y)).rgb + t.sample(s_bloom, uv + float2(0, 2.0f * h.y)).rgb;
+    s += 2.0f * (t.sample(s_bloom, uv + h).rgb + t.sample(s_bloom, uv - h).rgb + t.sample(s_bloom, uv + float2(h.x, -h.y)).rgb + t.sample(s_bloom, uv + float2(-h.x, h.y)).rgb);
+    return s / 12.0f;
+}
+fragment float4 bloom_up_fs(FV in [[stage_in]], texture2d<float> t [[texture(0)]], constant BP &k [[buffer(0)]])
+{
+    return float4(bloom_up8(t, in.pos.xy * k.texel, k.step), 0.0f);
+}
+fragment float4 bloom_add_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float> t [[texture(0)]], constant BP &k [[buffer(0)]])
+{
+    float3 c = select(float3(0.0f), clamp(dst.rgb, 0.0f, 32.0f), isfinite(dst.rgb));
+    return float4(encode(decode(c) + bloom_up8(t, in.pos.xy * k.texel, k.step) * k.scale), dst.a);
+}
+
+// ------------------------------------------------------------------------------------------------ HDR calibration image
+// Left: a square as bright as the display can show, in it a disc at the chosen peak and a ring at 3/4 of it. When the peak is
+// set to what the display can do the disc just disappears and the ring stays visible. Right: a bar of paper white, the white
+// of the menus, above the gray steps of the game's image. Below: the text, drawn by gp_enhance.m.
+struct CB { float2 origin, size; float peak, paper; };                    // in pixels; EDR units
+fragment float4 calib_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float> text [[texture(0)]], constant CB &k [[buffer(0)]])
+{
+    float2 q = (in.pos.xy - k.origin) / k.size.y;                        // 1 = the height of the panel
+    float aspect = k.size.x / k.size.y;
+    if (any(q < 0.0f) || q.x > aspect || q.y > 1.0f) return dst;
+    float3 c = 0.0f;                                                     // EDR units: 1 = the display's SDR white
+    if (q.x < 0.006f || q.y < 0.006f || q.x > aspect - 0.006f || q.y > 0.994f) c = 0.35f * k.paper;
+    else if (q.y > 0.68f) c = text.sample(s_bloom, float2(q.x / aspect, (q.y - 0.68f) / 0.32f)).rgb * k.paper;
+    else if (all(q > 0.06f) && all(q < float2(0.66f))) {
+        float r = length(q - 0.36f) / 0.6f;
+        c = r < 0.11f ? k.peak : abs(r - 0.30f) < 0.035f ? 0.75f * k.peak : 64.0f;
+    } else if (q.x > 0.74f && q.x < aspect - 0.06f && q.y > 0.06f && q.y < 0.66f) {
+        float x = (q.x - 0.74f) / (aspect - 0.80f);
+        c = q.y < 0.34f ? k.paper : q.y < 0.38f ? 0.0f : decode(float3((floor(x * 8.0f) + 1.0f) / 8.0f)).r * k.paper;
+    }
+    return float4(encode(c / k.paper), 1.0f);
+}
+
 // ------------------------------------------------------------------------------------------------ GT7 tone mapping
 // 1.0 = 100 cd/m^2 (the reference luminance of the frame buffer); 2.5 = SDR paper white, 250 cd/m^2
 static float gt_ss(float x, float e0, float e1)
@@ -238,12 +473,6 @@ static float3 gt7(float3 rgb, float target)     // GT7ToneMapping::applyToneMapp
 }
 
 struct TM { uint gt7, hdr; float headroom, exposure; };
-static float3 decode(float3 c) { return select(pow((c + 0.055f) / 1.055f, 2.4f), c / 12.92f, c <= 0.04045f); }
-static float3 encode(float3 c)                  // sRGB, continued above 1 and mirrored below 0
-{
-    float3 a = abs(c);
-    return sign(c) * select(1.055f * pow(a, 1.0f / 2.4f) - 0.055f, a * 12.92f, a <= 0.0031308f);
-}
 // The scene (gamma encoded, lights added without a limit) to the displayable range: 0..1, or 0..headroom for HDR.
 // 1.0 stays the display's SDR white, on which the game draws its HUD afterwards.
 fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t [[texture(0)]], constant TM &k [[buffer(0)]])
