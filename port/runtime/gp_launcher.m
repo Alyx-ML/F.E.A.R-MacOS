@@ -269,7 +269,7 @@ static NSString *run_launcher_window(NSString *found_game)
     [v addSubview:c.resolution];
 
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    NSTextField *more = label(@"MetalFX upscaling, HDR, reflections, bloom, shadows, ambient occlusion and tone mapping are in the game: Options > Performance > Advanced video card options > Mac.", NSMakeRect(24, 126, 472, 50), NO);
+    NSTextField *more = label(@"MetalFX upscaling, HDR, SMAA, reflections, indirect light, bloom, shadows, ambient occlusion and tone mapping are in the game: Options > Performance > Advanced video card options > Mac.", NSMakeRect(24, 126, 472, 50), NO);
     more.textColor = NSColor.secondaryLabelColor; more.lineBreakMode = NSLineBreakByWordWrapping;
     [v addSubview:more];
     NSTextField *note = label(@"Controller: plug in or pair an Xbox or PlayStation controller before you press Play. Its buttons are in gamepad.cfg.", NSMakeRect(24, 74, 472, 36), NO);

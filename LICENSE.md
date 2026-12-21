@@ -24,6 +24,9 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 - LLVM and LLD (bundled tools): Apache-2.0 with LLVM exceptions.
 - CPython (bundled): PSF licence. zstd (BSD), z3 (MIT).
 - SDL3: zlib licence. capstone: BSD. pefile: MIT.
+- Graphics, all MIT: CORTAO (Daniel Isheden) with parts of XeGTAO (Intel), vwa-code (Andrey Proskurin), UnityPCSS (Lucas
+  Norr; Unity Technologies), GT7 tone mapping (Polyphony Digital), SMAA (Jorge Jimenez, Jose I. Echevarria, Belen Masia,
+  Fernando Navarro, Diego Gutierrez). Notices: `port/third_party/licenses` and `port/third_party/CORTAO`.
 - EchoPatch (github.com/Wemino/EchoPatch, GPL-3.0, Wemino and contributors): the byte signatures for the game's input
   functions (`port/tools/hooks.py`) and the default controller layout follow it. No EchoPatch code is included.
 Licence texts for the bundled binaries are inside the app in Contents/Resources/licenses.

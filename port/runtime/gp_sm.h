@@ -27,6 +27,7 @@ typedef struct {
     uint8_t shadow;                   /* vertex: render into a shadow map; 1 = cube faces by instance, 2 = directional. buffer(19) = sm_shadow */
     bool shadow_mask;                 /* pixel: colour times the shadow mask, texture(16) */
     uint8_t material;                 /* pixel: also writes the material to color 1; 1: none (zero), 2: the specular map (texture(17)) and its gloss */
+    bool material_color;              /* pixel, with material: the diffuse map (texture(18)) to color 2, else zero */
     bool float_target;                /* pixel: the render target is floating point: keep alpha in 0..1 as an 8-bit target does */
 } sm_key;
 

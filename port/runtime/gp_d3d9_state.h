@@ -28,8 +28,10 @@ typedef struct {
     /* graphics enhancements (gp_enhance.m): the scene may be drawn into smaller textures than the game's back buffer has */
     float scale_x, scale_y, mip_bias; /* texture pixels per game pixel of the back buffer; the matching mipmap bias */
     id<MTLTexture> gbuffer, pass_gbuffer;     /* second color target of the next draw / of the open pass: specular color and gloss */
+    id<MTLTexture> gbuffer_color;     /* the third one, always together with the second: the surface's own color */
+    float jitter;                     /* SMAA T2x: the 3D scene is drawn this many pixels further right and down */
     bool material_clear;              /* the next pass with it starts from zero */
-    uint32_t material_map;            /* specular map of the next draw (resource index), 0: none */
+    uint32_t material_map, color_map; /* specular and diffuse map of the next draw (resource index), 0: none */
     float material_power;
     CAMetalLayer *layer;
     /* presentation */

@@ -761,9 +761,9 @@ static uint32_t IsParameterUsed_(gp_thread *t)
     fx_param *p = param_of(e, A(1));
     fx_technique *tq = tech_of(e, A(2));
     if (!p || !tq) return 0;
-    /* The game sets only the parameters that a technique uses. The reflections (gp_enhance.m) need the specular map while the
-       ambient pass draws, which itself does not read it. */
-    if (tq->name && !strcmp(tq->name, "Ambient") && p->name && (!strcmp(p->name, "tSpecularMap") || !strcmp(p->name, "fMaxSpecularPower"))) return 1;
+    /* The game sets only the parameters that a technique uses. The reflections and the indirect light (gp_enhance.m) need the
+       maps of the material while the ambient pass draws, which itself does not read all of them. */
+    if (tq->name && !strcmp(tq->name, "Ambient") && p->name && (!strcmp(p->name, "tSpecularMap") || !strcmp(p->name, "tDiffuseMap") || !strcmp(p->name, "fMaxSpecularPower"))) return 1;
     fx_param *top = p->top;
     for (uint32_t k = 0; k < tq->npasses; k++)
         for (uint32_t s = 0; s < tq->passes[k].nstates; s++) {

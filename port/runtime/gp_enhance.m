@@ -12,9 +12,13 @@
    CORTAO   runs on the finished depth buffer and darkens the opaque scene before the first translucent draw.
    SSR      while the opaque geometry of the world is drawn, a second target takes the specular map and gloss of its
             materials. After the ambient occlusion, rays through the depth buffer mirror the scene on those surfaces.
+   Indirect light: between the two, the lit scene itself sends light to the surfaces around it. The color of the surfaces
+            comes from their diffuse maps, a third target of the same draws.
    GT7, HDR the back buffer becomes a floating point texture, so that added lights exceed 1.0 instead of clipping; the
             scene is mapped to the display's range before the first HUD draw.
    Bloom    is added just before that, so that the HUD does not glow.
+   SMAA     smooths the edges after the tone mapping, still without the HUD. For SMAA 2x (T2x) the scene is drawn a quarter of
+            a pixel aside, the other way in every second frame, and mixed with the last frame along the motion of the camera.
    MetalFX  the scene is drawn into smaller textures that stand in for the back buffer (D.scale_x, D.scale_y) and scaled up
             after the tone mapping; the HUD is drawn at the game's resolution. */
 #import <AppKit/AppKit.h>
@@ -25,6 +29,7 @@
 #include "gp_debug.h"
 #include "gp_present.h"
 #include "gp_sm.h"
+#include "gp_smaa.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -38,7 +43,7 @@ gaddr gp_fx_applied_texture(const char *name);
 gp_enh_options gp_enh;
 
 /* ================================================================ settings */
-#define OPTIONS 11
+#define OPTIONS 13
 /* late: added after the first version. A profile saved before has no value for it, and the game then sets it to 0; so its Off is
    -1 in the menu (tools/options.py) and 0 means that the player never chose. */
 static const struct { const char *variable, *name; int max, initial; int *value; bool late; } option[OPTIONS] = {
@@ -46,6 +51,7 @@ static const struct { const char *variable, *name; int max, initial; int *value;
     { "MacPCSS", "pcss", 3, 2, &gp_enh.pcss }, { "MacAmbientOcclusion", "ao", 3, 2, &gp_enh.ao },
     { "MacReflections", "ssr", 3, 2, &gp_enh.ssr, true }, { "MacBloom", "bloom", 3, 1, &gp_enh.bloom, true },
     { "MacLessBanding", "banding", 1, 1, &gp_enh.banding, true }, { "MacMetalFX", "metalfx", 100, -1, &gp_enh.metalfx, true },
+    { "MacAntiAliasing", "smaa", 2, 2, &gp_enh.smaa, true }, { "MacIndirectLight", "gi", 3, 2, &gp_enh.gi, true },
     { "MacHDRPeak", "peak", 10000, 0, &gp_enh.peak }, { "MacHDRPaperWhite", "paper", 1000, 0, &gp_enh.paper },
     { "MacHDRCalibration", "calibration", 1, 0, &gp_enh.calibration },
 };
@@ -104,6 +110,7 @@ static void take_options(void)
     gp_log("graphics: tone mapping %s, HDR %s (peak %d, paper white %d cd/m2; 0 = automatic), PCSS shadows %s, CORTAO ambient occlusion %s",
            gp_enh.tonemap ? "GT7" : "original", gp_enh.hdr ? "on" : "off", gp_enh.peak, gp_enh.paper, level[gp_enh.pcss], level[gp_enh.ao]);
     gp_log("graphics: reflections %s, bloom %s, less color banding %s, MetalFX %d%%", level[gp_enh.ssr], level[gp_enh.bloom], gp_enh.banding ? "on" : "off", gp_enh.metalfx);
+    gp_log("graphics: indirect light %s, SMAA %s", level[gp_enh.gi], gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off");
 }
 void gp_enh_setup(void)
 {
@@ -127,7 +134,9 @@ void gp_enh_override(const char *name, int value)
 /* ================================================================ Metal objects */
 #pragma clang diagnostic ignored "-Wc23-extensions"          /* #embed */
 static const char enhance_src[] = {
-#embed "shaders/enhance.metal" suffix(, 0)
+#embed "shaders/enhance.metal" suffix(,)
+#embed "shaders/indirect.metal" suffix(,)
+#embed "shaders/smaa.metal" suffix(, 0)
 };
 static const char cortao_src[] = {
 #embed "../third_party/CORTAO/cortao.metal" suffix(, 0)
@@ -187,7 +196,7 @@ static void bind_extra(NSUInteger index, id<MTLTexture> t) { need_base(); [ctabl
 static void full_screen(NSString *fragment, id<MTLTexture> src, id<MTLTexture> dst, int mode, const void *constants, uint32_t bytes)
 {
     typedef struct { char name[16]; MTLPixelFormat f; int mode; id<MTLRenderPipelineState> p; } entry;
-    static entry cache[48];
+    static entry cache[64];
     static int n;
     need_base();
     id<MTLRenderPipelineState> p = nil;
@@ -207,7 +216,7 @@ static void full_screen(NSString *fragment, id<MTLTexture> src, id<MTLTexture> d
         NSError *e = nil;
         p = [gp_mtl newRenderPipelineStateWithDescriptor:d error:&e];
         if (!p) gp_fatal("pipeline %s: %s", fragment.UTF8String, e.localizedDescription.UTF8String);
-        if (n == 48) gp_fatal("too many full-screen pipelines");
+        if (n == 64) gp_fatal("too many full-screen pipelines");
         entry *x = &cache[n++];
         snprintf(x->name, sizeof x->name, "%s", fragment.UTF8String);
         x->f = dst.pixelFormat; x->mode = mode; x->p = p;
@@ -244,7 +253,8 @@ void gp_enh_copy(id<MTLTexture> from, id<MTLTexture> to)
 typedef struct { float m[16]; int votes; } vote;
 static struct {
     int index;                        /* of the view in this frame */
-    bool material;                    /* the material target holds this view */
+    bool material;                    /* the material targets hold this view */
+    bool motion;                      /* the motion of the world is known */
     int ambient;                      /* opaque draws so far */
     int best, best_ambient;           /* the view with the most opaque draws in this frame */
     int main;                         /* ... in the last frame: the world */
@@ -286,6 +296,34 @@ static bool world_camera(camera *c)
 {
     const float *m = world_matrix();
     return m && camera_of(m, c);
+}
+
+/* The world's camera in this frame, and where it was in the last one. Asked for while the world is the current view. */
+static uint32_t frame_number;
+static struct { uint32_t frame; bool ok, valid; camera c; float prev[4][4]; } world;    /* prev: view space -> clip space of the last frame */
+static bool world_update(void)
+{
+    static float last[16];
+    static uint32_t last_frame;
+    if (world.frame == frame_number + 1) return world.ok;
+    world.frame = frame_number + 1;
+    world.ok = world_camera(&world.c);
+    if (!world.ok) return false;
+    const camera *c = &world.c;
+    world.valid = last_frame && last_frame == frame_number;
+    if (!world.valid) memcpy(last, world_matrix(), sizeof last);
+    const double s2 = c->r[2][0] * c->r[2][0] + c->r[2][1] * c->r[2][1] + c->r[2][2] * c->r[2][2];
+    for (int i = 0; i < 4; i++) {                         /* last * inverse(view) */
+        double t = last[4 * i + 3];
+        for (int j = 0; j < 3; j++) {
+            double x = (last[4 * i] * c->r[j][0] + last[4 * i + 1] * c->r[j][1] + last[4 * i + 2] * c->r[j][2]) / s2;
+            world.prev[i][j] = (float)x; t -= x * c->t[j];
+        }
+        world.prev[i][3] = (float)t;
+    }
+    memcpy(last, world_matrix(), sizeof last);
+    last_frame = frame_number + 1;
+    return true;
 }
 
 static bool full_viewport(const gp_res *rt)
@@ -517,12 +555,13 @@ static void ambient_occlusion(void)
             gp_residency_add(level[i]);
         }
     }
-    /* the parameters of CORTAOParameters.h for this camera, as in CortaoMetal.m of the CORTAO package */
+    /* the parameters of CORTAOParameters.h for this camera, as in CortaoMetal.m of the CORTAO package; but with its dsens (512) and
+       nsens (128) the filter skips most neighbors on rounded surfaces, and faces keep the noise as black dots */
     float p0 = (float)c.px, p5 = (float)c.py;
     cortao_constants k = {
         .unproj = { 2.0f / p0, -2.0f / p5, -1.0f / p0, 1.0f / p5 }, .proj = { 0.5f * p0, -0.5f * p5, -0.5f, -0.5f },
         .radius = 110.0f, .nbias = (1.0f / p0) / (float)w * sqrtf(2.0f), .mipb = log2f(p5 * (float)h * 0.5f) - 4.0f,
-        .islope = 0.25f, .bft = 0.5f, .bfb = 0.0f, .dsens = 512.0f, .nsens = 128.0f, .cpow = contact[gp_enh.ao],
+        .islope = 0.25f, .bft = 0.5f, .bfb = 0.0f, .dsens = 128.0f, .nsens = 6.0f, .cpow = contact[gp_enh.ao],
         .mips = (uint32_t)packed.mipmapLevelCount, .da = (float)c.a, .db = (float)c.b, .px = 1.0f / (float)w, .py = 1.0f / (float)h };
     float mac = (1.0f / p5) * 0.2f * 2.0f;
     k.maxc = mac / sqrtf(mac * mac + 1.0f);
@@ -557,6 +596,7 @@ static void ambient_occlusion(void)
     static int show = -1;
     if (show < 0) show = getenv("GP_SHOW_AO") != NULL;     /* developer: the visibility instead of the scene */
     float one = 1.0f;
+    bind_extra(1, packed);
     full_screen(show ? @"copy_fs" : @"ao_fs", visibility, bb->tex, show ? REPLACE : MULTIPLY, &one, sizeof one);
 }
 
@@ -567,69 +607,69 @@ typedef struct {
     float maxd, pad[3];
 } ssr_constants;                                          /* struct SR of enhance.metal */
 _Static_assert(sizeof(ssr_constants) == 128, "ssr_constants differs from the shader's struct");
-static id<MTLTexture> material;                           /* specular color, gloss */
-static uint32_t frame_number;
+static id<MTLTexture> material, surface_color;            /* specular color, gloss; diffuse color */
 
-/* the specular map of the material about to be drawn into the opaque scene */
+/* the maps of the material about to be drawn into the opaque scene */
 static void take_material(void)
 {
     gp_res *bb = gp_res_at(D.backbuffer);
-    if (material && (material.width != bb->tex.width || material.height != bb->tex.height)) drop(&material);
+    if (material && (material.width != bb->tex.width || material.height != bb->tex.height)) { drop(&material); drop(&surface_color); }
     if (!material) material = texture(MTLTextureType2D, MTLPixelFormatRGBA8Unorm, bb->tex.width, bb->tex.height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    if (!surface_color) surface_color = texture(MTLTextureType2D, MTLPixelFormatRGBA8Unorm, bb->tex.width, bb->tex.height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     if (!view.material) { view.material = D.material_clear = true; }
-    D.gbuffer = material;
+    D.gbuffer = material; D.gbuffer_color = surface_color;
     gaddr map = gp_fx_applied_texture("tSpecularMap");
     gp_res *r = map ? gp_res_at(rd32(map + 8)) : NULL;
     if (r && r->kind == R_TEXTURE && r->tex && gp_fx_applied_param("fMaxSpecularPower", 1, 1, &D.material_power)) D.material_map = rd32(map + 8);
+    map = gp_fx_applied_texture("tDiffuseMap");
+    r = map ? gp_res_at(rd32(map + 8)) : NULL;
+    if (r && r->kind == R_TEXTURE && r->tex) D.color_map = rd32(map + 8);
+}
+
+/* the scene in linear light, at half size, with its mip levels; opens the encoder for the compute passes that read it */
+static id<MTLTexture> scene;
+static id<MTL4ComputeCommandEncoder> linear_scene(void)
+{
+    gp_res *bb = gp_res_at(D.backbuffer);
+    const NSUInteger w = MAX(bb->tex.width / 2, 1u), h = MAX(bb->tex.height / 2, 1u);
+    if (scene && (scene.width != w || scene.height != h)) drop(&scene);
+    NSUInteger mips = 1;
+    while (mips < 6 && (MIN(w, h) >> mips) >= 4) mips++;
+    if (!scene) scene = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, w, h, mips, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    struct { float texel[2]; } hp = { { 1.0f / (float)w, 1.0f / (float)h } };
+    full_screen(@"linear_fs", bb->tex, scene, REPLACE, &hp, sizeof hp);
+    id<MTL4ComputeCommandEncoder> ce = gp_d3d9_blit_encoder();
+    if (mips > 1) [ce generateMipmapsForTexture:scene];
+    [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+    return ce;
 }
 
 static void reflections(void)
 {
     static const struct { uint32_t div, steps; } quality[4] = { { 0, 0 }, { 2, 24 }, { 2, 48 }, { 1, 64 } };
     static id<MTLComputePipelineState> trace, accum;
-    static id<MTLTexture> scene, now, hist[2], zhist[2];
-    static float last[16];                                /* the world's object-to-clip matrix of the last frame */
+    static id<MTLTexture> now, hist[2], zhist[2];
     static uint32_t last_frame;
     static int cur;
-    camera c;
-    if (!world_camera(&c)) return;
+    if (!world_update()) return;
+    const camera c = world.c;
     need_base();
     if (!trace) { trace = compute(lib_enhance, @"ssr_trace", nil); accum = compute(lib_enhance, @"ssr_accum", nil); }
     gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.ds);
     const NSUInteger w = bb->tex.width, h = bb->tex.height, div = quality[gp_enh.ssr].div, tw = (w + div - 1) / div, th = (h + div - 1) / div;
-    const NSUInteger mw = MAX(w / 2, 1u), mh = MAX(h / 2, 1u);
-    if (scene && (scene.width != mw || scene.height != mh)) drop(&scene);
     if (now && (now.width != tw || now.height != th)) { drop(&now); for (int i = 0; i < 2; i++) { drop(&hist[i]); drop(&zhist[i]); } last_frame = 0; }
-    NSUInteger mips = 1;
-    while (mips < 6 && (MIN(mw, mh) >> mips) >= 4) mips++;
-    if (!scene) scene = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, mw, mh, mips, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     if (!now) {
         const MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         now = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, tw, th, 1, rw);
         for (int i = 0; i < 2; i++) { hist[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, tw, th, 1, rw); zhist[i] = texture(MTLTextureType2D, MTLPixelFormatR32Float, tw, th, 1, rw); }
     }
     ssr_constants k = { .proj = { (float)c.px, (float)c.py, (float)c.a, (float)c.b }, .size = { (uint32_t)w, (uint32_t)h }, .traced = { (uint32_t)tw, (uint32_t)th },
-                        .div = (uint32_t)div, .steps = quality[gp_enh.ssr].steps, .frame = frame_number, .valid = last_frame && last_frame + 1 == frame_number, .maxd = 2000.0f };
-    const float *m = world_matrix();
-    double s2 = c.r[2][0] * c.r[2][0] + c.r[2][1] * c.r[2][1] + c.r[2][2] * c.r[2][2];
-    for (int i = 0; i < 4; i++) {                         /* last * inverse(view) */
-        double t = last[4 * i + 3];
-        for (int j = 0; j < 3; j++) {
-            double x = (last[4 * i] * c.r[j][0] + last[4 * i + 1] * c.r[j][1] + last[4 * i + 2] * c.r[j][2]) / s2;
-            k.prev[i][j] = (float)x; t -= x * c.t[j];
-        }
-        k.prev[i][3] = (float)t;
-    }
-    memcpy(last, m, sizeof last);
+                        .div = (uint32_t)div, .steps = quality[gp_enh.ssr].steps, .frame = frame_number, .valid = world.valid && last_frame && last_frame + 1 == frame_number, .maxd = 2000.0f };
+    memcpy(k.prev, world.prev, sizeof k.prev);
     last_frame = frame_number;
 
-    /* 1. the scene in linear light with its mip levels */
-    struct { float texel[2]; } hp = { { 1.0f / (float)mw, 1.0f / (float)mh } };
-    full_screen(@"linear_fs", bb->tex, scene, REPLACE, &hp, sizeof hp);
-    /* 2. rays, mean over time */
-    id<MTL4ComputeCommandEncoder> ce = gp_d3d9_blit_encoder();
-    if (mips > 1) [ce generateMipmapsForTexture:scene];
-    [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+    /* 1. the scene in linear light; 2. rays, mean over time */
+    id<MTL4ComputeCommandEncoder> ce = linear_scene();
     const uint64_t constants = gp_transient(&k, sizeof k, 256, NULL);
     [ctable setAddress:constants atIndex:0];
     [ctable setTexture:ds->tex.gpuResourceID atIndex:0];
@@ -656,6 +696,139 @@ static void reflections(void)
     if (show && (show == 1 || div == 1)) { float one = 1.0f; full_screen(@"copy_fs", show == 1 ? material : hist[cur], bb->tex, REPLACE, &one, sizeof one); return; }
     bind_extra(1, ds->tex); bind_extra(2, material);
     full_screen(@"ssr_fs", hist[cur], bb->tex, OVER, &k, sizeof k);
+}
+
+/* ================================================================ indirect light */
+typedef struct {
+    float proj[4], prev[4][4];
+    uint32_t size[2], traced[2], slices, steps, frame, valid;
+    float radius, intensity, thickness; uint32_t show;
+} indirect_constants;                                     /* struct GI of indirect.metal */
+_Static_assert(sizeof(indirect_constants) == 128, "indirect_constants differs from the shader's struct");
+static void indirect_light(void)
+{
+    static const struct { uint32_t slices, steps; } quality[4] = { { 0, 0 }, { 1, 8 }, { 2, 8 }, { 3, 12 } };
+    static id<MTLComputePipelineState> prep, trace, accum, blur;
+    static id<MTLTexture> geometry, now, hist[2], smooth[2];
+    static uint32_t last_frame;
+    static int cur, show = -1;
+    if (!world_update()) return;
+    need_base();
+    if (!prep) {
+        prep = compute(lib_enhance, @"gi_prep", nil); trace = compute(lib_enhance, @"gi_trace", nil);
+        accum = compute(lib_enhance, @"gi_accum", nil); blur = compute(lib_enhance, @"gi_blur", nil);
+    }
+    gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.ds);
+    const NSUInteger w = bb->tex.width, h = bb->tex.height, tw = (w + 1) / 2, th = (h + 1) / 2;
+    if (now && (now.width != tw || now.height != th)) { drop(&geometry); drop(&now); for (int i = 0; i < 2; i++) { drop(&hist[i]); drop(&smooth[i]); } last_frame = 0; }
+    if (!now) {
+        const MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        geometry = texture(MTLTextureType2D, MTLPixelFormatRG32Uint, tw, th, 1, rw);
+        now = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, tw, th, 1, rw);
+        for (int i = 0; i < 2; i++) { hist[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, tw, th, 1, rw); smooth[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, tw, th, 1, rw); }
+    }
+    if (show < 0) show = getenv("GP_SHOW_GI") != NULL;     /* developer: the light instead of the scene */
+    indirect_constants k = { .proj = { (float)world.c.px, (float)world.c.py, (float)world.c.a, (float)world.c.b }, .size = { (uint32_t)w, (uint32_t)h }, .traced = { (uint32_t)tw, (uint32_t)th },
+                             .slices = quality[gp_enh.gi].slices, .steps = quality[gp_enh.gi].steps, .frame = frame_number, .valid = world.valid && last_frame && last_frame + 1 == frame_number,
+                             .radius = 500.0f, .intensity = 3.0f, .thickness = 25.0f, .show = (uint32_t)show };
+    memcpy(k.prev, world.prev, sizeof k.prev);
+    last_frame = frame_number;
+    id<MTL4ComputeCommandEncoder> ce = linear_scene();
+    const MTLSize grid = MTLSizeMake(tw, th, 1), group = MTLSizeMake(8, 8, 1);
+    [ctable setAddress:gp_transient(&k, sizeof k, 256, NULL) atIndex:0];
+    [ce setArgumentTable:ctable];
+#define PASS(p, ...) do { id<MTLTexture> const t_[] = { __VA_ARGS__ }; for (NSUInteger i_ = 0; i_ < sizeof t_ / sizeof *t_; i_++) [ctable setTexture:t_[i_].gpuResourceID atIndex:i_]; \
+        [ce setComputePipelineState:(p)]; [ce dispatchThreads:grid threadsPerThreadgroup:group]; between_dispatches(ce); } while (0)
+    PASS(prep, ds->tex, geometry);
+    PASS(trace, geometry, scene, now);
+    PASS(accum, now, hist[cur], hist[cur ^ 1]);
+    cur ^= 1;
+    id<MTLTexture> from = hist[cur];
+    for (int i = 0; i < 3; i++) {
+        const int32_t gap = 1 << i;
+        [ctable setAddress:gp_transient(&gap, sizeof gap, 256, NULL) atIndex:1];
+        PASS(blur, from, geometry, smooth[i & 1]);
+        from = smooth[i & 1];
+    }
+#undef PASS
+    [ce endEncoding];
+    bind_extra(1, ds->tex); bind_extra(2, surface_color);
+    full_screen(@"gi_fs", from, bb->tex, OVER, &k, sizeof k);
+}
+
+/* ================================================================ SMAA */
+typedef struct { float proj[4], prev[4][4]; uint32_t size[2], overlay, pad; } motion_constants;     /* struct MO of smaa.metal */
+_Static_assert(sizeof(motion_constants) == 96, "motion_constants differs from the shader's struct");
+static id<MTLTexture> motion[2];                          /* of the even and the odd frames */
+
+static void draw_motion(const camera *c, bool overlay)
+{
+    gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.auto_depth);
+    motion_constants k = { .proj = { (float)c->px, (float)c->py, (float)c->a, (float)c->b }, .size = { (uint32_t)bb->tex.width, (uint32_t)bb->tex.height }, .overlay = overlay };
+    memcpy(k.prev, world.prev, sizeof k.prev);
+    full_screen(@"motion_fs", ds->tex, motion[frame_number & 1], overlay ? OVER : REPLACE, &k, sizeof k);
+}
+/* the end of the world's view: its depth is about to be cleared for the weapon in the player's hands */
+static void world_done(void)
+{
+    gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.auto_depth);
+    if (!gp_enh.smaa || view.motion || !view.ambient || view.index != view.main || !ds || !world_update()) return;
+    const NSUInteger w = bb->tex.width, h = bb->tex.height;
+    if (ds->tex.width != w || ds->tex.height != h) return;
+    if (motion[0] && (motion[0].width != w || motion[0].height != h)) for (int i = 0; i < 2; i++) drop(&motion[i]);
+    if (!motion[0]) for (int i = 0; i < 2; i++) motion[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, w, h, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    draw_motion(&world.c, false);
+    view.motion = true;
+}
+static id<MTLTexture> area_texture(void (*fill)(uint8_t *), NSUInteger w, NSUInteger h)
+{
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG8Unorm width:w height:h mipmapped:NO];
+    d.usage = MTLTextureUsageShaderRead; d.storageMode = MTLStorageModeShared;
+    id<MTLTexture> t = [gp_mtl newTextureWithDescriptor:d];
+    uint8_t *data = malloc(w * h * 2);
+    if (!t || !data) gp_fatal("SMAA: no memory for an area texture");
+    gp_residency_add(t);
+    fill(data);
+    [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:data bytesPerRow:w * 2];
+    free(data);
+    return t;
+}
+static void smaa(void)
+{
+    static id<MTLTexture> edges, weights, blended[2], ortho, diag;
+    static uint32_t last_frame;
+    static float last_jitter;
+    gp_res *bb = gp_res_at(D.backbuffer);
+    const NSUInteger w = bb->tex.width, h = bb->tex.height;
+    const MTLTextureUsage use = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    if (!ortho) {
+        ortho = area_texture(gp_smaa_ortho, 16 * GP_SMAA_ORTHO, GP_SMAA_SETS * GP_SMAA_ORTHO);
+        diag = area_texture(gp_smaa_diag, 4 * GP_SMAA_DIAG, GP_SMAA_SETS * 4 * GP_SMAA_DIAG);
+    }
+    if (edges && (edges.width != w || edges.height != h)) { drop(&edges); drop(&weights); drop(&blended[0]); drop(&blended[1]); last_frame = 0; }
+    if (!edges) {
+        edges = texture(MTLTextureType2D, MTLPixelFormatRG8Unorm, w, h, 1, use);
+        weights = texture(MTLTextureType2D, MTLPixelFormatRGBA8Unorm, w, h, 1, use);
+        for (int i = 0; i < 2; i++) blended[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, w, h, 1, use);
+    }
+    const uint32_t at = frame_number & 1, known = view.motion;
+    id<MTLTexture> speed = known ? motion[at] : edges;     /* not read when unknown */
+    camera hands;
+    if (known && view.index != view.main && view.ambient && world_camera(&hands)) draw_motion(&hands, true);
+    bind_extra(1, known ? speed : weights);
+    full_screen(@"smaa_edges", bb->tex, edges, REPLACE, &known, sizeof known);
+    /* the area textures know the offsets of both frames */
+    const int32_t set = D.jitter > 0 ? 1 : D.jitter < 0 ? 2 : 0, sets[4] = { set, set, set, 0 };
+    bind_extra(1, diag); bind_extra(2, ortho);
+    full_screen(@"smaa_weights", edges, weights, REPLACE, sets, sizeof sets);
+    const uint32_t temporal = gp_enh.smaa == 2 && known;
+    bind_extra(1, weights); bind_extra(2, speed);
+    full_screen(@"smaa_blend", bb->tex, blended[at], REPLACE, &temporal, sizeof temporal);
+    const uint32_t history = temporal && world.valid && last_frame && last_frame + 1 == frame_number && D.jitter != 0 && last_jitter == -D.jitter;
+    bind_extra(1, blended[at ^ 1]); bind_extra(2, speed); bind_extra(3, known ? motion[at ^ 1] : edges);
+    full_screen(@"smaa_resolve", blended[at], bb->tex, REPLACE, &history, sizeof history);
+    last_frame = temporal ? frame_number : 0;
+    last_jitter = D.jitter;
 }
 
 /* ================================================================ bloom */
@@ -742,6 +915,7 @@ static void map_scene(void)
 {
     gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.auto_depth);
     const bool scene = view.scene;
+    if (scene) world_done();
     view.mapped = true;
     if (scene && gp_enh.bloom && MIN(bb->tex.width, bb->tex.height) >= 128) bloom(bb->tex);
     if (scene && bb->tex.pixelFormat == MTLPixelFormatRGBA16Float) {
@@ -753,6 +927,8 @@ static void map_scene(void)
         if (t == full) full = spare; else small = spare;
         bb->tex = spare; spare = t;
     }
+    if (scene && gp_enh.smaa) smaa();
+    D.jitter = 0;
     if (bb->tex == small && small) {
         gp_d3d9_begin_frame();
         gp_d3d9_end_pass();
@@ -838,15 +1014,16 @@ static void calibration_image(void)
 /* ================================================================ hooks */
 static void opaque_done(void)
 {
-    if (view.opaque_done || !(gp_enh.ao || gp_enh.ssr) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
+    if (view.opaque_done || !(gp_enh.ao || gp_enh.ssr || gp_enh.gi) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
     view.opaque_done = true;
     if (gp_enh.ao) ambient_occlusion();
+    if (gp_enh.gi && view.material) indirect_light();
     if (gp_enh.ssr && view.material) reflections();
 }
 
 int gp_enh_draw_begin(void)
 {
-    D.gbuffer = nil; D.material_map = 0;
+    D.gbuffer = nil; D.material_map = D.color_map = 0;
     if (D.rt[0] != D.backbuffer) return GP_ENH_PLAIN;
     if (!on_backbuffer()) {
         /* the HUD may be drawn without a depth buffer */
@@ -864,8 +1041,8 @@ int gp_enh_draw_begin(void)
     if (!strcmp(gp_fx_last_technique, "Ambient") && D.rs[14]) {
         view.scene = true;
         view.ambient++;
-        if (gp_enh.ao || gp_enh.pcss || gp_enh.ssr) vote_for();
-        if (gp_enh.ssr && view.index == view.main) take_material();
+        if (gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.smaa) vote_for();
+        if ((gp_enh.ssr || gp_enh.gi) && view.index == view.main) take_material();
         return GP_ENH_PLAIN;
     }
     if (gp_enh.pcss && D.rs[52] && !color && shadow_technique()) {
@@ -888,6 +1065,7 @@ void gp_enh_clear(uint32_t flags)
     if (flags & 4) light_reset();
     if (!(flags & 2)) return;
     opaque_done();                                         /* a view without translucent parts ends here */
+    if (!view.mapped) world_done();
     if (view.ambient > view.best_ambient) { view.best = view.index; view.best_ambient = view.ambient; }
     view.index++;
     view.ambient = view.nvotes = 0;
@@ -932,5 +1110,6 @@ void gp_enh_frame_start(void)
     take_options();
     /* menus are drawn at the full resolution: only a frame after one with a 3D scene starts smaller */
     set_targets(scene && gp_enh.metalfx && gp_enh.metalfx < 100);
+    D.jitter = scene && gp_enh.smaa == 2 ? (frame_number & 1 ? 0.25f : -0.25f) : 0.0f;
     if ((old.hdr != gp_enh.hdr || !old.metalfx != !gp_enh.metalfx) && D.layer) gp_present_setup(D.layer, D.width, D.height);
 }

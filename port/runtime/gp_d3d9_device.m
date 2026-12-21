@@ -114,7 +114,7 @@ static void read_present_parameters(gaddr pp)
     if (!gp_format_info(D.bb_format) || gp_format_info(D.bb_format)->mtl != MTLPixelFormatBGRA8Unorm)
         gp_fatal("back buffer format %u", D.bb_format);
     if (rd32(pp + 12) > 1) gp_log("D3D: %u back buffers requested; presentation is double buffered by the layer", rd32(pp + 12));
-    if (rd32(pp + 16)) gp_fatal("multisampled back buffer (type %u)", rd32(pp + 16));
+    if (rd32(pp + 16)) gp_log("D3D: %ux multisampling requested; not supported, SMAA is in the Mac options", rd32(pp + 16));
     D.hwnd = hwnd;
     D.windowed = rd32(pp + 32);
     D.auto_depth_format = rd32(pp + 36) ? rd32(pp + 40) : 0;
@@ -215,6 +215,10 @@ void gp_d3d9_begin_pass(bool clear_color, uint32_t color, bool clear_depth, floa
         rp.colorAttachments[1].loadAction = D.material_clear ? MTLLoadActionClear : MTLLoadActionLoad;
         rp.colorAttachments[1].clearColor = MTLClearColorMake(0, 0, 0, 0);
         rp.colorAttachments[1].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[2].texture = D.gbuffer_color;
+        rp.colorAttachments[2].loadAction = rp.colorAttachments[1].loadAction;
+        rp.colorAttachments[2].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        rp.colorAttachments[2].storeAction = MTLStoreActionStore;
         D.material_clear = false;
     }
     gp_res *ds = gp_res_at(D.ds);

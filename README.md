@@ -30,6 +30,7 @@ your player profile.
 
 | Option | Values | Default | What it does |
 |---|---|---|---|
+| Anti-Aliasing (SMAA) | Off, SMAA 1x, SMAA 2x | SMAA 2x | Smooths jagged edges. SMAA 2x also combines two frames, which calms fine lines that flicker. |
 | Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Medium | Darkens corners, creases and the places where objects touch. |
 | Bloom (Dual Kawase) | Off, Low, Medium, Maximum | Low | Bright lights glow softly. |
 | Contact-Hardening Shadows (PCSS) | Off, Low, Medium, Maximum | Medium | Shadows are sharp at the point of contact and soften with distance. Off uses the original stencil shadows. |
@@ -37,19 +38,22 @@ your player profile.
 | HDR Paper White | Automatic, 80 to 500 nits | Automatic | Brightness of the white of menus and normal surfaces. |
 | HDR Peak Brightness | Automatic, 400 to 4000 nits | Automatic | The brightest light the picture uses. |
 | HDR Test Image | Off, On | Off | With HDR on, shows a test image for the two settings above. |
+| Indirect Light | Off, Low, Medium, Maximum | Medium | Lit surfaces softly light what is around them, in their own color. |
 | Reduced Color Banding | Off, On | On | 16 bits per color and dithering, for smooth gradients in fog, smoke and dark rooms. |
 | MetalFX Upscaling | Off, Performance (50%), Balanced (59%), Quality (67%), Full Size | Off | Draws the 3D picture smaller and scales it up; menus and the HUD keep the full resolution. All settings also scale the finished picture to the window, and Full Size does only that. |
 | Screen-Space Reflections | Off, Low, Medium, Maximum | Medium | Polished floors, metal and glass mirror what is on the screen, using the game's own specular maps. |
 | Tone Mapping | Original, GT7 | GT7 | GT7 keeps detail and color in bright lights that the original clips to white. |
 
-16x anisotropic texture filtering is always on, whatever the game's own texture filtering option says.
+16x anisotropic texture filtering is always on, whatever the game's own texture filtering option says. The game's own
+anti-aliasing option has no effect; use Anti-Aliasing (SMAA).
 
 To calibrate HDR, turn on HDR Display Output and the HDR Test Image, then raise HDR Peak Brightness until the disc in the
 white square just disappears while the ring around it stays visible. macOS does not report the brightness of the screen in
 nits; the port estimates it, so the nit values are approximate.
 
-At 1920x1080 on an M4 Pro, the first room of the Admin level runs at about 80 frames per second with the default settings,
-150 with MetalFX Quality and 150 to 220 with MetalFX Performance.
+At 1920x1080 on an M4 Pro, the first room of the Facility_Bypass level runs at about 60 to 65 frames per second with the
+default settings, 120 to 130 with MetalFX Quality and 200 with MetalFX Performance. Turning Indirect Light off adds about 10
+to the default settings.
 
 ## Supported
 
@@ -67,8 +71,9 @@ At 1920x1080 on an M4 Pro, the first room of the Admin level runs at about 80 fr
 - Not tested on a Mac without Xcode; tested on one Mac only.
 - MetalFX and HDR have had little checking on real displays.
 - Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion or
-  screen-space reflections.
-- Screen-space reflections can only show what is on the screen, so they fade out towards its edges.
+  screen-space reflections or indirect light.
+- Screen-space reflections and indirect light only know what is on the screen: reflections fade out towards its edges, and
+  a lit wall stops lighting the room when you look away from it.
 
 ## Build from source
 
@@ -86,6 +91,6 @@ This builds the SR recompiler, `llasm`, the runtime and the bundled converter to
 
 The static recompiler is SR/SRW by Roman Pauer (MIT), kept in `port/third_party/SR` with the changes this port needed.
 Controller support is based on EchoPatch by Wemino (github.com/Wemino/EchoPatch, GPL-3.0): the byte signatures used to find the game's input functions, and the default button layout, come from it. Ambient occlusion is CORTAO, which builds on Intel's XeGTAO (both MIT). The PCSS shadows are ported from vwa-code by Andrey Proskurin and
-UnityPCSS by TheMasonX (both MIT). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
+UnityPCSS by TheMasonX (both MIT). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023. The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
 capstone and pefile; their licences are in the app under `Contents/Resources/licenses`. See `LICENSE.md`.
 "F.E.A.R." is a trademark of its owners; this project is not affiliated with them.

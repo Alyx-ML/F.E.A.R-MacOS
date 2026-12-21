@@ -283,7 +283,7 @@ static void make_tables(void)
 {
     if (vtable) return;
     MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new];
-    d.maxBufferBindCount = 19; d.maxTextureBindCount = 18; d.maxSamplerStateBindCount = 16;
+    d.maxBufferBindCount = 19; d.maxTextureBindCount = 19; d.maxSamplerStateBindCount = 16;
     d.supportAttributeStrides = YES; d.initializeBindings = YES;
     NSError *e = nil;
     vtable = [gp_mtl newArgumentTableWithDescriptor:d error:&e];
@@ -471,6 +471,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pkk.float_target = target && target->tex.pixelFormat == MTLPixelFormatRGBA16Float;
         pkk.shadow_mask = enh == GP_ENH_MASKED;
         pkk.material = !D.pass_gbuffer || D.rs[27] ? 0 : D.material_map ? 2 : 1;
+        pkk.material_color = pkk.material && D.color_map;
         ps = shader_variant(D.ps, &pkk, &pinfo);
     } else {
         ps = gp_ff_fragment_function(&pinfo.sampler_mask);
@@ -481,7 +482,10 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pk.color[i] = rt ? rt->tex.pixelFormat : MTLPixelFormatInvalid;
         pk.write[i] = i == 0 ? (D.rs[168] & 0xf) : (D.rs[189 + i] & 0xf);
     }
-    if (D.pass_gbuffer) { pk.color[1] = D.pass_gbuffer.pixelFormat; pk.write[1] = pkk.material ? 0xf : 0; }
+    if (D.pass_gbuffer) {
+        pk.color[1] = D.pass_gbuffer.pixelFormat; pk.color[2] = D.gbuffer_color.pixelFormat;
+        pk.write[1] = pk.write[2] = pkk.material ? 0xf : 0;
+    }
     gp_res *dsr = gp_res_at(D.ds);
     pk.depth = dsr ? dsr->tex.pixelFormat : MTLPixelFormatInvalid;
     pk.blend_enable = D.rs[27];
@@ -530,6 +534,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         sm_vs_misc vm = {0};
         vm.pos_fixup[0] = 1.0f / ((float)vp.w * kx);                   /* D3D9 pixel centres: +0.5 px right, */
         vm.pos_fixup[1] = -1.0f / ((float)vp.h * ky);                        /* +0.5 px down */
+        if (D.jitter != 0 && D.rt[0] == D.backbuffer && dsr && D.rs[7]) { vm.pos_fixup[0] *= 1.0f + 2.0f * D.jitter; vm.pos_fixup[1] *= 1.0f + 2.0f * D.jitter; }
         for (int i = 0; i < 6; i++) memcpy(vm.clip_planes[i], D.clip_planes[i], 16);
         [vtable setAddress:gp_transient(D.vs_const, sizeof D.vs_const, 256, NULL) atIndex:16];
         [vtable setAddress:gp_transient(&vm, sizeof vm, 256, NULL) atIndex:17];
@@ -570,6 +575,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     }
     if (enh == GP_ENH_MASKED) [ftable setTexture:gp_enh_mask().gpuResourceID atIndex:16];
     if (pkk.material == 2) [ftable setTexture:gp_res_at(D.material_map)->tex.gpuResourceID atIndex:17];
+    if (pkk.material_color) [ftable setTexture:gp_res_at(D.color_map)->tex.gpuResourceID atIndex:18];
     [D.enc setArgumentTable:ftable atStages:MTLRenderStageFragment];
     trace_draw(decl, streams);
     gp_debug_trace("draw");

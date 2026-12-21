@@ -26,6 +26,9 @@ NITS = lambda values: [(f'PerformanceOptionSetting_MacNits{v}', v) for v in valu
 AUTO = 'PerformanceOptionSetting_MacAutomatic'
 NONE = -1                                                        # Off of the options where 0 means never chosen (gp_enhance.m)
 OPTIONS = [
+    ('ZMac0_AntiAliasing', 'MacAntiAliasing', [('PerformanceOptionSetting_MacSMAA2x', 2), ('PerformanceOptionSetting_MacSMAA1x', 1), (OFF, NONE)], DEFAULT_ON,
+     'Anti-Aliasing (SMAA)',
+     'Smooths jagged edges. SMAA 2x also combines two frames, which calms fine lines that flicker when you move.'),
     ('ZMacA_AmbientOcclusion', 'MacAmbientOcclusion', [(HIGH, 3), (MEDIUM, 2), (LOW, 1), (OFF, 0)], DEFAULT_ON,
      'Ambient Occlusion (CORTAO)',
      'Darkens corners, creases and the places where objects touch. Higher settings are smoother but slower.'),
@@ -47,6 +50,9 @@ OPTIONS = [
     ('ZMacG_HDRTestImage', 'MacHDRCalibration', [(ON, 1), (OFF, 0)], DEFAULT_OFF,
      'HDR Test Image',
      'With HDR on, shows a test image. Raise HDR Peak Brightness until the disc in the square just disappears.'),
+    ('ZMacH0_IndirectLight', 'MacIndirectLight', [(HIGH, 3), (MEDIUM, 2), (LOW, 1), (OFF, NONE)], DEFAULT_ON,
+     'Indirect Light',
+     'Lit surfaces softly light what is around them, in their own color. Higher settings are smoother but slower.'),
     ('ZMacH_LessBanding', 'MacLessBanding', [(ON, 1), (OFF, NONE)], DEFAULT_ON,
      'Reduced Color Banding',
      'Draws the picture with 16 bits per color so that fog, smoke and dark walls show smooth gradients.'),
@@ -61,7 +67,8 @@ OPTIONS = [
      'Tone Mapping',
      'GT7 keeps detail and color in bright lights that the original game clips to white.'),
 ]
-TEXTS = {LOW: 'Low', 'PerformanceOptionSetting_MacGT7': 'GT7', 'PerformanceOptionSetting_MacOriginal': 'Original',
+TEXTS = {LOW: 'Low', 'PerformanceOptionSetting_MacSMAA1x': 'SMAA 1x', 'PerformanceOptionSetting_MacSMAA2x': 'SMAA 2x',
+         'PerformanceOptionSetting_MacGT7': 'GT7', 'PerformanceOptionSetting_MacOriginal': 'Original',
          AUTO: 'Automatic', 'PerformanceOptionSetting_MacFXWindow': 'Full Size', 'PerformanceOptionSetting_MacFXQuality': 'Quality (67%)',
          'PerformanceOptionSetting_MacFXBalanced': 'Balanced (59%)', 'PerformanceOptionSetting_MacFXPerformance': 'Performance (50%)',
          **{key: f'{v} nits' for _, _, settings, *_ in OPTIONS for key, v in settings if 'MacNits' in key},

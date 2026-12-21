@@ -181,10 +181,8 @@ static uint32_t CheckDeviceFormat_(gp_thread *t)
 static uint32_t CheckDeviceMultiSampleType_(gp_thread *t)
 {
     /* (this, adapter, devtype, surfaceFormat, windowed, msType, *quality) */
-    uint32_t ms = A(5);
-    bool ok = ms == 0 || ((ms == 2 || ms == 4) && [gp_mtl supportsTextureSampleCount:ms]);
     if (A(6)) wr32(A(6), 1);
-    return ok ? D3D_OK : D3DERR_NOTAVAILABLE;
+    return A(5) == 0 ? D3D_OK : D3DERR_NOTAVAILABLE;          /* no multisampling: the anti-aliasing is SMAA (gp_enhance.m) */
 }
 static uint32_t CheckDepthStencilMatch_(gp_thread *t)
 {

@@ -567,13 +567,14 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         bool depth = false;
         for (int i = 0; i < p.n; i++) if (p.ins[i].has_dst && p.ins[i].dst.type == R_DEPTHOUT) depth = true;
         info->writes_depth = depth;
-        const bool material = key->material && !(outs & 2);
-        if (material) put(b, " float4 c1 [[color(1)]];");
+        const bool material = key->material && !(outs & 6);
+        if (material) put(b, " float4 c1 [[color(1)]]; float4 c2 [[color(2)]];");
         if (depth) put(b, " float depth [[depth(any)]];");
         put(b, " };\n");
         put(b, "fragment pout gp_main(sm_varyings in [[stage_in]], constant float4 *c [[buffer(0)]], constant sm_ps_misc *m [[buffer(1)]],"
                " constant sm_ints *ints [[buffer(2)]]%s", key->shadow_mask ? ", texture2d<float, access::read> shadow [[texture(16)]]" : "");
         if (material && key->material == 2) put(b, ", texture2d<float> spec_map [[texture(17)]]");
+        if (material && key->material_color) put(b, ", texture2d<float> color_map [[texture(18)]]");
         for (int s = 0; s < 16; s++) {
             if (!(info->sampler_mask & (1u << s))) continue;
             uint8_t ty = sampler_type(&g, s);
@@ -674,10 +675,12 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         if (key->float_target) put(b, "    oC0 = float4(clamp(oC0.xyz, -64.0f, 64.0f), saturate(oC0.w));\n");
         if (key->shadow_mask) put(b, "    oC0.xyz *= shadow.read(uint2(in.pos.xy)).x;\n");
         for (int k = 0; k < 4; k++) if (info->color_outputs & (1u << k)) put(b, "    o.c%d = oC%d;\n", k, k);
-        if (key->material == 1 && !(info->color_outputs & 2)) put(b, "    o.c1 = float4(0.0f);\n");
-        if (key->material == 2 && !(info->color_outputs & 2))      /* the game's lit shaders read all maps of a material at t0 */
-            put(b, "    constexpr sampler spec_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"
-                   "    float4 spec = spec_map.sample(spec_s, in.t0.xy);\n"
+        const bool material = key->material && !(info->color_outputs & 6);
+        if (material) put(b, "    constexpr sampler spec_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"
+                             "    o.c2 = %s;\n", key->material_color ? "color_map.sample(spec_s, in.t0.xy)" : "float4(0.0f)");
+        if (material && key->material == 1) put(b, "    o.c1 = float4(0.0f);\n");
+        if (material && key->material == 2)                        /* the game's lit shaders read all maps of a material at t0 */
+            put(b, "    float4 spec = spec_map.sample(spec_s, in.t0.xy);\n"
                    "    o.c1 = float4(spec.rgb, saturate(log2(1.0f + max(spec.a * m->spec_power, 0.0f)) / 8.0f));\n");
         if (info->writes_depth) put(b, "    o.depth = odepth;\n");
         put(b, "    return o;\n}\n");

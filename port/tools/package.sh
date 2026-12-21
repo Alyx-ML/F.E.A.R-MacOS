@@ -42,7 +42,7 @@ cat > "$RES/licenses/NOTICE.txt" <<'N'
 The converter uses SR (static recompiler, MIT licence, Roman Pauer), udis86 (BSD), capstone (BSD) and pefile (MIT).
 Game controllers use SDL3 (zlib licence).
 Graphics: CORTAO and XeGTAO (MIT) for ambient occlusion, vwa-code and UnityPCSS (MIT) for PCSS shadows, GT7 tone mapping
-by Polyphony Digital (MIT).
+by Polyphony Digital (MIT), SMAA by Jorge Jimenez and others (MIT) for anti-aliasing.
 The first-launch converter bundles LLVM/LLD (Apache-2.0 with LLVM exception), zstd (BSD), z3 (MIT) and CPython (PSF licence).
 The app contains no game files and no code derived from the game. The converted game code is created on the
 player's own Mac from the player's own copy of the game and is kept in ~/Library/Application Support/FEAR Native.

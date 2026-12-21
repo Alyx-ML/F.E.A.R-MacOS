@@ -173,10 +173,19 @@ vertex FV full_vs(uint vid [[vertex_id]])
     FV o; o.pos = float4(p * 2.0f - 1.0f, 0.0f, 1.0f); return o;
 }
 fragment float4 copy_fs(FV in [[stage_in]], texture2d<float, access::read> t [[texture(0)]], constant float &scale [[buffer(0)]]) { return t.read(uint2(in.pos.xy)) * scale; }
-// multiplies the scene (gamma encoded) by the visibility (linear light)
-fragment float4 ao_fs(FV in [[stage_in]], texture2d<float, access::read> t [[texture(0)]])
+// multiplies the scene (gamma encoded) by the visibility (linear light). The filter of CORTAO takes every third pixel; the mean
+// of the 3x3 pixels at the same depth (packed: view depth, 0 at the sky) removes the grid that this leaves.
+fragment float4 ao_fs(FV in [[stage_in]], texture2d<float, access::read> t [[texture(0)]], texture2d<uint, access::read> packed [[texture(1)]])
 {
-    return float4(float3(pow(saturate(t.read(uint2(in.pos.xy)).r), 1.0f / 2.2f)), 1.0f);
+    int2 p = int2(in.pos.xy), hi = int2(t.get_width(), t.get_height()) - 1;
+    float z = as_type<float>(packed.read(uint2(p)).r), sum = 0.0f, n = 0.0f;
+    if (z <= 0.0f) return float4(1.0f);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        uint2 q = uint2(clamp(p + int2(x, y), int2(0), hi));
+        if (abs(as_type<float>(packed.read(q).r) - z) > 0.02f * z) continue;
+        sum += t.read(q).r; n += 1.0f;
+    }
+    return float4(float3(pow(saturate(sum / n), 1.0f / 2.2f)), 1.0f);
 }
 
 static float3 decode(float3 c) { return select(pow((c + 0.055f) / 1.055f, 2.4f), c / 12.92f, c <= 0.04045f); }
@@ -203,13 +212,13 @@ struct SR {
 };
 static float gloss_power(float a) { return exp2(a * 8.0f) - 1.0f; }
 static float mirror(float a) { return smoothstep(0.28f, 0.72f, a); }                 // exponent 4: nothing, 53: all
-static float view_z(float z, constant SR &k) { return k.proj.w / (min(z, 0.9999999f) - k.proj.z); }
+template <typename K> static float view_z(float z, constant K &k) { return k.proj.w / (min(z, 0.9999999f) - k.proj.z); }
 static float2 to_pixel(float3 v, constant SR &k)
 {
     float2 n = v.xy * k.proj.xy / v.z;
     return float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) * float2(k.size);
 }
-static float3 normal_at(depth2d<float, access::read> zt, int2 p, float3 v, constant SR &k)
+template <typename K> static float3 normal_at(depth2d<float, access::read> zt, int2 p, float3 v, constant K &k)
 {
     float3 ex, ey;
     surface(zt, p, v, k, ex, ey);

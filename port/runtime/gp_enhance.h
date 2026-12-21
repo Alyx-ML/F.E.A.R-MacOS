@@ -1,5 +1,5 @@
 /* Mac graphics enhancements: GT7 tone mapping, HDR (EDR) output and its calibration, PCSS soft shadows, CORTAO ambient
-   occlusion, screen-space reflections, bloom, less color banding, MetalFX upscaling.
+   occlusion, screen-space reflections, indirect light, SMAA, bloom, less color banding, MetalFX upscaling.
    Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's profile keeps. */
 #ifndef GP_ENHANCE_H
 #define GP_ENHANCE_H
@@ -14,6 +14,8 @@ typedef struct {
     int pcss;                         /* 0 off (the game's stencil shadows), 1 low, 2 medium, 3 high */
     int ao;                           /* 0 off, 1 low, 2 medium, 3 high */
     int ssr;                          /* screen-space reflections: 0 off, 1 low, 2 medium, 3 high */
+    int gi;                           /* indirect light: 0 off, 1 low, 2 medium, 3 high */
+    int smaa;                         /* anti-aliasing: 0 off, 1 SMAA 1x, 2 SMAA 2x (T2x, two frames) */
     int bloom;                        /* dual Kawase bloom: 0 off, 1 low, 2 medium, 3 high */
     int banding;                      /* 1: 16 bits per color channel, dithered on the way to the display */
     int metalfx;                      /* percent of the game's resolution the scene is drawn at; 100: only the finished image is
