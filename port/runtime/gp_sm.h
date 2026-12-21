@@ -2,6 +2,7 @@
 #ifndef GP_SM_H
 #define GP_SM_H
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Binding layout shared with the draw code:
@@ -33,15 +34,18 @@ typedef struct {
     float clip_planes[6][4];
 } sm_vs_misc;
 
+/* the layout of struct sm_ps_misc in the Metal source (gp_sm.c), where a float4 starts on 16 bytes */
 typedef struct {
     float alpha_ref;                  /* 0..1 */
     uint32_t alpha_func;              /* D3DCMPFUNC; 8 = always (no test) */
     uint32_t fog_mode;                /* 0 off, 1 exp, 2 exp2, 3 linear (table fog), 4 vertex fog factor */
-    float fog_start, fog_end, fog_density;
+    float fog_start, fog_end, fog_density, pad[2];
     float fog_color[4];
     float lod_bias[16];
     float bumpenv[8][4];              /* ps_1_x texbem matrices (00 01 10 11) */
 } sm_ps_misc;
+_Static_assert(offsetof(sm_ps_misc, fog_color) == 32 && offsetof(sm_ps_misc, lod_bias) == 48 && offsetof(sm_ps_misc, bumpenv) == 112,
+               "sm_ps_misc differs from the shader's struct");
 
 /* usage/index of each vertex shader input register (from dcl), filled by sm_translate */
 typedef struct {

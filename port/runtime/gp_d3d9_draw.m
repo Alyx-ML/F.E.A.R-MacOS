@@ -435,6 +435,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
 {
     (void)nstreams_user;
     make_tables();
+    gp_d3d9_update_mips();
     const int enh = D.vs ? gp_enh_draw_begin() : (gp_enh_draw_begin(), GP_ENH_PLAIN);
     is_caster = enh == GP_ENH_CASTER;
     if (is_caster) { prepare_caster(streams); return true; }
@@ -913,6 +914,7 @@ static uint32_t StretchRect_(gp_thread *t)
     [enc setArgumentTable:ftable atStages:MTLRenderStageFragment];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [enc endEncoding];
+    gp_d3d9_rendered_to(dst);
     D.pass_invalid = true;
     return D3D_OK;
 }

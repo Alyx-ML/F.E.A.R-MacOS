@@ -195,6 +195,7 @@ void gp_d3d9_begin_pass(bool clear_color, uint32_t color, bool clear_depth, floa
         if (!r) continue;
         MTLRenderPassColorAttachmentDescriptor *ca = rp.colorAttachments[i];
         ca.texture = r->tex;
+        gp_d3d9_rendered_to(r);
         ca.level = r->owner ? r->level : 0;
         ca.slice = r->owner ? r->face : 0;
         ca.loadAction = clear_color ? MTLLoadActionClear : MTLLoadActionLoad;

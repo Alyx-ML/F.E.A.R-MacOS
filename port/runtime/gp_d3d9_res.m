@@ -443,6 +443,25 @@ static uint32_t GenerateMipSubLevels_(gp_thread *t)
     [ce endEncoding];
     return 0;
 }
+void gp_d3d9_rendered_to(const gp_res *s)
+{
+    gp_res *r = s->owner && s->level == 0 ? gp_res_at(s->owner) : NULL;
+    if (r && (r->usage & USAGE_AUTOGENMIPMAP) && r->levels > 1) r->mips_stale = true;
+}
+void gp_d3d9_update_mips(void)
+{
+    for (int s = 0; s < 16; s++) {
+        gp_res *r = gp_res_at(D.textures[s]);
+        if (!r || !r->mips_stale) continue;
+        bool target = false;                                    /* still being rendered to: the chain is made when that is over */
+        for (int i = 0; i < 4; i++) { gp_res *rt = gp_res_at(D.rt[i]); if (rt && rt->owner == D.textures[s]) target = true; }
+        if (target) continue;
+        id<MTL4ComputeCommandEncoder> ce = gp_d3d9_blit_encoder();
+        [ce generateMipmapsForTexture:r->tex];
+        [ce endEncoding];
+        r->mips_stale = false;
+    }
+}
 static uint32_t SetAutoGenFilterType_(gp_thread *t) { (void)t; return D3D_OK; }
 
 /* standalone surfaces */

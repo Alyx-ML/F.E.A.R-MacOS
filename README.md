@@ -52,7 +52,6 @@ The defaults are Medium ambient occlusion, Medium PCSS, GT7, and HDR off.
 - Separate button for Activate (doors, items) is not mapped on the controller.
 - Not tested on a Mac without Xcode; tested on one Mac only.
 - MetalFX and HDR have had little checking on real displays.
-- Distant buildings and water have wrong green and purple colors in the Docks level. The new graphics options do not cause it.
 - Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion.
 
 ## Build from source
