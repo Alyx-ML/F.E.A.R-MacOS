@@ -540,8 +540,11 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         }
         if (key->shadow)
             put(b, "struct sm_shadow { float4 m[3]; float near, far; uint directional, faces; };\n"
-                   "struct vout { float4 pos [[position]]; %s float4 d0, d1, t0, t1, t2, t3, t4, t5, t6, t7; float fog, psize; };\n",
-                   key->shadow == 1 ? "uint layer [[render_target_array_index]];" : "");
+                   "struct vout { float4 pos [[position]]; %s float4 d0 [[user(d0)]]; float4 d1 [[user(d1)]];"
+                   " float4 t0 [[user(t0)]]; float4 t1 [[user(t1)]]; float4 t2 [[user(t2)]]; float4 t3 [[user(t3)]];"
+                   " float4 t4 [[user(t4)]]; float4 t5 [[user(t5)]]; float4 t6 [[user(t6)]]; float4 t7 [[user(t7)]];"
+                   " float fog [[user(fog)]]; float psize; %s };\n",
+                   key->shadow != 2 ? "uint layer [[render_target_array_index]];" : "", key->shadow == 3 ? "float reach [[clip_distance]] [1];" : "");
         else put(b, "struct vout { float4 pos [[position]]; float4 d0 [[user(d0)]]; float4 d1 [[user(d1)]];"
                " float4 t0 [[user(t0)]]; float4 t1 [[user(t1)]]; float4 t2 [[user(t2)]]; float4 t3 [[user(t3)]];"
                " float4 t4 [[user(t4)]]; float4 t5 [[user(t5)]]; float4 t6 [[user(t6)]]; float4 t7 [[user(t7)]];"
@@ -576,6 +579,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         if (material && key->material == 2) put(b, ", texture2d<float> spec_map [[texture(17)]]");
         if (material && key->material_color) put(b, ", texture2d<float> color_map [[texture(18)]]");
         if (key->soft) put(b, ", texture2d<uint, access::read> geo [[texture(19)]]");
+        if (key->soft && key->lit) put(b, ", texture3d<float> smoke_light [[texture(20)]]");
         for (int s = 0; s < 16; s++) {
             if (!(info->sampler_mask & (1u << s))) continue;
             uint8_t ty = sampler_type(&g, s);
@@ -641,7 +645,8 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         /* o.pos is (px x, py y, z, view z); sh->m takes (x, y, w) into light space */
         put(b, "    float4 h = float4(o.pos.xy, o.pos.w, 1.0f);\n"
                "    float3 q = float3(dot(sh->m[0], h), dot(sh->m[1], h), dot(sh->m[2], h));\n");
-        if (key->shadow == 1)
+        if (key->shadow == 3) put(b, "    o.reach[0] = length(q) - 85.0f;\n");
+        if (key->shadow != 2)
             put(b, "    float3 f; uint face = (sh->faces >> (3u * instance)) & 7u;\n"                                   /* s, t, major axis of each cube face */
                    "    switch (face) { case 0: f = float3(-q.z, -q.y, q.x); break; case 1: f = float3(q.z, -q.y, -q.x); break;\n"
                    "    case 2: f = float3(q.x, q.z, q.y); break; case 3: f = float3(q.x, -q.z, -q.y); break;\n"
@@ -678,6 +683,12 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         if (key->soft)                                             /* position.w is 1 / view depth; 0 in the geometry texture is the sky */
             put(b, "    float behind = as_type<float>(geo.read(uint2(in.pos.xy)).y), gap = behind - 1.0f / in.pos.w;\n"
                    "    if (behind > 0.0f) oC0.%s *= smoothstep(0.0f, 1.0f, gap / m->soft);\n", key->soft == 1 ? "w" : "xyz");
+        if (key->soft && key->lit)                                 /* the slices of the grid: smoke_z() of volumetric.metal */
+            put(b, "    constexpr sampler smoke_s(filter::linear, address::clamp_to_edge);\n"
+                   "    float3 lamp = smoke_light.sample(smoke_s, float3(in.pos.xy / float2(geo.get_width(), geo.get_height()), log2(max(1.0f / in.pos.w, 16.0f) / 16.0f) / 8.0f)).rgb;\n"
+                   "    float lamp_y = dot(lamp, float3(0.3f, 0.5f, 0.2f)), top = max3(oC0.x, oC0.y, oC0.z), low = min3(oC0.x, oC0.y, oC0.z);\n"
+                   "    float3 shade = 0.45f + 1.15f * (1.0f - exp(-1.3f * mix(float3(lamp_y), lamp, 0.6f)));\n"
+                   "    oC0.xyz *= mix(shade, max(shade, 1.0f), smoothstep(0.25f, 0.6f, top - low));\n");   /* fire gives its own light */
         for (int k = 0; k < 4; k++) if (info->color_outputs & (1u << k)) put(b, "    o.c%d = oC%d;\n", k, k);
         const bool material = key->material && !(info->color_outputs & 6);
         if (material) put(b, "    constexpr sampler spec_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"

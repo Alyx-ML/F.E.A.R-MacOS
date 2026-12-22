@@ -93,7 +93,11 @@ your player profile.
 shadows where objects touch a surface, and need Contact-Hardening Shadows (PCSS).
 
 **Volumetric Light** is another setting of the launcher, on by default. The air in the light of lamps and of the flashlight
-glows a little, and what stands in the light throws its shadow through it. It needs Contact-Hardening Shadows (PCSS) too.
+glows a little, and what stands in the light throws its shadow through it. Gun smoke and dust are lit as well: they are bright
+under a lamp and dark in the shadow. It needs Contact-Hardening Shadows (PCSS) too.
+
+**Flashlight Shadows** are off by default, because the original game has none. Switch them on in the launcher, and people,
+walls and objects throw moving shadows in the light of your flashlight. They need Contact-Hardening Shadows (PCSS) too.
 
 Smoke, dust and sparks always fade out where they meet a wall or the floor, instead of being cut off in a straight line.
 
@@ -107,7 +111,8 @@ nits; the port estimates it, so the nit values are approximate.
 At 1920x1080 on an M4 Pro, the lobby at the start of the Admin level runs at about 110 frames per second with every option
 on Medium, 85 on Maximum and 155 on Maximum with MetalFX Quality, contact shadows included. HDR was off.
 Volumetric Light was added later and takes about a quarter of a millisecond more per frame (measured in Bishop Rescue). It is
-left out for lights as large as a landscape, such as the sun.
+left out for lights as large as a landscape, such as the sun. Flashlight Shadows take about half a millisecond while the
+flashlight is on, and the light on smoke about a tenth or less while there is smoke (both measured in Docks).
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
 **Auto-detect** on the Performance page therefore changes nothing.

@@ -24,12 +24,14 @@ typedef struct {
     uint8_t clip_planes;              /* D3DRS_CLIPPLANEENABLE bits for vertex shaders */
     bool ps_texcoord_projected[8];    /* ps_1_x "tex" honours D3DTTFF_PROJECTED */
     /* graphics enhancements (gp_enhance.m) */
-    uint8_t shadow;                   /* vertex: render into a shadow map; 1 = cube faces by instance, 2 = directional. buffer(19) = sm_shadow */
+    uint8_t shadow;                   /* vertex: render into a shadow map; 1 = cube faces by instance, 2 = directional, 3 = as 1, but without what is
+                                         within arm's reach of the light. buffer(19) = sm_shadow */
     bool shadow_mask;                 /* pixel: colour times the shadow mask, texture(16) */
     uint8_t material;                 /* pixel: also writes the material to color 1; 1: none (zero), 2: the specular map (texture(17)) and its gloss */
     bool material_color;              /* pixel, with material: the diffuse map (texture(18)) to color 2, else zero */
     uint8_t soft;                     /* pixel: fades out in front of the scene behind it, whose depth is in texture(19) (gp_enhance.m, geometry);
                                          1: the alpha, 2: the color */
+    bool lit;                         /* pixel, with soft: smoke takes the light of the place it is in from texture(20) (gp_enhance.m, smoke) */
     bool float_target;                /* pixel: the render target is floating point: keep alpha in 0..1 as an 8-bit target does */
 } sm_key;
 

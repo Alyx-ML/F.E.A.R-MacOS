@@ -8,6 +8,9 @@
 //   glow_at     the light in front of a pixel, following the edges of the full-size depth. apply_fs adds it to the scene, or
 //               vol_apply_fs when none of the effects of apply_fs is on.
 enum { V_POINT, V_SPOT, V_CUBE, V_BOX };
+// Lit smoke:
+//   smoke_light  for each light: what it adds in each cell of a coarse grid in front of the camera. The pixel shaders of the
+//                smoke sprites read the grid (gp_sm.c, lit).
 struct VL {
     float4 proj;                    // as in GB
     float4 map[3];                  // view space -> the shadow map (V_BOX: texture u, v and depth 0..1; else world axes at the light)
@@ -132,4 +135,44 @@ fragment float4 vol_apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], textur
     uint2 p = uint2(in.pos.xy);
     float3 air = glow_at(light, p, geo.read(p).xy);
     return max3(air.r, air.g, air.b) < 2e-5f ? dst : float4(encode(decode(max(dst.rgb, 0.0f)) + air), dst.a);
+}
+
+// the view depth of a slice boundary, 0..1 of the grid: 16 to 4096 units, finer in front
+static float smoke_z(float s) { return 16.0f * exp2(8.0f * s); }
+kernel void smoke_clear(texture3d<float, access::write> grid [[texture(0)]], uint3 g [[thread_position_in_grid]]) { grid.write(float4(0.0f), g); }
+kernel void smoke_light(texture3d<float, access::read_write> grid [[texture(1)]], depthcube<float> cube [[texture(2)]], depth2d<float> flat [[texture(3)]],
+                        texture2d<float> image [[texture(4)]], texturecube<float> around [[texture(5)]], texture2d<float> fall [[texture(6)]],
+                        constant VL &k [[buffer(0)]], uint3 cell [[thread_position_in_grid]])   // k.steps: the first slice
+{
+    constexpr sampler lin(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    const uint3 g = cell + uint3(k.origin, k.steps);
+    const float3 size = float3(grid.get_width(), grid.get_height(), grid.get_depth());
+    float3 light = 0.0f;
+    for (uint i = 0u; i < 4u; i++) {                                     // four places in the cell: soft edges of the shadows
+        float3 at = (float3(g) + float3(i & 1u ? 0.75f : 0.25f, i & 2u ? 0.75f : 0.25f, (float(i) + 0.5f) * 0.25f)) / size;
+        float3 p = geo_pos(at.xy * float2(k.size), smoke_z(at.z), k), c = 1.0f;
+        float4 h = float4(p, 1.0f);
+        float3 q = float3(dot(k.map[0], h), dot(k.map[1], h), dot(k.map[2], h));
+        float w = 1.0f;
+        if (k.kind == V_BOX) {
+            if (any(q < 0.0f) || any(q > 1.0f)) continue;
+            if (k.shadow != 0u) w = flat.sample_compare(s_cmp, q.xy, q.z);
+            c = image.sample(lin, q.xy, level(2.0f)).rgb * fall.sample(lin, float2(q.z, 0.5f), level(0.0f)).rgb;
+        } else {
+            float3 a = abs(q);
+            float r = length(q), m = max3(a.x, a.y, a.z), s = r / k.light.w;
+            if (s >= 1.0f) continue;
+            if (k.shadow != 0u && m > k.near) w = cube.sample_compare(s_cmp, q, k.far / (k.far - k.near) * (m - k.near) / m);
+            w *= (1.0f - s * s) * (1.0f - s * s);
+            if (k.kind == V_SPOT) {
+                float3 t = float3(dot(k.tex[0], h), dot(k.tex[1], h), dot(k.tex[3], h));
+                if (t.z <= 0.0f || any(t.xy < 0.0f) || any(t.xy > t.z)) continue;
+                c = image.sample(lin, t.xy / t.z, level(2.0f)).rgb;
+            } else if (k.kind == V_CUBE)
+                c = around.sample(lin, float3(dot(k.tex[0], h), dot(k.tex[1], h), dot(k.tex[2], h)), level(2.0f)).rgb;
+        }
+        light += c * w;
+    }
+    // in the game's own units, in which the lights of a surface are added up
+    grid.write(grid.read(g) + float4(min(light * max(k.color.rgb, 0.0f) * 0.25f, 4.0f), 0.0f), g);
 }

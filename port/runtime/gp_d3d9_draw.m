@@ -283,7 +283,7 @@ static void make_tables(void)
 {
     if (vtable) return;
     MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new];
-    d.maxBufferBindCount = 19; d.maxTextureBindCount = 20; d.maxSamplerStateBindCount = 16;
+    d.maxBufferBindCount = 19; d.maxTextureBindCount = 21; d.maxSamplerStateBindCount = 16;
     d.supportAttributeStrides = YES; d.initializeBindings = YES;
     NSError *e = nil;
     vtable = [gp_mtl newArgumentTableWithDescriptor:d error:&e];
@@ -381,6 +381,7 @@ static void trace_draw(const gp_vdecl *decl, const stream_bind *streams)
 
 /* set by prepare() when the draw is a shadow map caster: the caller adds the vertices to `caster` and hands it over */
 static bool is_caster;
+static bool also_caster;                      /* the draw goes to the screen, and `caster` to the shadow map of the flashlight */
 
 static uint32_t vertex_inputs(const gp_vdecl *decl, sm_key *vk, pso_key *pk)
 {
@@ -412,7 +413,7 @@ static uint64_t vertex_ints(void)
 
 /* a shadow volume whose vertex shader fills a shadow map */
 static gp_enh_draw caster;
-static void prepare_caster(const stream_bind *streams)
+static void prepare_caster(const stream_bind *streams, id<MTLFunction> ps, bool torch)
 {
     extern const char *gp_fx_last_technique;
     sm_key vk = {0};
@@ -420,10 +421,14 @@ static void prepare_caster(const stream_bind *streams)
     caster = (gp_enh_draw){0};
     caster.streams = pk.stride_mask = vertex_inputs(current_decl(), &vk, &pk);
     vk.shadow = strncmp(gp_fx_last_technique, "Directional", 11) ? 1 : 2;
+    if (torch) {                                                         /* the player's own arms and weapon would always stand in the beam */
+        const gp_vdecl *decl = current_decl();
+        for (uint32_t i = 0; i < decl->n; i++) if (decl->e[i].usage == 1 || decl->e[i].usage == 2) vk.shadow = 3;      /* D3DDECLUSAGE_BLENDWEIGHT, _BLENDINDICES: a model */
+    }
     pk.shadow_map = 1;
     id<MTLFunction> vs = shader_variant(D.vs, &vk, NULL);
-    pk.vs = (uintptr_t)(__bridge void *)vs;
-    caster.pso = pipeline(&pk, vs, nil);
+    pk.vs = (uintptr_t)(__bridge void *)vs; pk.ps = (uintptr_t)(__bridge void *)ps;
+    caster.pso = pipeline(&pk, vs, ps);
     for (int s = 0; s < 16; s++) {
         if (!(caster.streams & (1u << s))) continue;
         if (!streams[s].addr) gp_fatal("draw reads vertex stream %d but nothing is bound", s);
@@ -441,11 +446,11 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     make_tables();
     gp_d3d9_update_mips();
     int enh = gp_enh_draw_begin();
-    is_caster = false;
+    is_caster = also_caster = false;
     if (enh == GP_ENH_SKIP) return false;
     if (!D.vs) enh = GP_ENH_PLAIN;
     is_caster = enh == GP_ENH_CASTER;
-    if (is_caster) { prepare_caster(streams); return true; }
+    if (is_caster) { prepare_caster(streams, nil, false); return true; }
     if (!D.enc || D.pass_invalid || D.pass_gbuffer != D.gbuffer) gp_d3d9_begin_pass(false, 0, false, 0, false, 0);
     const gp_vdecl *decl = current_decl();
 
@@ -478,6 +483,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pkk.material_color = pkk.material && D.color_map;
         soft = gp_enh_soft();
         pkk.soft = soft > 0 ? D.rs[19] == 5 ? 1 : 2 : 0;
+        pkk.lit = pkk.soft && gp_enh_smoke_light();
         ps = shader_variant(D.ps, &pkk, &pinfo);
     } else {
         ps = gp_ff_fragment_function(&pinfo.sampler_mask);
@@ -583,8 +589,38 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     if (enh == GP_ENH_MASKED) [ftable setTexture:gp_enh_mask().gpuResourceID atIndex:16];
     if (pkk.material == 2) [ftable setTexture:gp_res_at(D.material_map)->tex.gpuResourceID atIndex:17];
     if (pkk.soft) [ftable setTexture:gp_enh_geometry().gpuResourceID atIndex:19];
+    if (pkk.lit) [ftable setTexture:gp_enh_smoke_light().gpuResourceID atIndex:20];
     if (pkk.material_color) [ftable setTexture:gp_res_at(D.color_map)->tex.gpuResourceID atIndex:18];
     [D.enc setArgumentTable:ftable atStages:MTLRenderStageFragment];
+    if (vsr && !(D.streams[0].freq & 0x80000000u) && gp_enh_torch_casts()) {
+        const bool holes = psr && D.rs[15] && D.rs[25] != 8;
+        id<MTLFunction> cut = nil;
+        sm_info ci = {0};
+        if (holes) {                                                     /* the shadow has the holes of the surface */
+            sm_key ck = {0};
+            memcpy(ck.sampler_type, pkk.sampler_type, sizeof ck.sampler_type);
+            memcpy(ck.ps_texcoord_projected, pkk.ps_texcoord_projected, sizeof ck.ps_texcoord_projected);
+            cut = shader_variant(D.ps, &ck, &ci);
+        }
+        prepare_caster(streams, cut, true);
+        if (holes) {
+            sm_ps_misc pm = { .alpha_ref = (float)(D.rs[24] & 0xff) / 255.0f, .alpha_func = D.rs[25] };
+            struct { int32_t i[16][4]; uint32_t b[16]; } ints;
+            memcpy(ints.i, D.ps_const_i, sizeof ints.i); memcpy(ints.b, D.ps_const_b, sizeof ints.b);
+            caster.ps_constants = gp_transient(D.ps_const, sizeof D.ps_const, 256, NULL);
+            caster.ps_misc = gp_transient(&pm, sizeof pm, 256, NULL);
+            caster.ps_ints = gp_transient(&ints, sizeof ints, 256, NULL);
+            caster.samplers = ci.sampler_mask;
+            for (int s = 0; s < 16; s++) {
+                if (!(ci.sampler_mask & (1u << s))) continue;
+                gp_res *t = gp_res_at(D.textures[s]);
+                const uint8_t ty = ci.sampler_dcl[s] != 255 ? ci.sampler_dcl[s] : tex_type(D.textures[s]);
+                caster.texture[s] = (t && t->tex ? t->tex : null_texture(ty)).gpuResourceID;
+                caster.sampler[s] = sampler(s, ty == SM_TEX_SHADOW2D, ty == SM_TEX_2D && t && t->tex && t->levels > 1).gpuResourceID;
+            }
+        }
+        also_caster = true;
+    }
     trace_draw(decl, streams);
     gp_debug_trace("draw");
     D.pass_draws++;
@@ -716,6 +752,7 @@ static uint32_t DrawPrimitive_impl(gp_thread *t)
         gp_enh_caster(&caster);
         return D3D_OK;
     }
+    if (also_caster && (type == 4 || type == 5)) { caster.prim = pt; caster.first = start; caster.count = nv; gp_enh_torch_caster(&caster); }
     if (type == 6) {
         uint32_t n;
         uint64_t ib = fan_indices(count, start, &n);
@@ -744,6 +781,11 @@ static uint32_t DrawIndexedPrimitive_impl(gp_thread *t)
         caster.index_type = isize == 4 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16; caster.indices = addr; caster.index_bytes = ib->size - start * isize;
         gp_enh_caster(&caster);
         return D3D_OK;
+    }
+    if (also_caster && (type == 4 || type == 5)) {
+        caster.prim = pt; caster.indexed = true; caster.count = nv; caster.base = base;
+        caster.index_type = isize == 4 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16; caster.indices = addr; caster.index_bytes = ib->size - start * isize;
+        gp_enh_torch_caster(&caster);
     }
     if (type == 6) {
         /* indexed fan: expand the fan through the index buffer contents */

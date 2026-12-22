@@ -1,7 +1,7 @@
 /* Mac graphics enhancements: GT7 tone mapping, HDR (EDR) output and its calibration, PCSS soft shadows, CORTAO ambient
    occlusion, screen-space reflections, indirect light, volumetric light, soft smoke, SMAA, bloom, less color banding, MetalFX
    upscaling. Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's
-   profile keeps; the launcher has the switches for contact shadows and volumetric light. */
+   profile keeps; the launcher has the switches for contact shadows, volumetric light and flashlight shadows. */
 #ifndef GP_ENHANCE_H
 #define GP_ENHANCE_H
 #include "gp.h"
@@ -26,9 +26,12 @@ typedef struct {
     int contact;                      /* 1: contact shadows, together with PCSS (launcher) */
     int volumetric;                   /* 1: volumetric light, with the shadow maps of PCSS (launcher) */
     int soft;                         /* 1: soft smoke; always on, developers can switch it off */
+    int smoke;                        /* 1: smoke is lit by the lamps around it, together with volumetric light */
+    int torch;                        /* 1: the flashlight throws shadows, with the shadow maps of PCSS (launcher) */
 } gp_enh_options;
 #define GP_CONTACT_KEY "NoContactShadows"   /* user defaults of the launcher */
 #define GP_VOLUMETRIC_KEY "NoVolumetricLight"
+#define GP_TORCH_KEY "FlashlightShadows"
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 
 /* settings */
@@ -58,8 +61,14 @@ typedef struct {
     MTLPrimitiveType prim; bool indexed;
     uint32_t count, first; int32_t base;
     MTLIndexType index_type; uint64_t indices; uint64_t index_bytes;
+    /* only for surfaces with holes (alpha test): what their pixel shader reads */
+    uint16_t samplers; uint64_t ps_constants, ps_misc, ps_ints; MTLResourceID texture[16], sampler[16];
 } gp_enh_draw;
 void gp_enh_caster(const gp_enh_draw *d);
+/* true when the surface about to be drawn also throws a shadow in the light of the flashlight: hand it to gp_enh_torch_caster() */
+bool gp_enh_torch_casts(void);
+void gp_enh_torch_caster(const gp_enh_draw *d);
+id<MTLTexture> gp_enh_smoke_light(void);              /* the light that the smoke about to be drawn is in; nil: draw it as it is */
 #define GP_ENH_MAP_FORMAT MTLPixelFormatDepth32Float
 void gp_enh_clear(uint32_t flags);                    /* IDirect3DDevice9::Clear, before it is encoded */
 void gp_enh_stretch(uint32_t src, uint32_t dst);      /* StretchRect between two whole surfaces, before it is encoded */
