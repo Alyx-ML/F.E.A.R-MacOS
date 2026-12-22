@@ -14,9 +14,10 @@ struct MO { float4 proj; float4 prev[4]; uint2 size; uint overlay, pad; };
 fragment float4 motion_fs(FV in [[stage_in]], depth2d<float, access::read> zt [[texture(0)]], constant MO &k [[buffer(0)]])
 {
     int2 p = int2(in.pos.xy);
-    float3 v = view_pos(zt, p, k);
+    float z = zt.read(uint2(p));
+    float3 v = geo_pos(float2(p), view_z(z, k), k);
     if (k.overlay != 0u) {                                               // the weapon in the player's hands moves with the camera
-        if (zt.read(uint2(p)) >= 1.0f) discard_fragment();
+        if (z >= 1.0f) discard_fragment();
         return float4(0.0f, 0.0f, v.z, v.z);
     }
     float4 h = float4(v, 1.0f);
@@ -301,20 +302,23 @@ fragment float4 smaa_resolve(FV in [[stage_in]], texture2d<float> now [[texture(
     float2 uv = (float2(p) + 0.5f) / float2(sz) - m.xy;
     if (any(uv < 0.0f) || any(uv > 1.0f)) return float4(c.rgb, 1.0f);
     int2 q = int2(uv * float2(sz));
-    float3 lo = c.rgb, hi = c.rgb;
+    // A still picture: lines thinner than a pixel show in one of the two frames only, limiting them would make them flicker.
+    // What the last frame saw here must still be near, else something moved away.
+    // Did the last frame see this surface: mostly the pixel itself tells, else one of those around it.
     float was = last_motion.read(uint2(clampc(q, sz))).z;
-    bool seen = false, here = false;
-    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-        float3 n = now.read(uint2(clampc(p + int2(x, y), sz))).rgb;
-        lo = min(lo, n); hi = max(hi, n);
-        seen = seen || abs(last_motion.read(uint2(clampc(q + int2(x, y), sz))).z - m.w) < 1.0f + 0.03f * m.w;
-        here = here || abs(motion.read(uint2(clampc(p + int2(x, y), sz))).w - was) < 1.0f + 0.03f * was;
+    bool seen = abs(was - m.w) < 1.0f + 0.03f * m.w, still = length(m.xy * float2(sz)) < 0.05f, here = !still || abs(m.w - was) < 1.0f + 0.03f * was;
+    for (int i = 0; i < 9 && !(seen && here); i++) {
+        int2 o = int2(i % 3, i / 3) - 1;
+        seen = seen || abs(last_motion.read(uint2(clampc(q + o, sz))).z - m.w) < 1.0f + 0.03f * m.w;
+        here = here || abs(motion.read(uint2(clampc(p + o, sz))).w - was) < 1.0f + 0.03f * was;
     }
     if (!seen) return float4(c.rgb, 1.0f);
+    float3 lo = 0.0f, hi = 1.0e4f;
+    if (!still || !here) {
+        lo = hi = c.rgb;
+        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { float3 n = now.read(uint2(clampc(p + int2(x, y), sz))).rgb; lo = min(lo, n); hi = max(hi, n); }
+    }
     float4 h = last.sample(lin, uv);
-    // a still picture: lines thinner than a pixel show in one of the two frames only, limiting them would make them flicker.
-    // What the last frame saw here must still be near, else something moved away.
-    if (here && length(m.xy * float2(sz)) < 0.05f) { lo = 0.0f; hi = 1.0e4f; }
     float k = 0.5f * saturate(1.0f - sqrt(abs(c.a * c.a - h.a * h.a) / 5.0f) * 30.0f);
     float3 r = encode(mix(decode(c.rgb), decode(clamp(h.rgb, lo, hi)), k));
     // The mean of two frames half a pixel apart softens textures: a little of the detail comes back. It is taken from both

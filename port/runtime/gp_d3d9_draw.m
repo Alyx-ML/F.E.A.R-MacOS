@@ -440,7 +440,10 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     (void)nstreams_user;
     make_tables();
     gp_d3d9_update_mips();
-    const int enh = D.vs ? gp_enh_draw_begin() : (gp_enh_draw_begin(), GP_ENH_PLAIN);
+    int enh = gp_enh_draw_begin();
+    is_caster = false;
+    if (enh == GP_ENH_SKIP) return false;
+    if (!D.vs) enh = GP_ENH_PLAIN;
     is_caster = enh == GP_ENH_CASTER;
     if (is_caster) { prepare_caster(streams); return true; }
     if (!D.enc || D.pass_invalid || D.pass_gbuffer != D.gbuffer) gp_d3d9_begin_pass(false, 0, false, 0, false, 0);
@@ -491,6 +494,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     pk.blend_enable = D.rs[27];
     if (pk.blend_enable) {
         pk.src = D.rs[19]; pk.dst = D.rs[20]; pk.op = D.rs[171];
+        if ((enh == GP_ENH_MASKED || enh == GP_ENH_LIT) && pk.src == 7) pk.src = 2;    /* the game's blurred shadow is not drawn: all light */
         pk.sep = D.rs[206];
         if (pk.sep) { pk.src_a = D.rs[207]; pk.dst_a = D.rs[208]; pk.op_a = D.rs[209]; }
     }
@@ -500,7 +504,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
             pk.stream_step[s] = D.streams[s].freq & 0x3fffffffu;
     pk.vs = (uintptr_t)(__bridge void *)vs; pk.ps = (uintptr_t)(__bridge void *)ps;
     [D.enc setRenderPipelineState:pipeline(&pk, vs, ps)];
-    [D.enc setDepthStencilState:depth_state(dsr != NULL, dsr && dsr->fmt->stencil && enh != GP_ENH_MASKED)];
+    [D.enc setDepthStencilState:depth_state(dsr != NULL, dsr && dsr->fmt->stencil && enh != GP_ENH_MASKED && enh != GP_ENH_LIT)];
     if (dsr && dsr->fmt->stencil && D.rs[52]) [D.enc setStencilReferenceValue:D.rs[57] & 0xff];
 
     /* ---- raster state ---- */

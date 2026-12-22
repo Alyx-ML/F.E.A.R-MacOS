@@ -7,6 +7,7 @@
 #include "gp_present.h"
 #include "gp_debug.h"
 #include "gp_enhance.h"
+#include "gp_gputime.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -178,12 +179,13 @@ void gp_d3d9_begin_frame(void)
     [a reset];
     [D.cmd beginCommandBufferWithAllocator:a];
     D.recording = true;
+    gp_gputime_begin();
     gp_d3d9_frame_begin();
 }
 
 void gp_d3d9_end_pass(void)
 {
-    if (D.enc) { [D.enc endEncoding]; D.enc = nil; }
+    if (D.enc) { [D.enc endEncoding]; D.enc = nil; gp_gputime_mark(D.rt[0] == D.backbuffer ? "scene" : "other targets"); }
 }
 
 /* Opens a render pass on the current targets. load: per-target clear or keep. */
@@ -417,6 +419,7 @@ static uint32_t Present_(gp_thread *t)
     }
     if (drawable) gp_present_encode(D.cmd, bb->tex, drawable);
     gp_d3d9_frame_end();
+    gp_gputime_end();
     [D.cmd endCommandBuffer];
     if (residency_dirty) { [gp_residency commit]; residency_dirty = false; }
     if (drawable) [D.queue waitForDrawable:drawable];
@@ -452,6 +455,7 @@ void gp_d3d9_flush_and_wait(void)
     }
     gp_d3d9_end_pass();
     gp_d3d9_frame_end();
+    gp_gputime_end();
     [D.cmd endCommandBuffer];
     if (residency_dirty) { [gp_residency commit]; residency_dirty = false; }
     id<MTL4CommandBuffer> list[1] = { D.cmd };

@@ -89,6 +89,9 @@ your player profile.
 | Screen-Space Reflections | Off, Low, Medium, Maximum | Medium | Polished floors, metal and glass mirror what is on the screen, using the game's own specular maps. |
 | Tone Mapping | Original, GT7 | GT7 | GT7 keeps detail and color in bright lights that the original clips to white. |
 
+**Contact Shadows** are a setting of the launcher, next to Resolution and Display, and on by default. They add small, sharp
+shadows where objects touch a surface, and need Contact-Hardening Shadows (PCSS).
+
 16x anisotropic texture filtering is always on, whatever the game's own texture filtering option says. The game's own
 anti-aliasing option has no effect; use Anti-Aliasing (SMAA).
 
@@ -96,9 +99,8 @@ To calibrate HDR, turn on HDR Display Output and the HDR Test Image, then raise 
 white square just disappears while the ring around it stays visible. macOS does not report the brightness of the screen in
 nits; the port estimates it, so the nit values are approximate.
 
-At 1920x1080 on an M4 Pro, the first room of the Facility_Bypass level runs at about 60 to 65 frames per second with the
-default settings, 120 to 130 with MetalFX Quality and 200 with MetalFX Performance. Turning Indirect Light off adds about 10
-to the default settings.
+At 1920x1080 on an M4 Pro, the lobby at the start of the Admin level runs at about 110 frames per second with every option
+on Medium, 85 on Maximum and 155 on Maximum with MetalFX Quality, contact shadows included. HDR was off.
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
 **Auto-detect** on the Performance page therefore changes nothing.
@@ -139,6 +141,6 @@ This builds the SR recompiler, `llasm`, the runtime and the bundled converter to
 
 The static recompiler is SR/SRW by Roman Pauer (MIT), kept in `port/third_party/SR` with the changes this port needed.
 Controller support is based on EchoPatch by Wemino (github.com/Wemino/EchoPatch, GPL-3.0): the byte signatures used to find the game's input functions, and the default button layout, come from it. Ambient occlusion is CORTAO, which builds on Intel's XeGTAO (both MIT). The PCSS shadows are ported from vwa-code by Andrey Proskurin and
-UnityPCSS by TheMasonX (both MIT). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
+UnityPCSS by TheMasonX (both MIT). The contact shadows are ported from Bend Studio's Screen Space Shadows (Apache-2.0, Copyright 2023 Sony Interactive Entertainment). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
 capstone and pefile; their licences are in the app under `Contents/Resources/licenses`. See `LICENSE.md`.
 "F.E.A.R." is a trademark of its owners; this project is not affiliated with them.

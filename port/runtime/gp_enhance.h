@@ -22,7 +22,9 @@ typedef struct {
                                          scaled to the window; 0 off */
     int peak, paper;                  /* HDR: peak brightness and paper white in cd/m2; 0: what the display reports */
     int calibration;                  /* 1: shows the HDR calibration image */
+    int contact;                      /* 1: contact shadows, together with PCSS (launcher) */
 } gp_enh_options;
+#define GP_CONTACT_KEY "NoContactShadows"   /* user default of the launcher */
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 
 /* settings */
@@ -30,13 +32,15 @@ const char *gp_enh_default(int index, int *value);    /* console variable and st
 void gp_enh_setup(void);                              /* reads the options of the last session */
 /* where the game keeps its pointer to the engine's client interface, and the offset of GetConsoleVariable in it */
 void gp_enh_set_client(uint32_t address, uint32_t find);
+void gp_enh_reload(void);                             /* developer: shaders from the folder GP_SHADERS */
 void gp_enh_override(const char *name, int value);    /* developer override (headless input script); names: gp_enhance.m */
 
 #ifdef __OBJC__
 /* renderer hooks */
-enum { GP_ENH_PLAIN, GP_ENH_CASTER, GP_ENH_MASKED };
+enum { GP_ENH_PLAIN, GP_ENH_CASTER, GP_ENH_MASKED, GP_ENH_LIT, GP_ENH_SKIP };
 /* before a draw. PLAIN: draw as usual. CASTER: a shadow volume that becomes a shadow map caster: hand the draw to
-   gp_enh_caster instead of encoding it. MASKED: a shadowed light: multiply by gp_enh_mask() instead of the stencil test. */
+   gp_enh_caster instead of encoding it. MASKED: a shadowed light: multiply by gp_enh_mask() instead of the stencil test.
+   LIT: a light without shadows, whose stencil test and destination alpha say nothing. SKIP: nothing to draw. */
 int gp_enh_draw_begin(void);
 id<MTLTexture> gp_enh_mask(void);
 typedef struct {

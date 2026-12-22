@@ -17,6 +17,7 @@
 // Additions of this port:
 // - The input normal comes from the depth of the neighbors (as in XeGTAO).
 // - The pixels without depth (depth 1, the sky) get the visibility 1. The reference writes nothing there.
+// - The directions of the rays and the places of the samples are constant tables.
 // - Contact occlusion: the occluders nearer than CT_NEAR x the sampling radius also set a second bitmask. The output
 //   is v x vn^cpow (v: the visibility of all occluders, vn: the visibility of the near occluders only).
 //   If cpow is 0, the output is v, as in the reference.
@@ -125,10 +126,65 @@ static uint ct_load(texture2d<uint, access::read> pk, float2 uv, float mip, uint
 static float3 ct_unproj(float4 up, float2 uv, float d, float3 o) {
   return fma(float3(fma(uv, up.xy, up.zw), -1.0), float3(d), o);
 }
-static float3 ct_ray(uint i) {
-  float a = float(i) * CT_GOLDEN, r = sqrt((float(i) + 0.5) / float(CT_RAYS));
-  return float3(cos(a) * r, sin(a) * r, sqrt(1.0 - r * r));
-}
+// the rays of the hemisphere: a spiral, x, y and z of four rays each
+constant half4 CT_RX[4] = {
+  half4(0.1767767h, -0.22577219h, 0.03455805h, 0.28457122h),
+  half4(-0.52222319h, 0.49469539h, -0.16546593h, -0.31556147h),
+  half4(0.68464216h, -0.71225609h, 0.3433545h, 0.25373024h),
+  half4(-0.76474589h, 0.89713398h, -0.5475069h, -0.12648677h),
+};
+constant half4 CT_RY[4] = {
+  half4(0.0h, 0.20682582h, -0.39377118h, 0.37117276h),
+  half4(-0.09237393h, -0.31468471h, 0.615525h, -0.6075944h),
+  half4(0.25003022h, 0.29400896h, -0.73372862h, 0.80893199h),
+  half4(-0.44318588h, -0.19723239h, 0.77877223h, -0.9760897h),
+};
+constant half4 CT_RZ[4] = {
+  half4(0.98425098h, 0.95197164h, 0.91855865h, 0.88388348h),
+  half4(0.84779125h, 0.81009259h, 0.77055175h, 0.72886899h),
+  half4(0.6846532h, 0.63737744h, 0.58630197h, 0.53033009h),
+  half4(0.46770717h, 0.39528471h, 0.30618622h, 0.1767767h),
+};
+// the occluders of 8, 12 and 16 samples: inner point of the ring on the unit disk, the way to the outer one; radius of the circle, log2 of the outer radius
+struct CTS { float4 p; float2 r; };
+constant CTS CT_DISK[36] = {
+  {float4(0.0f, 0.0f, 0.02627801f, 0.0f), float2(0.02627801f, -5.25f)},
+  {float4(-0.01937659f, 0.01775054f, -0.04579823f, 0.04195493f), float2(0.08439174f, -3.5f)},
+  {float4(0.00772742f, -0.08804991f, 0.00798323f, -0.09096476f), float2(0.1564627f, -2.47631562f)},
+  {float4(0.10933814f, 0.14261224f, 0.07155182f, 0.09332668f), float2(0.2368444f, -1.75f)},
+  {float4(-0.29275707f, -0.0517846f, -0.13985628f, -0.02473861f), float2(0.32345288f, -1.18662583f)},
+  {float4(0.37068631f, -0.23580028f, 0.13931786f, -0.08862262f), float2(0.41514378f, -0.72631562f)},
+  {float4(-0.15691668f, 0.58372221f, -0.04859002f, 0.18075246f), float2(0.51117518f, -0.33712889f)},
+  {float4(-0.36486098f, -0.70251761f, -0.09604604f, -0.18493081f), float2(0.61102002f, 0.0f)},
+  {float4(0.0f, 0.0f, 0.01292507f, 0.0f), float2(0.01292507f, -6.27368438f)},
+  {float4(-0.00953054f, 0.00873076f, -0.02252625f, 0.02063589f), float2(0.04150881f, -4.52368438f)},
+  {float4(0.0038008f, -0.04330811f, 0.00392662f, -0.0447418f), float2(0.07695753f, -3.5f)},
+  {float4(0.05377891f, 0.07014506f, 0.03519338f, 0.04590353f), float2(0.11649396f, -2.77368438f)},
+  {float4(-0.14399509f, -0.0254707f, -0.06878952f, -0.0121679f), float2(0.15909309f, -2.21031021f)},
+  {float4(0.18232526f, -0.11598041f, 0.06852469f, -0.0435898f), float2(0.20419205f, -1.75f)},
+  {float4(-0.07718082f, 0.28710881f, -0.02389942f, 0.08890466f), float2(0.25142592f, -1.36081326f)},
+  {float4(-0.17946002f, -0.34553935f, -0.04724108f, -0.09095982f), float2(0.30053547f, -1.02368438f)},
+  {float4(0.46201329f, 0.16872651f, 0.10575533f, 0.03862168f), float2(0.35132543f, -0.72631562f)},
+  {float4(-0.55871659f, 0.23063009f, -0.11312545f, 0.04669654f), float2(0.40364257f, -0.46031021f)},
+  {float4(0.30806397f, -0.6583148f, 0.05591652f, -0.11949036f), float2(0.45736296f, -0.21967904f)},
+  {float4(0.25701195f, 0.8193946f, 0.04227191f, 0.13476952f), float2(0.51238397f, 0.0f)},
+  {float4(0.0f, 0.0f, 0.0078125f, 0.0f), float2(0.0078125f, -7.0f)},
+  {float4(-0.00576069f, 0.00527727f, -0.01361589f, 0.01247327f), float2(0.02508981f, -5.25f)},
+  {float4(0.00229737f, -0.0261774f, 0.00237343f, -0.02704399f), float2(0.04651664f, -4.22631562f)},
+  {float4(0.03250642f, 0.04239887f, 0.02127248f, 0.02774619f), float2(0.07041426f, -3.5f)},
+  {float4(-0.0870372f, -0.01539565f, -0.04157952f, -0.00735483f), float2(0.09616312f, -2.93662583f)},
+  {float4(0.1102057f, -0.07010384f, 0.04141945f, -0.02634766f), float2(0.12342298f, -2.47631562f)},
+  {float4(-0.04665161f, 0.17354165f, -0.0144459f, 0.05373803f), float2(0.15197329f, -2.08712889f)},
+  {float4(-0.10847382f, -0.20885974f, -0.02855466f, -0.05498026f), float2(0.18165734f, -1.75f)},
+  {float4(0.27926189f, 0.101986f, 0.06392334f, 0.0233447f), float2(0.2123571f, -1.45263125f)},
+  {float4(-0.33771378f, 0.13940334f, -0.06837818f, 0.02822552f), float2(0.24397997f, -1.18662583f)},
+  {float4(0.18620791f, -0.39791548f, 0.03379849f, -0.07222542f), float2(0.27645102f, -0.94599467f)},
+  {float4(0.15534974f, 0.49527945f, 0.02555107f, 0.08146084f), float2(0.30970823f, -0.72631562f)},
+  {float4(-0.5229731f, -0.3030736f, -0.07863412f, -0.04557008f), float2(0.34369926f, -0.52423049f)},
+  {float4(0.67911186f, -0.14930084f, 0.09403948f, -0.02067431f), float2(0.37837928f, -0.33712889f)},
+  {float4(-0.45528116f, 0.64759061f, -0.05842565f, 0.08310447f), float2(0.41370938f, -0.16294146f)},
+  {float4(-0.11478602f, -0.88579578f, -0.01372467f, -0.10591235f), float2(0.44965544f, 0.0f)},
+};
 // the order of the pixels in a group of 16 x 16 threads (a Morton curve, for the cache)
 static uint2 ct_deint(uint i) {
   uint2 p = uint2(i, i) >> uint2(0u, 1u);
@@ -175,14 +231,11 @@ kernel void ct_main(texture2d<uint, access::read> pk [[texture(0)]], texture2d<f
   uint bits = 0u, nbits = 0u;
   float cn2 = crad * crad * (CT_NEAR * CT_NEAR);
   for (uint i = 0u; i < CT_SAMPLES; i++) {
-    float a = float(i) * CT_GOLDEN;
-    float2 spi = float2(cos(a), sin(a));
-    float ir = pow(float(i) / float(CT_SAMPLES), 1.75), orr = pow(float(i + 1u) / float(CT_SAMPLES), 1.75);
-    float2 isp = spi * ir, osp = spi * orr;
-    float sw = sqrt(orr * orr - ir * ir);
-    float3 pc = ot * float3(fma(osp - isp, float2(dith), isp), 1.0);
+    constant CTS &disk = CT_DISK[(CT_SAMPLES == 8u ? 0u : CT_SAMPLES == 12u ? 8u : 20u) + i];
+    float sw = disk.r.x;
+    float3 pc = ot * float3(fma(disk.p.zw, float2(dith), disk.p.xy), 1.0);
     float2 sc = pc.xy / pc.z;
-    uint sd = ct_load(pk, sc, bmb + log2(orr), k.mips);
+    uint sd = ct_load(pk, sc, bmb + disk.r.y, k.mips);
     float3 dp = ct_unproj(k.unproj, sc, as_type<float>(sd), -vp);
     float l2 = dot(dp, dp);
     if (l2 < crad * crad && dot(dp, n) > 0.0) {
@@ -196,10 +249,14 @@ kernel void ct_main(texture2d<uint, access::read> pk [[texture(0)]], texture2d<f
         float off = -orad / max(1.0 - orad * orad * 0.5, 0.000001);
         dir = normalize(fma(sn, float3(off), dir));
       } else orad *= mix(1.0, slc, k.bfb);
-      float3 hd = dir * ts;
-      float oc = max(0.0, 1.0 - orad * orad * 0.5);
+      half3 hd = half3(dir * ts);
+      half oc = half(max(0.0, 1.0 - orad * orad * 0.5));
       uint m = 0u;
-      for (uint j = 0u; j < CT_RAYS; j++) if (dot(ct_ray(j), hd) > oc) m |= 1u << j;
+      for (uint j = 0u; j < 4u; j++) {
+        half4 d = fma(CT_RX[j], half4(hd.x), fma(CT_RY[j], half4(hd.y), CT_RZ[j] * hd.z));
+        ushort4 b = select(ushort4(0), ushort4(1, 2, 4, 8), d > oc);
+        m |= uint(b.x | b.y | b.z | b.w) << (4u * j);
+      }
       bits |= m;
       if (l2 < cn2) nbits |= m;
     }

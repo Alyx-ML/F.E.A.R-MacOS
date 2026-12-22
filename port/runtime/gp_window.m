@@ -9,6 +9,7 @@
 #include "gp_present.h"
 #include "gp_gamepad.h"
 #include "gp_enhance.h"
+#include "gp_gputime.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -519,7 +520,8 @@ void gp_inject_wheel(int delta)
 
 /* headless input script on stdin: "down <scan>" / "up <scan>" (hex or decimal), "char <code>", "move <dx> <dy>",
    "press <button>" / "release <button>" (0 left, 1 right), "cursor <x> <y>" and "click <x> <y>" (pointer position and its messages),
-   "shot <file.png>" (the back buffer), "trace" (the next frame), "enh <option> <value>" (gp_enhance.h) */
+   "shot <file.png>" (the back buffer), "trace" (the next frame), "enh <option> <value>" (gp_enhance.h), "gpu" (gp_gputime.h),
+   "reload" (the shaders of the enhancements, from the folder GP_SHADERS) */
 static void pump_stdin(void)
 {
     static char buf[4096];
@@ -537,6 +539,8 @@ static void pump_stdin(void)
         extern void gp_d3d9_request_trace(void);
         if (sscanf(buf, "shot %1023[^\n]", word) == 1) gp_d3d9_request_shot(word);
         else if (!strcmp(buf, "trace")) gp_d3d9_request_trace();
+        else if (!strcmp(buf, "gpu")) gp_gputime_request();
+        else if (!strcmp(buf, "reload")) gp_enh_reload();
         else if (sscanf(buf, "enh %1023s %d", word, &dx) == 2) gp_enh_override(word, dx);
         else if (sscanf(buf, "move %d %d", &dx, &dy) == 2) gp_inject_mouse_move(dx, dy);
         else if (sscanf(buf, "cursor %d %d", &dx, &dy) == 2) { headless_x = dx; headless_y = dy; pointer_message(WM_MOUSEMOVE, 0); }

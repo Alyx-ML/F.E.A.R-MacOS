@@ -539,7 +539,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
             put(b, "};\n");
         }
         if (key->shadow)
-            put(b, "struct sm_shadow { float4 m[3]; float near, far; uint directional, pad; };\n"
+            put(b, "struct sm_shadow { float4 m[3]; float near, far; uint directional, faces; };\n"
                    "struct vout { float4 pos [[position]]; %s float4 d0, d1, t0, t1, t2, t3, t4, t5, t6, t7; float fog, psize; };\n",
                    key->shadow == 1 ? "uint layer [[render_target_array_index]];" : "");
         else put(b, "struct vout { float4 pos [[position]]; float4 d0 [[user(d0)]]; float4 d1 [[user(d1)]];"
@@ -549,7 +549,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                key->clip_planes ? 6 : 1);
         put(b, "vertex vout gp_main(%sconstant float4 *c [[buffer(16)]], constant sm_vs_misc *m [[buffer(17)]],"
                " constant sm_ints *ints [[buffer(18)]]%s) {\n", any ? "vin vi [[stage_in]], " : "",
-               key->shadow ? ", constant sm_shadow *sh [[buffer(19)]], uint face [[instance_id]]" : "");
+               key->shadow ? ", constant sm_shadow *sh [[buffer(19)]], uint instance [[instance_id]]" : "");
         put(b, "    vout o = {};\n    o.d0 = float4(0.0f); o.d1 = float4(0.0f);\n    float ofog = 1.0f; float opts = 1.0f;\n    int4 a0 = int4(0);\n");
         for (int r = 0; r < 16; r++) {
             if (!(info->input_mask & (1u << r))) continue;
@@ -641,7 +641,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         put(b, "    float4 h = float4(o.pos.xy, o.pos.w, 1.0f);\n"
                "    float3 q = float3(dot(sh->m[0], h), dot(sh->m[1], h), dot(sh->m[2], h));\n");
         if (key->shadow == 1)
-            put(b, "    float3 f;\n"                                   /* s, t, major axis of each cube face */
+            put(b, "    float3 f; uint face = (sh->faces >> (3u * instance)) & 7u;\n"                                   /* s, t, major axis of each cube face */
                    "    switch (face) { case 0: f = float3(-q.z, -q.y, q.x); break; case 1: f = float3(q.z, -q.y, -q.x); break;\n"
                    "    case 2: f = float3(q.x, q.z, q.y); break; case 3: f = float3(q.x, -q.z, -q.y); break;\n"
                    "    case 4: f = float3(q.x, -q.y, q.z); break; default: f = float3(-q.x, -q.y, -q.z); break; }\n"
