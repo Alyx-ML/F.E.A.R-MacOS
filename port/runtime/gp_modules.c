@@ -49,19 +49,21 @@ gp_module *gp_module_by_file(const char *path)
     return NULL;
 }
 
-/* The game picks its detail settings by itself on the first start, and its tables from 2005 include a resolution of 1024x768
-   at most. That replaced the one chosen in the launcher. The tables name two console variables; with the names changed in
-   GameClient.dll, the game keeps its own variables and only the player changes the resolution. */
-static void keep_resolution(gp_module *m)
+/* The game rates the computer against tables from 2005: on the first start and with "Auto-detect" in the options. On a Mac
+   the result was the lowest detail and a resolution of 1024x768 at most. Its code finds the tables ("AutoDetect") and the two
+   variables of the resolution by name. With these names changed in GameClient.dll, the detection finds nothing to change and
+   the resolution is the player's. */
+static void no_detection(gp_module *m)
 {
-    static const char *const names[] = { "Performance_ScreenWidth", "Performance_ScreenHeight" };
+    static const char *const names[] = { "AutoDetect", "Performance_ScreenWidth", "Performance_ScreenHeight" };
     if (strcasecmp(m->name, "GameClient.dll")) return;
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         size_t n = strlen(names[i]) + 1;
-        char *image = (char *)G(m->base), *end = image + m->size, *p = image;
+        char *image = (char *)G(m->base), *end = image + m->size, *p = image + 1;
         int found = 0;
-        while ((p = memmem(p, (size_t)(end - p), names[i], n))) { p[0] = 'M'; p += n; found++; }      /* "Merformance_..." */
-        if (!found) gp_log("%s has no %s: its first start may change the resolution", m->name, names[i]);
+        for (; (p = memmem(p, (size_t)(end - p), names[i], n)); p += n)
+            if (!p[-1]) { p[0] = '~'; found++; }                    /* whole strings only */
+        if (!found) gp_log("%s has no %s: the game may change the detail settings by itself", m->name, names[i]);
     }
 }
 
@@ -95,7 +97,7 @@ static void read_image(gp_module *m)
         memcpy(G(base + va), raw + roff, n);
     }
     free(raw);
-    keep_resolution(m);
+    no_detection(m);
 }
 
 gaddr gp_module_export(gp_module *m, const char *name)

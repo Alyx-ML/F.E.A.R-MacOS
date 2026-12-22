@@ -100,6 +100,9 @@ At 1920x1080 on an M4 Pro, the first room of the Facility_Bypass level runs at a
 default settings, 120 to 130 with MetalFX Quality and 200 with MetalFX Performance. Turning Indirect Light off adds about 10
 to the default settings.
 
+The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
+**Auto-detect** on the Performance page therefore changes nothing.
+
 ## Supported
 
 - The original game, in any version without copy protection (see [Supported copies](#supported-copies)). The expansions are

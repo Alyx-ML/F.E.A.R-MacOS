@@ -42,6 +42,17 @@ gaddr gp_fx_applied_texture(const char *name);
 
 gp_enh_options gp_enh;
 
+/* What was really drawn, for the log: a setting that is on may still find nothing to work with. */
+enum { RAN_AO, RAN_SHADOWS, RAN_GI, RAN_SSR, RAN_BLOOM, RAN_TONEMAP, RAN_SMAA, RAN_METALFX, RAN_COUNT };
+static uint32_t ran[RAN_COUNT], ran_frames;
+static void ran_report(bool scene, bool changed)
+{
+    if (changed) { memset(ran, 0, sizeof ran); ran_frames = 0; return; }
+    if (!scene || ran_frames > 120 || ++ran_frames != 120) return;      /* once after each change */
+    gp_log("graphics: drawn in 120 frames of the level: ambient occlusion %u, soft shadows of %u lights, indirect light %u, reflections %u, bloom %u, "
+           "tone mapping %u, SMAA %u, MetalFX %u", ran[RAN_AO], ran[RAN_SHADOWS], ran[RAN_GI], ran[RAN_SSR], ran[RAN_BLOOM], ran[RAN_TONEMAP], ran[RAN_SMAA], ran[RAN_METALFX]);
+}
+
 /* ================================================================ settings */
 #define OPTIONS 13
 /* late: added after the first version. A profile saved before has no value for it, and the game then sets it to 0; so its Off is
@@ -524,6 +535,7 @@ static void ambient_occlusion(void)
     static const float contact[4] = { 0, 1.4f, 2.0f, 2.6f };
     camera c;
     if (!world_camera(&c)) return;
+    ran[RAN_AO]++;
     need_base();
     if (!lib_cortao) {
         lib_cortao = library(cortao_src, "cortao.metal");
@@ -653,6 +665,7 @@ static void reflections(void)
     static uint32_t last_frame;
     static int cur;
     if (!world_update()) return;
+    ran[RAN_SSR]++;
     const camera c = world.c;
     need_base();
     if (!trace) { trace = compute(lib_enhance, @"ssr_trace", nil); accum = compute(lib_enhance, @"ssr_accum", nil); }
@@ -714,6 +727,7 @@ static void indirect_light(void)
     static uint32_t last_frame;
     static int cur, show = -1;
     if (!world_update()) return;
+    ran[RAN_GI]++;
     need_base();
     if (!prep) {
         prep = compute(lib_enhance, @"gi_prep", nil); trace = compute(lib_enhance, @"gi_trace", nil);
@@ -918,22 +932,24 @@ static void map_scene(void)
     const bool scene = view.scene;
     if (scene) world_done();
     view.mapped = true;
-    if (scene && gp_enh.bloom && MIN(bb->tex.width, bb->tex.height) >= 128) bloom(bb->tex);
+    if (scene && gp_enh.bloom && MIN(bb->tex.width, bb->tex.height) >= 128) { bloom(bb->tex); ran[RAN_BLOOM]++; }
     if (scene && bb->tex.pixelFormat == MTLPixelFormatRGBA16Float) {
         if (spare && (spare.width != bb->tex.width || spare.height != bb->tex.height)) drop(&spare);
         if (!spare) spare = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, bb->tex.width, bb->tex.height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
         struct { uint32_t gt7, hdr; float headroom, exposure; } k = { (uint32_t)gp_enh.tonemap, (uint32_t)gp_enh.hdr, fmaxf(gp_enh_headroom() / gp_enh_paper_white(), 1.0f), 1.0f };
         full_screen(@"tonemap_fs", bb->tex, spare, REPLACE, &k, sizeof k);
+        ran[RAN_TONEMAP]++;
         id<MTLTexture> t = bb->tex;
         if (t == full) full = spare; else small = spare;
         bb->tex = spare; spare = t;
     }
-    if (scene && gp_enh.smaa) smaa();
+    if (scene && gp_enh.smaa) { smaa(); ran[RAN_SMAA]++; }
     D.jitter = 0;
     if (bb->tex == small && small) {
         gp_d3d9_begin_frame();
         gp_d3d9_end_pass();
         gp_present_scale_scene(D.cmd, small, full, gp_enh.hdr);
+        ran[RAN_METALFX]++;
         bb->tex = full;
         if (ds && full_depth) { ds->tex = full_depth; clear_depth(full_depth); }
         D.scale_x = D.scale_y = 1; D.mip_bias = 0;
@@ -1056,7 +1072,7 @@ int gp_enh_draw_begin(void)
     if (!strcmp(gp_fx_last_technique, "Translucent") && color) opaque_done();
     else if (light.n && gp_res_at(D.ps) && light_technique() && ((D.rs[52] && D.rs[56] == 3) || (D.rs[27] && D.rs[19] == 7))) {
         /* a light with shadows: the stencil test, or the blurred stencil in the destination alpha */
-        if (!light.ready) light.ready = light_resolve();
+        if (!light.ready && (light.ready = light_resolve())) ran[RAN_SHADOWS]++;
         if (light.ready) return GP_ENH_MASKED;
     }
     return GP_ENH_PLAIN;
@@ -1111,6 +1127,7 @@ void gp_enh_frame_start(void)
     const gp_enh_options old = gp_enh;
     read_variables();
     take_options();
+    ran_report(scene, memcmp(&old, &gp_enh, sizeof old) != 0);
     /* menus are drawn at the full resolution: only a frame after one with a 3D scene starts smaller */
     set_targets(scene && gp_enh.metalfx && gp_enh.metalfx < 100);
     D.jitter = scene && gp_enh.smaa == 2 ? (frame_number & 1 ? 0.25f : -0.25f) : 0.0f;
