@@ -77,6 +77,14 @@ static float cube_distance(depthcube<float> map, float3 d, constant PC &k)     /
     return z >= 1.0f ? 1.0e9f : zl * length(d) / max3(a.x, a.y, a.z);
 }
 
+// the direction of the centre of the map's texel that q falls into
+static float3 texel_centre(float3 q, constant PC &k)
+{
+    float3 a = abs(q), s = q / max3(a.x, a.y, a.z);
+    float3 c = (floor((s * 0.5f + 0.5f) / k.texel) + 0.5f) * k.texel * 2.0f - 1.0f;
+    return normalize(select(c, s, abs(s) > 0.999999f));
+}
+
 kernel void pcss_point(depth2d<float, access::read> zt [[texture(0)]], depthcube<float> map [[texture(1)]],
                        texture2d<float, access::write> mask [[texture(2)]], constant PC &k [[buffer(0)]],
                        uint2 g [[thread_position_in_grid]])
@@ -107,10 +115,12 @@ kernel void pcss_point(depth2d<float, access::read> zt [[texture(0)]], depthcube
     float sum = 0.0f, n = 0.0f;
     for (uint i = 0; i < k.blockers; i++) {
         float2 o = disk(i, k.blockers, turn) * rs;
-        float3 q = P + T * o.x + B * o.y, h = normalize(q);
+        // Compared where the map was sampled, the surface needs no allowance for its slope. With one, casters close to a surface
+        // that the light grazes would be missed.
+        float3 q = P + T * o.x + B * o.y, h = plane ? texel_centre(q, k) : normalize(q);
         float tr = plane ? clamp(pd / min(dot(N, h), -0.02f), 0.6f * dr, 1.5f * dr) : length(q);
-        float tb = cube_distance(map, q, k);
-        if (tb < tr - bias) { sum += tb; n += 1.0f; }
+        float tb = cube_distance(map, plane ? h : q, k);
+        if (tb < tr - (plane ? 0.5f + 0.003f * dr : bias)) { sum += tb; n += 1.0f; }
     }
     if (n == 0.0f || n == float(k.blockers)) { mask.write(float4(n == 0.0f ? 1.0f : 0.0f), p); return; }     // fully lit or in the umbra
     float zo = max(sum / n, k.near);
@@ -211,7 +221,7 @@ struct SR {
     float maxd, strength, pad1, pad2;
 };
 static float gloss_power(float a) { return exp2(a * 8.0f) - 1.0f; }
-static float mirror(float a) { return smoothstep(0.28f, 0.72f, a); }                 // exponent 4: nothing, 53: all
+static float mirror(float a) { return smoothstep(0.24f, 0.64f, a); }                 // exponent 3: nothing, 34: all
 template <typename K> static float view_z(float z, constant K &k) { return k.proj.w / (min(z, 0.9999999f) - k.proj.z); }
 static float2 to_pixel(float3 v, constant SR &k)
 {
@@ -490,6 +500,12 @@ fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t 
     c = select(float3(0.0f), clamp(c, 0.0f, 32.0f), isfinite(c));
     c = decode(c) * k.exposure;
     float peak = k.hdr != 0u ? k.headroom : 1.0f;
+    if (peak > 1.01f) {
+        // The game was made for 0..1 and hardly draws anything above it. Its bright parts (lamps, windows, sparks, highlights)
+        // rise into the range that the display has above white; everything darker stays as it is.
+        float gain = min(peak, 5.0f) - 1.0f;
+        c *= 1.0f + 0.7f * gain * smoothstep(0.2f, 0.85f, max3(c.r, c.g, c.b));
+    }
     if (k.gt7 != 0u) {
         const float3x3 to2020 = float3x3(float3(0.6274040f, 0.0690970f, 0.0163916f), float3(0.3292820f, 0.9195400f, 0.0880132f),
                                          float3(0.0433136f, 0.0113612f, 0.8955950f));

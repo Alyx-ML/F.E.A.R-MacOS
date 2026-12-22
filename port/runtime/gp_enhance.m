@@ -402,7 +402,7 @@ void gp_enh_caster(const gp_enh_draw *d)
 static bool light_resolve(void)
 {
     static const struct { uint32_t cube, flat, blockers, taps; } quality[4] = { { 0, 0, 0, 0 }, { 512, 1024, 12, 16 }, { 1024, 2048, 16, 32 }, { 1024, 2048, 24, 64 } };
-    static const float softness[4] = { 0, 1.0f, 1.6f, 2.4f };                 /* the size of the lights */
+    static const float softness[4] = { 0, 1.0f, 1.35f, 1.8f };                 /* the size of the lights */
     const uint32_t blockers = quality[gp_enh.pcss].blockers, taps = quality[gp_enh.pcss].taps;
     const uint32_t res = light.directional ? quality[gp_enh.pcss].flat : quality[gp_enh.pcss].cube;
     need_base();
@@ -660,7 +660,7 @@ static id<MTL4ComputeCommandEncoder> linear_scene(void)
 
 static void reflections(void)
 {
-    static const struct { uint32_t div, steps; } quality[4] = { { 0, 0 }, { 2, 24 }, { 2, 48 }, { 1, 64 } };
+    static const struct { uint32_t div, steps; } quality[4] = { { 0, 0 }, { 2, 32 }, { 2, 56 }, { 1, 96 } };
     static id<MTLComputePipelineState> trace, accum;
     static id<MTLTexture> now, hist[2], zhist[2];
     static uint32_t last_frame;
@@ -854,8 +854,8 @@ static void smaa(void)
 static void bloom(id<MTLTexture> scene)
 {
     static id<MTLTexture> level[BLOOM_LEVELS];
-    static const float intensity[4] = { 0, 0.6f, 1.3f, 2.4f };
-    struct { float texel[2], step[2], threshold, knee, scale, pad; } k = { .threshold = 0.5f, .knee = 0.3f, .scale = intensity[gp_enh.bloom] / BLOOM_LEVELS };
+    static const float intensity[4] = { 0, 0.7f, 1.4f, 2.4f };
+    struct { float texel[2], step[2], threshold, knee, scale, pad; } k = { .threshold = 0.36f, .knee = 0.24f, .scale = intensity[gp_enh.bloom] / BLOOM_LEVELS };
     const NSUInteger w = scene.width, h = scene.height;
     if (level[0] && (level[0].width != w / 2 || level[0].height != h / 2)) for (int i = 0; i < BLOOM_LEVELS; i++) drop(&level[i]);
     if (!level[0]) for (int i = 0; i < BLOOM_LEVELS; i++) level[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, MAX(w >> (i + 1), 1u), MAX(h >> (i + 1), 1u), 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);

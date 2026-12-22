@@ -316,5 +316,13 @@ fragment float4 smaa_resolve(FV in [[stage_in]], texture2d<float> now [[texture(
     // What the last frame saw here must still be near, else something moved away.
     if (here && length(m.xy * float2(sz)) < 0.05f) { lo = 0.0f; hi = 1.0e4f; }
     float k = 0.5f * saturate(1.0f - sqrt(abs(c.a * c.a - h.a * h.a) / 5.0f) * 30.0f);
-    return float4(encode(mix(decode(c.rgb), decode(clamp(h.rgb, lo, hi)), k)), 1.0f);
+    float3 r = encode(mix(decode(c.rgb), decode(clamp(h.rgb, lo, hi)), k));
+    // The mean of two frames half a pixel apart softens textures: a little of the detail comes back. It is taken from both
+    // frames alike, so that a still picture does not alternate.
+    float3 around = 0.0f;
+    const int2 side[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    for (int i = 0; i < 4; i++) around += now.read(uint2(clampc(p + side[i], sz))).rgb + last.sample(lin, uv + float2(side[i]) / float2(sz)).rgb;
+    float3 detail = 0.5f * (c.rgb + h.rgb) - around / 8.0f;
+    r += clamp(0.5f * detail, -0.12f * r, 0.12f * r) * (2.0f * k);
+    return float4(r, 1.0f);
 }

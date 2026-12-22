@@ -157,6 +157,8 @@ fragment float4 gi_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<flo
         sum += s.rgb * w; n += w;
     }
     float3 e = n > 0.0f ? sum / n * k.intensity : float3(0.0f);
+    e = max(mix(float3(dot(e, float3(0.2126f, 0.7152f, 0.0722f))), e, 1.35f), 0.0f);          // the color of the light shows better
+    e /= 1.0f + 0.6f * max3(e.r, e.g, e.b);                              // next to bright surfaces the light levels off
     if (k.show != 0u) return float4(encode(e), dst.a);
     return float4(encode(decode(max(dst.rgb, 0.0f)) + e * decode(albedo.read(uint2(p)).rgb)), dst.a);
 }
