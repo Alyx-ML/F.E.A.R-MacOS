@@ -45,12 +45,15 @@ gp_enh_options gp_enh;
 /* What was really drawn, for the log: a setting that is on may still find nothing to work with. */
 enum { RAN_AO, RAN_SHADOWS, RAN_GI, RAN_SSR, RAN_BLOOM, RAN_TONEMAP, RAN_SMAA, RAN_METALFX, RAN_COUNT };
 static uint32_t ran[RAN_COUNT], ran_frames;
+static CFTimeInterval ran_since;
 static void ran_report(bool scene, bool changed)
 {
     if (changed) { memset(ran, 0, sizeof ran); ran_frames = 0; return; }
-    if (!scene || ran_frames > 120 || ++ran_frames != 120) return;      /* once after each change */
+    if (!scene || ran_frames > 120) return;                                /* once after each change */
+    if (++ran_frames == 20) ran_since = CACurrentMediaTime();               /* the first frames make textures and pipelines */
+    if (ran_frames != 120) return;
     gp_log("graphics: drawn in 120 frames of the level: ambient occlusion %u, soft shadows of %u lights, indirect light %u, reflections %u, bloom %u, "
-           "tone mapping %u, SMAA %u, MetalFX %u", ran[RAN_AO], ran[RAN_SHADOWS], ran[RAN_GI], ran[RAN_SSR], ran[RAN_BLOOM], ran[RAN_TONEMAP], ran[RAN_SMAA], ran[RAN_METALFX]);
+           "tone mapping %u, SMAA %u, MetalFX %u; %.1f ms per frame", ran[RAN_AO], ran[RAN_SHADOWS], ran[RAN_GI], ran[RAN_SSR], ran[RAN_BLOOM], ran[RAN_TONEMAP], ran[RAN_SMAA], ran[RAN_METALFX], (CACurrentMediaTime() - ran_since) * 10.0);
 }
 
 /* ================================================================ settings */
@@ -356,7 +359,7 @@ static struct {
     double light[3], range;           /* point light in view space; radius of influence */
     camera cam;
 } light;
-static id<MTLTexture> mask, cube_map, flat_map;
+static id<MTLTexture> mask, found, cube_map, flat_map;
 
 /* the constants of the layered caster pass: gp_sm.c, struct sm_shadow */
 typedef struct { float m[3][4]; float near, far; uint32_t directional, pad; } caster_constants;
@@ -366,6 +369,7 @@ typedef struct {
     uint32_t origin[2], size[2];
     uint32_t blockers, taps; float texel, limit;
     float unit[4];
+    uint32_t last[2], pad[2];
 } mask_constants;
 
 static void light_reset(void) { light.n = 0; light.ready = light.usable = false; }
@@ -401,7 +405,7 @@ void gp_enh_caster(const gp_enh_draw *d)
 /* draws the casters around the light and makes the mask; false when the light cannot be handled */
 static bool light_resolve(void)
 {
-    static const struct { uint32_t cube, flat, blockers, taps; } quality[4] = { { 0, 0, 0, 0 }, { 512, 1024, 12, 16 }, { 1024, 2048, 16, 32 }, { 1024, 2048, 24, 64 } };
+    static const struct { uint32_t cube, flat, blockers, taps; } quality[4] = { { 0, 0, 0, 0 }, { 512, 1024, 12, 16 }, { 768, 2048, 16, 32 }, { 1024, 2048, 24, 64 } };
     static const float softness[4] = { 0, 1.0f, 1.35f, 1.8f };                 /* the size of the lights */
     const uint32_t blockers = quality[gp_enh.pcss].blockers, taps = quality[gp_enh.pcss].taps;
     const uint32_t res = light.directional ? quality[gp_enh.pcss].flat : quality[gp_enh.pcss].cube;
@@ -434,7 +438,7 @@ static bool light_resolve(void)
             for (int j = 0; j < 3; j++) { v2l[i][j] = world.r[j][i]; v2l[i][3] -= world.r[j][i] * light.light[j]; }
         }
         k.near = 1.0f; k.far = (float)(light.range * 2.1);   /* the game extrudes to twice the light's radius */
-        k.light = 7.0f * softness[gp_enh.pcss]; k.limit = 0.16f * softness[gp_enh.pcss]; k.range = (float)light.range;
+        k.light = 5.5f * softness[gp_enh.pcss]; k.limit = 0.16f * softness[gp_enh.pcss]; k.range = (float)light.range;
     }
     for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) k.m[i][j] = (float)v2l[i][j];
 
@@ -444,8 +448,9 @@ static bool light_resolve(void)
     if (!*map) *map = texture(light.directional ? MTLTextureType2D : MTLTextureTypeCube, GP_ENH_MAP_FORMAT, res, res, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.ds);
     const uint32_t sw = (uint32_t)bb->tex.width, sh = (uint32_t)bb->tex.height;
-    if (mask && (mask.width != sw || mask.height != sh)) drop(&mask);
+    if (mask && (mask.width != sw || mask.height != sh)) { drop(&mask); drop(&found); }
     if (!mask) mask = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, sw, sh, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
+    if (!found) found = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, (sw + 1) / 2, (sh + 1) / 2, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
     gp_d3d9_begin_frame();
     gp_d3d9_end_pass();
     MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
@@ -507,12 +512,22 @@ static bool light_resolve(void)
     if (!*pso) *pso = compute(lib_enhance, light.directional ? @"pcss_directional" : @"pcss_point", nil);
     id<MTL4ComputeCommandEncoder> ce = [D.cmd computeCommandEncoder];
     GP_SYNC_BARRIER(ce);
-    [ce setComputePipelineState:*pso];
+    k.last[0] = (uint32_t)(r - 1) / 2; k.last[1] = (uint32_t)(b - 1) / 2;
     [ctable setTexture:ds->tex.gpuResourceID atIndex:0];
     [ctable setTexture:(*map).gpuResourceID atIndex:1];
-    [ctable setTexture:mask.gpuResourceID atIndex:2];
     [ctable setAddress:gp_transient(&k, sizeof k, 256, NULL) atIndex:0];
     [ce setArgumentTable:ctable];
+    if (!light.directional) {
+        static id<MTLComputePipelineState> search;
+        if (!search) search = compute(lib_enhance, @"pcss_search", nil);
+        [ctable setTexture:found.gpuResourceID atIndex:2];
+        [ce setComputePipelineState:search];
+        [ce dispatchThreads:MTLSizeMake(k.last[0] - k.origin[0] / 2 + 1, k.last[1] - k.origin[1] / 2 + 1, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        between_dispatches(ce);
+        [ctable setTexture:found.gpuResourceID atIndex:3];
+    }
+    [ctable setTexture:mask.gpuResourceID atIndex:2];
+    [ce setComputePipelineState:*pso];
     [ce dispatchThreads:MTLSizeMake((NSUInteger)(r - l), (NSUInteger)(b - t), 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     [ce endEncoding];
     D.pass_invalid = true;
@@ -758,7 +773,7 @@ static void indirect_light(void)
 #define PASS(p, ...) do { id<MTLTexture> const t_[] = { __VA_ARGS__ }; for (NSUInteger i_ = 0; i_ < sizeof t_ / sizeof *t_; i_++) [ctable setTexture:t_[i_].gpuResourceID atIndex:i_]; \
         [ce setComputePipelineState:(p)]; [ce dispatchThreads:grid threadsPerThreadgroup:group]; between_dispatches(ce); } while (0)
     PASS(prep, ds->tex, geometry);
-    PASS(trace, geometry, scene, now);
+    PASS(trace, geometry, scene, now, hist[cur], surface_color);
     PASS(accum, now, hist[cur], hist[cur ^ 1]);
     cur ^= 1;
     id<MTLTexture> from = hist[cur];

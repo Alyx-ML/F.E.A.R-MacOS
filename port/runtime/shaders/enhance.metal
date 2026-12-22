@@ -27,6 +27,7 @@ struct PC {
     uint2 origin, size;             // first pixel of the dispatch, size of the screen
     uint blockers, taps; float texel, limit;   // samples; 1 / map size; largest penumbra (point: of the distance)
     float4 unit;                    // directional: 1 / length of the rows of m (world units per u, v, depth)
+    uint2 last, pad;                // point: the last cell of pcss_search
 };
 
 template <typename K> static float3 view_pos(depth2d<float, access::read> zt, int2 p, constant K &k)
@@ -67,7 +68,7 @@ static float2 disk(uint i, uint n, float turn)
 }
 
 // a penumbra a few texels wide needs few samples: each one already averages 2x2 texels
-static uint tap_count(float texels, constant PC &k) { return clamp(uint(texels * 5.0f), min(8u, k.taps), k.taps); }
+static uint tap_count(float texels, constant PC &k) { return clamp(uint(texels * 8.0f), min(12u, k.taps), k.taps); }
 
 static float cube_distance(depthcube<float> map, float3 d, constant PC &k)     // of the nearest caster along d
 {
@@ -85,56 +86,94 @@ static float3 texel_centre(float3 q, constant PC &k)
     return normalize(select(c, s, abs(s) > 0.999999f));
 }
 
-kernel void pcss_point(depth2d<float, access::read> zt [[texture(0)]], depthcube<float> map [[texture(1)]],
-                       texture2d<float, access::write> mask [[texture(2)]], constant PC &k [[buffer(0)]],
-                       uint2 g [[thread_position_in_grid]])
+// a pixel as the light sees it
+struct LP { float3 P, N, dir, T, B; float dr, pd, bias, turn, z; bool plane; float known; };       // known: 0 or 1 when nothing has to be searched
+static LP lit_point(depth2d<float, access::read> zt, uint2 p, constant PC &k)
 {
-    uint2 p = g + k.origin;
-    if (zt.read(p) >= 1.0f) { mask.write(float4(1.0f), p); return; }
-    float3 v = view_pos(zt, int2(p), k), P = to_light(v, k);
-    float dr = length(P);
-    if (dr >= k.range || dr < 1e-3f) { mask.write(float4(1.0f), p); return; }     // the light does not reach it
+    LP o;
+    o.known = 1.0f; o.z = 1.0e9f;
+    if (zt.read(p) >= 1.0f) return o;
+    float3 v = view_pos(zt, int2(p), k);
+    o.P = to_light(v, k); o.dr = length(o.P); o.z = v.z;
+    if (o.dr >= k.range || o.dr < 1e-3f) return o;                               // the light does not reach it
     float3 ex, ey;
     surface(zt, int2(p), v, k, ex, ey);
     float3 nv = normalize(cross(ex, ey));
     if (dot(nv, v) > 0.0f) nv = -nv;                                             // toward the camera
-    float3 N = float3(dot(k.m[0].xyz, nv), dot(k.m[1].xyz, nv), dot(k.m[2].xyz, nv));
-    float3 dir = P / dr;
-    float facing = -dot(N, dir);
-    if (facing < -0.1f) { mask.write(float4(0.0f), p); return; }                // turned away from the light
-    bool plane = facing > 0.05f;
-    float pd = dot(N, P);
-    float3 T = normalize(abs(dir.y) < 0.9f ? cross(dir, float3(0, 1, 0)) : cross(dir, float3(1, 0, 0))), B = cross(dir, T);
-    float turn = noise(p) * 2.0f * M_PI_F;
+    o.N = float3(dot(k.m[0].xyz, nv), dot(k.m[1].xyz, nv), dot(k.m[2].xyz, nv));
+    o.dir = o.P / o.dr;
+    float facing = -dot(o.N, o.dir);
+    o.known = 0.0f;
+    if (facing < -0.1f) return o;                                                // turned away from the light
+    o.known = -1.0f;
+    o.plane = facing > 0.05f;
+    o.pd = dot(o.N, o.P);
+    o.T = normalize(abs(o.dir.y) < 0.9f ? cross(o.dir, float3(0, 1, 0)) : cross(o.dir, float3(1, 0, 0))); o.B = cross(o.dir, o.T);
+    o.turn = noise(p) * 2.0f * M_PI_F;
+    // Compared where the map was sampled (texel_centre), the surface needs no allowance for its slope. With one, casters
+    // just in front of a surface would be missed.
     float c = clamp(facing, 0.15f, 1.0f), slope = sqrt(1.0f - c * c) / c;
-    float bias = 0.6f + dr * 2.0f * k.texel * (0.75f + slope);
-
-    // blocker search: the part of the map through which the light's area can be seen from the pixel
-    float ns = 0.15f * dr;
-    float rs = min(k.light * (dr - ns) / ns, k.limit * dr);
-    float sum = 0.0f, n = 0.0f;
+    o.bias = o.plane ? 0.05f + 0.0004f * o.dr : 0.6f + o.dr * 2.0f * k.texel * (0.75f + slope);
+    return o;
+}
+// distance of the caster in front of the surface at an offset from the pixel; negative: none
+static float caster(depthcube<float> map, thread const LP &o, float2 at, constant PC &k)
+{
+    float3 q = o.P + o.T * at.x + o.B * at.y, h = o.plane ? texel_centre(q, k) : q;
+    float tr = o.plane ? clamp(o.pd / min(dot(o.N, h), -0.02f), 0.6f * o.dr, 1.5f * o.dr) : length(q);
+    float tb = cube_distance(map, h, k);
+    // the plane comes from the depth buffer: a small error of its slope grows with the distance from the pixel
+    return tb < tr - o.bias - (o.plane ? 0.012f * length(at) : 0.0f) ? tb : -1.0f;
+}
+static float search_radius(float dr, constant PC &k) { float ns = 0.15f * dr; return min(k.light * (dr - ns) / ns, k.limit * dr); }
+// The blocker search: the part of the map through which the light's area can be seen from the pixel.
+// x: 1 fully lit, 0 in the umbra, else between; y: mean distance of the casters, negative: none
+static float2 blockers(depthcube<float> map, thread const LP &o, constant PC &k)
+{
+    float rs = search_radius(o.dr, k), sum = 0.0f, n = 0.0f;
     for (uint i = 0; i < k.blockers; i++) {
-        float2 o = disk(i, k.blockers, turn) * rs;
-        // Compared where the map was sampled, the surface needs no allowance for its slope. With one, casters close to a surface
-        // that the light grazes would be missed.
-        float3 q = P + T * o.x + B * o.y, h = plane ? texel_centre(q, k) : normalize(q);
-        float tr = plane ? clamp(pd / min(dot(N, h), -0.02f), 0.6f * dr, 1.5f * dr) : length(q);
-        float tb = cube_distance(map, plane ? h : q, k);
-        if (tb < tr - (plane ? 0.5f + 0.003f * dr : bias)) { sum += tb; n += 1.0f; }
+        float t = caster(map, o, disk(i, k.blockers, o.turn) * rs, k);
+        if (t >= 0.0f) { sum += t; n += 1.0f; }
     }
-    if (n == 0.0f || n == float(k.blockers)) { mask.write(float4(n == 0.0f ? 1.0f : 0.0f), p); return; }     // fully lit or in the umbra
-    float zo = max(sum / n, k.near);
-    float radius = clamp(k.light * (dr - zo) / zo, dr * 1.5f * k.texel, rs);
+    return float2(1.0f - n / float(k.blockers), n > 0.0f ? sum / n : -1.0f);
+}
 
-    uint taps = tap_count(radius / (dr * 2.0f * k.texel), k);
-    float lit = 0.0f;
-    for (uint i = 0; i < taps; i++) {
-        float2 o = disk(i, taps, turn) * radius;
-        float3 q = P + T * o.x + B * o.y, h = normalize(q), a = abs(h);
-        float tr = plane ? clamp(pd / min(dot(N, h), -0.02f), 0.6f * dr, 1.5f * dr) : length(q);
-        float zf = max((tr - bias) * max3(a.x, a.y, a.z), k.near * 1.0001f);
-        lit += map.sample_compare(s_cmp, q, k.far / (k.far - k.near) * (1.0f - k.near / zf));
+// The search runs for one pixel of each 2x2. Most of the screen is fully lit or in the umbra: there pcss_point has nothing to filter.
+kernel void pcss_search(depth2d<float, access::read> zt [[texture(0)]], depthcube<float> map [[texture(1)]],
+                        texture2d<float, access::write> out [[texture(2)]], constant PC &k [[buffer(0)]],
+                        uint2 g [[thread_position_in_grid]])
+{
+    uint2 cell = g + k.origin / 2u;
+    LP o = lit_point(zt, min(cell * 2u, k.size - 1u), k);
+    float2 b = o.known >= 0.0f ? float2(o.known, -1.0f) : blockers(map, o, k);
+    out.write(float4(b, min(o.z, 6.0e4f), 0.0f), cell);
+}
+
+kernel void pcss_point(depth2d<float, access::read> zt [[texture(0)]], depthcube<float> map [[texture(1)]],
+                       texture2d<float, access::write> mask [[texture(2)]], texture2d<float, access::read> found [[texture(3)]],
+                       constant PC &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+{
+    uint2 p = g + k.origin;
+    LP o = lit_point(zt, p, k);
+    if (o.known >= 0.0f) { mask.write(float4(o.known), p); return; }
+    float low = 1.0f, high = 0.0f, sum = 0.0f, n = 0.0f;
+    int2 first = int2(k.origin / 2u), last = int2(k.last), at = int2(p / 2u);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        float4 f = found.read(uint2(clamp(at + int2(x, y), first, last)));
+        if (abs(f.z - o.z) > 2.0f + 0.05f * o.z) continue;                       // another surface
+        low = min(low, f.x); high = max(high, f.x);
+        if (f.y >= 0.0f) { sum += f.y; n += 1.0f; }
     }
+    if (low > high || (n == 0.0f && low < 1.0f)) {                               // nothing usable around: search here
+        float2 b = blockers(map, o, k);
+        low = high = b.x; sum = b.y; n = 1.0f;
+    }
+    if (low == 1.0f || high == 0.0f) { mask.write(float4(low), p); return; }
+    float zo = max(sum / n, k.near);
+    float radius = clamp(k.light * (o.dr - zo) / zo, o.dr * 1.5f * k.texel, search_radius(o.dr, k));
+    uint taps = tap_count(radius / (o.dr * 2.0f * k.texel), k);
+    float lit = 0.0f;
+    for (uint i = 0; i < taps; i++) lit += caster(map, o, disk(i, taps, o.turn) * radius, k) < 0.0f ? 1.0f : 0.0f;
     mask.write(float4(lit / float(taps)), p);
 }
 

@@ -47,8 +47,10 @@ kernel void gi_prep(depth2d<float, access::read> zt [[texture(0)]], texture2d<ui
 }
 
 kernel void gi_trace(texture2d<uint, access::read> geo [[texture(0)]], texture2d<float> scene [[texture(1)]],
-                     texture2d<float, access::write> out [[texture(2)]], constant GI &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+                     texture2d<float, access::write> out [[texture(2)]], texture2d<float> last [[texture(3)]],
+                     texture2d<float> albedo [[texture(4)]], constant GI &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
 {
+    constexpr sampler lin(filter::linear, address::clamp_to_edge);
     constexpr sampler tri(filter::linear, mip_filter::linear, address::clamp_to_edge);
     uint2 cg = geo.read(g).xy;
     float4 c = float4(gi_normal(cg), gi_depth(cg));
@@ -57,10 +59,14 @@ kernel void gi_trace(texture2d<uint, access::read> geo [[texture(0)]], texture2d
     P += N * (0.2f + 0.001f * c.w);
     const int2 hi = int2(k.traced) - 1;
     float reach = clamp(k.radius * k.proj.x * 0.5f * float(k.traced.x) / c.w, 8.0f, 0.4f * float(k.traced.x));       // pixels
+    // near the edges of the screen half of a wide reach would see nothing
+    float2 at = (float2(g) + 0.5f) / float2(k.traced), rim = min(at, 1.0f - at);
+    reach = max(reach * saturate(10.0f * min(rim.x, rim.y) + 0.6f), 8.0f);
     uint2 seed = g + uint2(5, 11) * (k.frame % 64u);
     float turn = noise(seed), jit = fract(noise(seed + uint2(37, 17)) + 0.61803399f * float(k.frame % 64u));
     float thick = k.thickness + 0.01f * c.w;
     float3 sum = 0.0f;
+    float weight = 0.0f;
     for (uint s = 0; s < k.slices; s++) {
         float phi = (float(s) + turn) * M_PI_F / float(k.slices);
         float2 dir = float2(cos(phi), sin(phi));                         // on the screen, y down
@@ -87,9 +93,25 @@ kernel void gi_trace(texture2d<uint, access::read> geo [[texture(0)]], texture2d
             float w = float(popcount(fresh)) / 32.0f * saturate(dot(N, l)) * smoothstep(0.0f, 0.15f, -dot(gi_normal(o), l));
             if (w <= 0.0f) continue;
             float lod = clamp(log2(max(2.0f * reach * f / float(k.steps), 1.0f)), 0.0f, 5.0f);
-            float3 L = scene.sample(tri, (float2(q) + 0.5f) / float2(k.traced), level(lod)).rgb;
-            sum += L * w * min(1.0f, 4.0f / max(max3(L.r, L.g, L.b), 1e-4f));
+            float2 uq = (float2(q) + 0.5f) / float2(k.traced);
+            float3 L = scene.sample(tri, uq, level(lod)).rgb;
+            if (k.valid != 0u) {                                         // what the surface over there received in the last frame: further bounces
+                float4 h = float4(gi_pos(q, gi_depth(o), k), 1.0f);
+                float3 r = float3(dot(k.prev[0], h), dot(k.prev[1], h), dot(k.prev[3], h));
+                float2 uv = float2(r.x / r.z * 0.5f + 0.5f, 0.5f - r.y / r.z * 0.5f) + 0.5f / float2(k.traced);
+                if (r.z > 0.0f && all(uv > 0.0f) && all(uv < 1.0f)) {
+                    float4 b = last.sample(lin, uv);
+                    if (abs(b.a - r.z) < 1.0f + 0.03f * r.z) L += 1.5f * min(b.rgb, 2.0f) * decode(albedo.sample(lin, uq).rgb);
+                }
+            }
+            // a single very bright sample would flicker: the mean is taken of L / (1 + luminance) and turned back below
+            sum += L * w / (1.0f + dot(L, float3(0.2126f, 0.7152f, 0.0722f)));
+            weight += w;
         }
+    }
+    if (weight > 0.0f) {
+        sum /= weight;
+        sum *= weight / max(1.0f - dot(sum, float3(0.2126f, 0.7152f, 0.0722f)), 0.1f);
     }
     out.write(float4(sum * (0.5f * M_PI_F) / float(k.slices), c.w), g);
 }
