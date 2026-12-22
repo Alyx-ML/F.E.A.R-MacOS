@@ -25,6 +25,7 @@ uint32_t gp_pad_hook_command_on(uint32_t id);     /* for the translated-code hoo
 bool gp_pad_hook_axis(uint32_t id, double *value);
 const char *gp_user_root(void);
 
+void gp_note_game_cursor(bool shown);             /* gp_window.m: holds the pointer during gameplay only */
 /* injection into the window layer (gp_window.m), exactly as host keyboard and mouse events arrive */
 void gp_inject_key(uint8_t scan, bool extended, bool down);
 void gp_inject_mouse_move(int dx, int dy);

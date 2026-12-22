@@ -255,18 +255,45 @@ static void key_event(uint32_t vk, uint32_t scan, bool extended, bool down, uint
 }
 
 /* --------------------------------------------------------- AppKit */
+static NSCursor *cursor_now(void);
 @implementation GPView
+- (void)resetCursorRects { [self addCursorRect:self.bounds cursor:cursor_now()]; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)wantsUpdateLayer { return YES; }
 - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
 @end
 
+/* ------------------------------------------------------- pointer capture
+   Full screen, the game clips the pointer to its window all the time (ClipCursor). Windows still lets it move inside, and
+   the menus need that. So the pointer is held still only during gameplay, where the game hides it and reads relative
+   motion; otherwise a click could land outside the window. Another app in front gets a free, visible pointer. */
+static bool clipped, window_active, held, host_hidden;
+static int32_t cursor_count;                                        /* of ShowCursor */
+static int game_cursor = -1;                                        /* what the game last said (UseCursor); -1 = unknown */
+static void update_pointer(void)
+{
+    if (gp_headless()) return;
+    bool hide = window_active && cursor_count < 0, hold = hide && clipped && game_cursor != 1;
+    if (hold && !held) {                                            /* clicks have to reach the game */
+        gwin *w = win(game_hwnd);
+        if (w && w->ns) {
+            NSRect f = [w->ns convertRectToScreen:[w->view convertRect:w->view.bounds toView:nil]];
+            CGWarpMouseCursorPosition(CGPointMake(NSMidX(f), NSScreen.screens[0].frame.size.height - NSMidY(f)));
+        }
+    }
+    if (hold != held) CGAssociateMouseAndMouseCursorPosition(!hold);
+    if (hide != host_hidden) { if (hide) [NSCursor hide]; else [NSCursor unhide]; }
+    if (hold != held || hide != host_hidden) gp_log("pointer: %s, %s", hide ? "hidden" : "visible", hold ? "held" : "free");
+    held = hold; host_hidden = hide;
+}
+void gp_note_game_cursor(bool shown) { game_cursor = shown; update_pointer(); }
+
 @interface GPWindowDelegate : NSObject <NSWindowDelegate>
 @end
 @implementation GPWindowDelegate
 - (BOOL)windowShouldClose:(NSWindow *)sender { (void)sender; if (game_hwnd) post(game_hwnd, WM_CLOSE, 0, 0); return NO; }
-- (void)windowDidBecomeKey:(NSNotification *)n { (void)n; if (game_hwnd) { post(game_hwnd, WM_ACTIVATEAPP, 1, 0); post(game_hwnd, WM_ACTIVATE, 1, 0); } }
-- (void)windowDidResignKey:(NSNotification *)n { (void)n; if (game_hwnd) { post(game_hwnd, WM_ACTIVATE, 0, 0); post(game_hwnd, WM_ACTIVATEAPP, 0, 0); } }
+- (void)windowDidBecomeKey:(NSNotification *)n { (void)n; window_active = true; update_pointer(); if (game_hwnd) { post(game_hwnd, WM_ACTIVATEAPP, 1, 0); post(game_hwnd, WM_ACTIVATE, 1, 0); } }
+- (void)windowDidResignKey:(NSNotification *)n { (void)n; window_active = false; update_pointer(); if (game_hwnd) { post(game_hwnd, WM_ACTIVATE, 0, 0); post(game_hwnd, WM_ACTIVATEAPP, 0, 0); } }
 @end
 static GPWindowDelegate *delegate;
 
@@ -844,22 +871,62 @@ static uint32_t UnhookWindowsHookEx_(gp_thread *t) { (void)t; return 1; }
 static uint32_t CallNextHookEx_(gp_thread *t) { (void)t; return 0; }
 
 /* ------------------------------------------------------------ cursor */
-static int32_t cursor_count;
 static uint32_t ShowCursor_(gp_thread *t)
 {
-    int32_t before = cursor_count;
     cursor_count += A(0) ? 1 : -1;
-    if (!gp_headless()) {
-        if (before >= 0 && cursor_count < 0) [NSCursor hide];
-        if (before < 0 && cursor_count >= 0) [NSCursor unhide];
-    }
+    update_pointer();
     return (uint32_t)cursor_count;
 }
-static uint32_t SetCursor_(gp_thread *t) { static uint32_t cur; uint32_t o = cur; cur = A(0); (void)t; return o; }
+/* the game's own cursors: LoadImage reads the .cur file, SetCursor chooses the one the Mac shows */
+#define GAME_CURSOR 0x00070000u
+static NSCursor *game_cursors[32];                                  /* handle = GAME_CURSOR + index */
+static uint32_t cursor_handle;
+static NSCursor *cursor_now(void)
+{
+    uint32_t i = cursor_handle - GAME_CURSOR;
+    return i < 32 && game_cursors[i] ? game_cursors[i] : NSCursor.arrowCursor;
+}
+static uint32_t load_cursor_file(const char *guest_path)
+{
+    if (gp_headless()) return 0;
+    char *host = gp_path_to_host(guest_path);
+    NSData *d = host ? [NSData dataWithContentsOfFile:@(host)] : nil;
+    free(host);
+    const uint8_t *b = d.bytes;                                     /* header: 0, type 2, count; entry: width, height, .., hot spot */
+    NSImage *image = d.length > 22 && !b[0] && !b[1] && b[2] == 2 ? [[NSImage alloc] initWithData:d] : nil;
+    int free_slot = -1;
+    for (int i = 0; i < 32 && free_slot < 0; i++) if (!game_cursors[i]) free_slot = i;
+    if (!image || free_slot < 0) { gp_log("cursor %s: not usable, the Mac arrow stays", guest_path); return 0; }
+    double w = b[6] ? b[6] : 256, h = b[7] ? b[7] : 256;
+    image.size = NSMakeSize(w, h);
+    game_cursors[free_slot] = [[NSCursor alloc] initWithImage:image hotSpot:NSMakePoint(b[10] | b[11] << 8, b[12] | b[13] << 8)];
+    gp_log("cursor %s: %.0fx%.0f", guest_path, w, h);
+    return GAME_CURSOR + (uint32_t)free_slot;
+}
+static uint32_t SetCursor_(gp_thread *t)
+{
+    uint32_t before = cursor_handle;
+    cursor_handle = A(0);
+    if (!gp_headless() && before != cursor_handle) {
+        gwin *w = win(game_hwnd);
+        if (w && w->ns) [w->ns invalidateCursorRectsForView:w->view];
+        [cursor_now() set];
+    }
+    return before;
+}
 static uint32_t LoadCursorA_(gp_thread *t) { return 0x00040000u | (A(1) & 0xffff); }
 static uint32_t LoadIconA_(gp_thread *t) { return 0x00050000u | (A(1) & 0xffff); }
-static uint32_t LoadImageA_(gp_thread *t) { return 0x00060000u | (A(1) & 0xffff); }
-static uint32_t DestroyCursor_(gp_thread *t) { (void)t; return 1; }
+static uint32_t LoadImageA_(gp_thread *t)
+{
+    uint32_t cursor = A(2) == 2 && (A(5) & 0x10) && A(1) > 0xffff ? load_cursor_file((const char *)G(A(1))) : 0;   /* IMAGE_CURSOR, LR_LOADFROMFILE */
+    return cursor ? cursor : 0x00060000u | (A(1) & 0xffff);
+}
+static uint32_t DestroyCursor_(gp_thread *t)
+{
+    uint32_t i = A(0) - GAME_CURSOR;
+    if (i < 32) game_cursors[i] = nil;
+    return 1;
+}
 static uint32_t SetCursorPos_(gp_thread *t)
 {
     /* the game recentres the pointer for mouse look; host relative motion comes from event deltas */
@@ -875,7 +942,8 @@ static uint32_t SetCursorPos_(gp_thread *t)
 }
 static uint32_t ClipCursor_(gp_thread *t)
 {
-    if (!gp_headless()) CGAssociateMouseAndMouseCursorPosition(A(0) ? false : true);   /* clip = capture */
+    clipped = A(0) != 0;
+    update_pointer();
     return 1;
 }
 

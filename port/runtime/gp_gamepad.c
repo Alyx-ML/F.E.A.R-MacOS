@@ -253,7 +253,7 @@ static bool latest_valid;
 static uint64_t latest_ns;
 static bool in_game_mode;                                 /* no mouse cursor shown: gameplay */
 static volatile bool cursor_shown = true;                 /* the game starts in its menus */
-void gp_pad_note_cursor(bool shown) { cursor_shown = shown; }
+void gp_pad_note_cursor(bool shown) { cursor_shown = shown; gp_note_game_cursor(shown); }
 
 static void refresh_state(void)
 {
