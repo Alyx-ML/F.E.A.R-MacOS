@@ -84,7 +84,10 @@ typedef struct gp_module {
     gaddr base;
     uint32_t size;
     gaddr entry;
-    bool is_dll, initialized;
+    bool is_dll;
+    int loads;                    /* LoadLibrary calls without their FreeLibrary; 0 = not loaded */
+    bool used;                    /* the image was loaded before and has to be read again */
+    char *image;                  /* host path of the image in the cache */
     uint8_t sha256[32];           /* of the original DLL file, to recognise extracted copies */
     void (*invoke)(_cpu *, uint32_t);
     void *(*lookup)(uint32_t);
@@ -94,7 +97,8 @@ gp_module *gp_module_by_name(const char *name);
 gp_module *gp_module_by_address(gaddr a);
 gp_module *gp_module_by_file(const char *host_path);   /* by SHA-256 of the file */
 gaddr gp_module_export(gp_module *m, const char *name);
-bool gp_module_init(gp_module *m, gp_thread *t);     /* runs DllMain(PROCESS_ATTACH) once */
+bool gp_module_load(gp_module *m, gp_thread *t);     /* LoadLibrary: the first one runs DllMain(PROCESS_ATTACH) */
+bool gp_module_free(gp_module *m, gp_thread *t);     /* FreeLibrary: the last one runs DllMain(PROCESS_DETACH) */
 void gp_modules_load(const char *cache_dir);
 
 /* strings in guest memory */

@@ -2,6 +2,7 @@
 #include "gp.h"
 #include "gp_api.h"
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,8 +49,9 @@ gp_module *gp_module_by_file(const char *path)
     return NULL;
 }
 
-static void map_image(gp_module *m, const char *path)
+static void read_image(gp_module *m)
 {
+    const char *path = m->image;
     FILE *f = fopen(path, "rb");
     if (!f) gp_fatal("cannot open cached image %s", path);
     fseek(f, 0, SEEK_END);
@@ -64,8 +66,8 @@ static void map_image(gp_module *m, const char *path)
     uint32_t base, size, hdrs;
     memcpy(&base, raw + pe + 24 + 28, 4); memcpy(&size, raw + pe + 24 + 56, 4); memcpy(&hdrs, raw + pe + 24 + 60, 4);
     if (base != m->base || size != m->size) gp_fatal("%s: image base/size do not match the cache index", path);
-    if (gp_vm_reserve(base, size) != base) gp_fatal("%s: guest range 0x%08x+0x%x is not free", m->name, base, size);
     if (hdrs > (uint32_t)len) gp_fatal("%s: bad header size", path);
+    memset(G(base), 0, size);
     memcpy(G(base), raw, hdrs);
     const uint8_t *sec = raw + pe + 24 + optsize;
     for (int i = 0; i < nsec; i++, sec += 40) {
@@ -96,13 +98,43 @@ gaddr gp_module_export(gp_module *m, const char *name)
     return 0;
 }
 
-bool gp_module_init(gp_module *m, gp_thread *t)
+/* The engine loads GameServer.dll for every new game and frees it when the player leaves. Each load must start from a fresh
+   image, like on Windows: with the variables of the last game, the next one follows pointers to objects that are gone. The
+   address range stays reserved in between, because the translated code belongs to it. */
+static pthread_mutex_t loader_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;     /* DllMain may load and free modules */
+
+static bool dll_main(gp_module *m, gp_thread *t, uint32_t reason)
 {
-    if (m->initialized || !m->is_dll || !m->entry) { m->initialized = true; return true; }
-    m->initialized = true;
-    uint32_t args[3] = { m->base, 1 /* DLL_PROCESS_ATTACH */, 0 };
-    gp_log("init %s (DllMain 0x%08x)", m->name, m->entry);
+    if (!m->is_dll || !m->entry) return true;
+    uint32_t args[3] = { m->base, reason, 0 };
     return gp_call_guest(t, m->entry, 3, args) != 0;
+}
+
+bool gp_module_load(gp_module *m, gp_thread *t)
+{
+    pthread_mutex_lock(&loader_lock);
+    bool ok = true;
+    if (m->is_dll && !m->loads++) {
+        if (m->used) read_image(m);
+        m->used = true;
+        gp_log("init %s (DllMain 0x%08x)", m->name, m->entry);
+        ok = dll_main(m, t, 1 /* DLL_PROCESS_ATTACH */);
+        if (!ok) m->loads = 0;
+    }
+    pthread_mutex_unlock(&loader_lock);
+    return ok;
+}
+
+bool gp_module_free(gp_module *m, gp_thread *t)
+{
+    pthread_mutex_lock(&loader_lock);
+    bool loaded = !m->is_dll || m->loads;
+    if (m->is_dll && m->loads && !--m->loads) {
+        gp_log("free %s", m->name);
+        dll_main(m, t, 0 /* DLL_PROCESS_DETACH */);
+    }
+    pthread_mutex_unlock(&loader_lock);
+    return loaded;
 }
 
 void gp_modules_load(const char *cache)
@@ -126,7 +158,9 @@ void gp_modules_load(const char *cache)
         m->lookup = (void *(*)(uint32_t))dlsym(RTLD_DEFAULT, sym);
         if (!m->invoke || !m->lookup) gp_fatal("translated code for %s is missing (%s)", name, dlerror());
         snprintf(path, sizeof path, "%s/images/%s.bound.pe", cache, name);
-        map_image(m, path);
+        m->image = strdup(path);
+        if (gp_vm_reserve(m->base, m->size) != m->base) gp_fatal("%s: guest range 0x%08x+0x%x is not free", m->name, m->base, m->size);
+        read_image(m);
     }
     fclose(f);
     if (!nmodules) gp_fatal("%s lists no modules", path);

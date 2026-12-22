@@ -36,6 +36,7 @@ From then on, open the app and press **Play**.
 | "This version of F.E.A.R. hasn't been tested" | You can play. Please report what doesn't work in a [new issue](https://github.com/Alyx-ML/F.E.A.R-MacOS/issues/new). |
 | "This copy of the game is incomplete" | Some files were not copied. Copy the whole game folder again. |
 | "Setup didn't finish" | Press **Try Again**. If it fails again, press **Copy Details** and paste them into a [new issue](https://github.com/Alyx-ML/F.E.A.R-MacOS/issues/new). |
+| The game closes by itself | Attach the file `FEAR Native.log` to a [new issue](https://github.com/Alyx-ML/F.E.A.R-MacOS/issues/new). In the Finder, choose **Go > Go to Folder** and enter `~/Library/Logs`. The file covers the last game only. |
 | macOS asks to let the app into Downloads, Desktop or Documents | Allow it. The app only looks for your game folder there. |
 
 ### Where to get the game folder

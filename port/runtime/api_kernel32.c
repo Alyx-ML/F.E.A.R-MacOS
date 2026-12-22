@@ -589,7 +589,7 @@ static uint32_t LoadLibraryA_(gp_thread *t)
         if (m) gp_log("LoadLibraryA(\"%s\") is %s", n, m->name);
     }
     if (m) {
-        if (!gp_module_init(m, t)) { set_error(t, ERROR_DLL_INIT_FAILED); return 0; }
+        if (!gp_module_load(m, t)) { set_error(t, ERROR_DLL_INIT_FAILED); return 0; }
         return m->base;
     }
     gaddr h = gp_native_module(n);
@@ -600,7 +600,13 @@ static uint32_t LoadLibraryA_(gp_thread *t)
     set_error(t, ERROR_MOD_NOT_FOUND);
     return 0;
 }
-static uint32_t FreeLibrary_(gp_thread *t) { (void)t; return 1; }  /* modules stay mapped: their code is static */
+static uint32_t FreeLibrary_(gp_thread *t)
+{
+    gp_module *m = gp_module_by_address(A(0));
+    if (!m) return 1;                                          /* a native DLL */
+    if (!gp_module_free(m, t)) { set_error(t, ERROR_INVALID_HANDLE); return 0; }
+    return 1;
+}
 static uint32_t GetProcAddress_(gp_thread *t)
 {
     gaddr h = A(0), name = A(1);
