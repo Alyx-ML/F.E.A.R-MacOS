@@ -343,7 +343,7 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, FAILED, READY 
 @property (strong) NSStackView *content;
 @property (strong) LauncherBar *bar;
 @property (strong) NSTextField *status;
-@property (strong) NSPopUpButton *resolution;
+@property (strong) NSPopUpButton *resolution, *display;
 @property (copy) NSString *game, *problem, *details;
 @property (strong) NSTask *task;
 @property (strong) id<NSObject> awake;
@@ -419,7 +419,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
 - (void)show:(launcher_state)state
 {
     self.state = state;
-    self.bar = nil; self.status = nil; self.resolution = nil;
+    self.bar = nil; self.status = nil; self.resolution = nil; self.display = nil;
     NSMutableArray<NSView *> *v = [NSMutableArray arrayWithObject:[self steps]];
     NSString *title = nil;
     NSMutableArray<NSView *> *body = [NSMutableArray array];
@@ -469,9 +469,15 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
             if (sizes[i][0] == w && sizes[i][1] == h) sel = i;
         }
         [self.resolution selectItemAtIndex:sel];
+        self.display = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+        self.display.accessibilityLabel = @"Display";
+        self.display.toolTip = @"Control-Command-F switches during the game.";
+        [self.display addItemsWithTitles:@[@"Full Screen", @"Window"]];
+        [self.display selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_WINDOW_KEY] ? 1 : 0];
         NSButton *play = [self button:@"Play" action:@selector(play:) main:YES];
         [play.widthAnchor constraintEqualToConstant:TEXT_W].active = YES;
         [body addObject:[self row:@[text(@"Resolution", 13, NSFontWeightRegular, C_TEXT), self.resolution]]];
+        [body addObject:[self row:@[text(@"Display", 13, NSFontWeightRegular, C_TEXT), self.display]]];
         [body addObject:play];
         if (self.untested) [body addObject:text(@"This version of F.E.A.R. hasn't been tested with this app. If something doesn't work, please report it on GitHub.", 12, NSFontWeightRegular, C_WARN)];
         [body addObject:text(@"More graphics options are in the game: Options > Performance > Advanced video card options > Mac. Connect a controller before you press Play.", 12, NSFontWeightRegular, C_HINT)];
@@ -824,6 +830,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         return;
     }
     write_resolution(sizes[self.resolution.indexOfSelectedItem][0], sizes[self.resolution.indexOfSelectedItem][1]);
+    [NSUserDefaults.standardUserDefaults setBool:self.display.indexOfSelectedItem == 1 forKey:@GP_WINDOW_KEY];
     self.play = YES;
     [self wake];
 }

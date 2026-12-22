@@ -84,6 +84,7 @@ uint32_t gp_d3d9_new_surface(uint32_t format, uint32_t w, uint32_t h, uint32_t u
 
 /* per-frame transient GPU memory (constants, user-pointer vertices) */
 uint64_t gp_transient(const void *data, uint32_t size, uint32_t align, void **cpu);
+uint64_t gp_transient_used(void);                /* bytes of the open frame */
 id<MTLBuffer> gp_transient_buffer(const void *cpu, uint32_t *offset);
 void gp_d3d9_release_texture_later(id<MTLTexture> tex);
 uint64_t gp_d3d9_buffer_gpu(gp_res *r);

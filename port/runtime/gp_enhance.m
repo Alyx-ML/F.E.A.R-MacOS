@@ -971,6 +971,8 @@ static void set_targets(bool smaller)
     D.mip_bias = smaller ? log2f(D.scale_x) : 0.0f;       /* the texture detail of the full resolution */
     D.pass_invalid = true;
 }
+/* new back buffers: a 3D scene may follow before the next Present, and map_scene has to know which texture is the full one */
+void gp_enh_new_targets(void) { set_targets(false); }
 void gp_enh_reset(void) { drop(&full); drop(&full_depth); drop(&small); drop(&small_depth); drop(&spare); last_copy = 0; }
 
 /* ================================================================ HDR calibration image */

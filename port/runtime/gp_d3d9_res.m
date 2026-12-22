@@ -285,6 +285,8 @@ static void upload_level(gp_res *r, uint32_t face, uint32_t level)
         }
         if (blocks && magenta * 10 > blocks * 9) gp_log("magenta DXT upload: %ux%u level %u fmt 0x%x usage 0x%x pool %u (texture object 0x%08x)", w, h, level, r->format, r->usage, r->pool, r->obj);
     }
+    /* a change of the graphics settings loads all textures again within one frame: send them to the GPU in parts */
+    if (gp_transient_used() > (128u << 20)) gp_d3d9_flush_and_wait();
     uint32_t size = pitch * rows * dd, out_pitch = pitch;
     void *dst;
     uint64_t gpu;

@@ -47,6 +47,8 @@ void gp_present_setup(CAMetalLayer *layer, uint32_t game_w, uint32_t game_h)
     if (want_metalfx) gp_log("MetalFX spatial upscaling %ux%u -> %ux%u", game_w, game_h, out_w, out_h);
 }
 
+void gp_present_window_changed(void) { if (D.layer && want_metalfx) gp_present_setup(D.layer, D.width, D.height); }
+
 static const char *present_msl =
     "#include <metal_stdlib>\nusing namespace metal;\n"
     "struct V { float4 pos [[position]]; float2 uv; };\n"

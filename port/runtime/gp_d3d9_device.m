@@ -97,6 +97,7 @@ static void make_backbuffers(void)
         gp_residency_remove(bb->tex);
         bb->tex = new_texture(gp_enh_backbuffer_format(), D.width, D.height, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget, MTLStorageModePrivate);
     }
+    gp_enh_new_targets();
     memset(D.rt, 0, sizeof D.rt);
     D.rt[0] = D.backbuffer;
     D.ds = D.auto_depth;

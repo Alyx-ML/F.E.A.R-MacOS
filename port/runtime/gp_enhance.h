@@ -57,6 +57,7 @@ MTLPixelFormat gp_enh_backbuffer_format(void);
 void gp_enh_copy(id<MTLTexture> from, id<MTLTexture> to);   /* same size; converts the format */
 float gp_enh_headroom(void);                          /* the display's peak in units of SDR white, 1 or more */
 float gp_enh_paper_white(void);                       /* HDR: the white of the game's image in the same units */
+void gp_enh_new_targets(void);
 void gp_enh_reset(void);                              /* the back buffers are new: forget the old ones */
 #endif
 #endif

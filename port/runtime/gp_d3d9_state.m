@@ -86,6 +86,13 @@ void gp_d3d9_state_release(void)
 }
 void gp_d3d9_pass_opened(void) { D.pass_invalid = false; }
 
+uint64_t gp_transient_used(void)
+{
+    uint64_t sum = 0;
+    if (D.recording) for (int f = (int)(D.frame_serial % FRAMES), i = 0; i < nchunks[f]; i++) sum += frame_chunks[f][i].used;
+    return sum;
+}
+
 uint64_t gp_transient(const void *data, uint32_t size, uint32_t align, void **cpu)
 {
     gp_d3d9_begin_frame();                      /* opening a frame recycles its chunks: do it before allocating */

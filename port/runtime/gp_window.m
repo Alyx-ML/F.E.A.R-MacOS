@@ -257,6 +257,7 @@ static void key_event(uint32_t vk, uint32_t scan, bool extended, bool down, uint
 /* --------------------------------------------------------- AppKit */
 static NSCursor *cursor_now(void);
 @implementation GPView
+- (NSViewLayerContentsPlacement)layerContentsPlacement { return NSViewLayerContentsPlacementScaleProportionallyToFit; }   /* black bars, as in image_rect */
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:cursor_now()]; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)wantsUpdateLayer { return YES; }
@@ -288,9 +289,50 @@ static void update_pointer(void)
 }
 void gp_note_game_cursor(bool shown) { game_cursor = shown; update_pointer(); }
 
+/* ------------------------------------------------------- full screen
+   The game draws into one window of a fixed size. For full screen, macOS shows that window in its own full screen mode
+   and the picture is scaled to fit. Chosen in the launcher (GP_WINDOW_KEY); Control-Command-F and the green button change it during the game. */
+static bool want_full, screen_busy;                                 /* busy: macOS is changing the mode */
+static void save_screen_mode(void) { [NSUserDefaults.standardUserDefaults setBool:!want_full forKey:@GP_WINDOW_KEY]; }
+static void follow_screen_mode(void)
+{
+    gwin *w = win(game_hwnd);
+    if (!w || !w->ns || !w->visible || screen_busy || !gp_present_width) return;      /* not before the first picture */
+    if (want_full == ((w->ns.styleMask & NSWindowStyleMaskFullScreen) != 0)) return;
+    if (want_full && !w->ns.isKeyWindow) return;
+    screen_busy = true;
+    [w->ns toggleFullScreen:nil];
+}
+static void screen_mode_done(bool full)
+{
+    screen_busy = false;
+    gwin *w = win(game_hwnd);
+    if (!w || !w->ns) return;                                       /* the game is closing */
+    if (!full) {
+        w->ns.styleMask &= ~NSWindowStyleMaskResizable;
+        [w->ns setContentSize:fit_points(w->w, w->h)];
+        [w->ns center];
+    }
+    if (want_full != full) { want_full = full; save_screen_mode(); }        /* the green button */
+    gp_log("screen: %s, %.0fx%.0f points", full ? "full screen" : "window", w->view.bounds.size.width, w->view.bounds.size.height);
+    gp_present_window_changed();
+    update_pointer();
+}
+
 @interface GPWindowDelegate : NSObject <NSWindowDelegate>
 @end
 @implementation GPWindowDelegate
+- (void)windowWillEnterFullScreen:(NSNotification *)n { screen_busy = true; ((NSWindow *)n.object).styleMask |= NSWindowStyleMaskResizable; }   /* a fixed size would not fill the screen */
+- (void)windowDidEnterFullScreen:(NSNotification *)n { (void)n; screen_mode_done(true); }
+- (void)windowWillExitFullScreen:(NSNotification *)n { (void)n; screen_busy = true; }
+- (void)windowDidExitFullScreen:(NSNotification *)n { (void)n; screen_mode_done(false); }
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)x { (void)x; gp_log("macOS refused the full screen mode"); want_full = false; screen_mode_done(false); }
+- (void)windowDidFailToExitFullScreen:(NSWindow *)x { (void)x; screen_busy = false; want_full = true; }
+- (NSApplicationPresentationOptions)window:(NSWindow *)x willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)o
+{
+    (void)x; (void)o;                                               /* no menu bar when the pointer is at the top of a menu */
+    return NSApplicationPresentationFullScreen | NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
+}
 - (BOOL)windowShouldClose:(NSWindow *)sender { (void)sender; if (game_hwnd) post(game_hwnd, WM_CLOSE, 0, 0); return NO; }
 - (void)windowDidBecomeKey:(NSNotification *)n { (void)n; window_active = true; update_pointer(); if (game_hwnd) { post(game_hwnd, WM_ACTIVATEAPP, 1, 0); post(game_hwnd, WM_ACTIVATE, 1, 0); } }
 - (void)windowDidResignKey:(NSNotification *)n { (void)n; window_active = false; update_pointer(); if (game_hwnd) { post(game_hwnd, WM_ACTIVATE, 0, 0); post(game_hwnd, WM_ACTIVATEAPP, 0, 0); } }
@@ -371,6 +413,11 @@ static void handle_ns_event(NSEvent *e)
                 NSString *mode = @(gp_ds_debug_step());
                 for (int i = 0; i < MAX_WINDOWS; i++) if (windows[i].used && windows[i].ns) windows[i].ns.title = [NSString stringWithFormat:@"F.E.A.R. [%@]", mode];
             }
+            return;
+        }
+        const NSEventModifierFlags held_keys = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+        if (e.keyCode == 3 && (e.modifierFlags & held_keys) == held_keys) {       /* Control-Command-F */
+            if (e.type == NSEventTypeKeyDown && !e.isARepeat && !screen_busy) { want_full = !want_full; save_screen_mode(); }
             return;
         }
         keymap m = e.keyCode < 128 ? mac_keys[e.keyCode] : (keymap){0};
@@ -521,6 +568,7 @@ void gp_pump_events(void)
         NSEvent *e;
         while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES]))
             handle_ns_event(e);
+        follow_screen_mode();
     }
 }
 
@@ -555,10 +603,17 @@ static uint32_t CreateWindowExA_(gp_thread *t)
         w->ns = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, pts.width, pts.height) styleMask:sm backing:NSBackingStoreBuffered defer:NO];
         w->ns.title = [NSString stringWithCString:(gstr(A(2)) ? gstr(A(2)) : "F.E.A.R.") encoding:NSWindowsCP1252StringEncoding];
         w->ns.delegate = delegate;
+        w->ns.backgroundColor = NSColor.blackColor;
+        if (w->hwnd == game_hwnd) {
+            w->ns.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+            want_full = ![NSUserDefaults.standardUserDefaults boolForKey:@GP_WINDOW_KEY];
+        }
         w->ns.acceptsMouseMovedEvents = YES;
         w->view = [[GPView alloc] initWithFrame:NSMakeRect(0, 0, pts.width, pts.height)];
         w->view.wantsLayer = YES;
         w->layer = (CAMetalLayer *)w->view.layer;
+        w->layer.contentsGravity = kCAGravityResizeAspect;
+        w->layer.backgroundColor = NSColor.blackColor.CGColor;
         w->ns.contentView = w->view;
         [w->ns center];
     }
@@ -675,7 +730,7 @@ static uint32_t SetWindowPos_(gp_thread *t)
     if (!(flags & 0x2)) { w->x = (int32_t)A(2); w->y = (int32_t)A(3); }    /* SWP_NOMOVE */
     if (!(flags & 0x1)) {                                                    /* SWP_NOSIZE */
         w->w = (int32_t)A(4); w->h = (int32_t)A(5);
-        if (w->ns) { [w->ns setContentSize:fit_points(w->w, w->h)]; [w->ns center]; }
+        if (w->ns && !screen_busy && !(w->ns.styleMask & NSWindowStyleMaskFullScreen)) { [w->ns setContentSize:fit_points(w->w, w->h)]; [w->ns center]; }
         post(A(0), WM_SIZE, 0, ((uint32_t)w->h << 16) | ((uint32_t)w->w & 0xffff));
     }
     if (flags & 0x40) { w->visible = true; if (w->ns) [w->ns makeKeyAndOrderFront:nil]; }   /* SWP_SHOWWINDOW */

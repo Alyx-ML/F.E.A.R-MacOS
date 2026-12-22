@@ -21,6 +21,7 @@ void gp_dinput_mouse(uint32_t ofs, uint32_t data);
 uint32_t gp_game_hwnd(void);
 void *gp_window_metal_layer(uint32_t hwnd);      /* CAMetalLayer *, NULL when headless */
 void gp_window_client_size(uint32_t hwnd, uint32_t *w, uint32_t *h);
+#define GP_WINDOW_KEY "PlayInWindow"             /* user default: true = window, false = full screen */
 void gp_display_size(uint32_t *w, uint32_t *h);
 void gp_window_pixel_size(uint32_t hwnd, uint32_t *w, uint32_t *h);   /* the window's content size in real (Retina) pixels */
 

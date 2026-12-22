@@ -25,7 +25,8 @@ none and is the one the port is tested with. See [Supported copies](#supported-c
 4. **Wait for the setup, then press Play.** The launcher finds your game folder and sets the game up by itself. This takes
    about 6 minutes on an M4 Pro, longer on a slower Mac, and happens only once.
 
-From then on, open the app and press **Play**.
+From then on, open the app and press **Play**. The launcher also lets you choose the resolution and **Full Screen** or
+**Window**. Control-Command-F switches between the two during the game.
 
 ### If something goes wrong
 
@@ -105,7 +106,7 @@ to the default settings.
   not supported.
 - Single-player only.
 - Keyboard and mouse. Xbox and PlayStation controllers work (SDL3); bindings are in `gamepad.cfg`.
-- 16:9 is preserved with black bars when the window has a different shape.
+- Full screen or a window. The picture keeps its shape, with black bars when the screen has a different one.
 
 ## Known problems
 

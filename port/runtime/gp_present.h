@@ -6,6 +6,7 @@
 
 /* configure the layer for the chosen mode; game_w/h is the back buffer size */
 void gp_present_setup(CAMetalLayer *layer, uint32_t game_w, uint32_t game_h);
+void gp_present_window_changed(void);            /* full screen or window: MetalFX scales to the new size */
 /* encode back buffer -> drawable into the frame's command buffer */
 void gp_present_encode(id<MTL4CommandBuffer> cmd, id<MTLTexture> back_buffer, id<CAMetalDrawable> drawable);
 extern uint32_t gp_present_width, gp_present_height;
