@@ -134,7 +134,7 @@ left out for lights as large as a landscape, such as the sun. Flashlight Shadows
 flashlight is on, and the light on smoke about a tenth or less while there is smoke (both measured in Docks).
 Motion Blur takes about 0.4 milliseconds for moving objects and 0.6 with the camera (Docks, all on Medium).
 Realistic Materials take up to about 0.3 milliseconds (Docks and Bishop Rescue), and about 180 megabytes of memory in Docks.
-Sharper Textures take up to about one millisecond and 800 megabytes of memory in Docks, and 160 megabytes in Bishop Rescue. They
+Sharper Textures take about 0.2 milliseconds and 200 megabytes of memory in Docks; they are compressed to ASTC 4x4. They
 use at most an eighth of the memory that macOS gives to graphics; textures beyond that stay as they are.
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.

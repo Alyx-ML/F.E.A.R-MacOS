@@ -1,6 +1,6 @@
 /* Sharper color textures. The game's textures are small by today's standards, and their compression left blocks and stains. A network
    for the textures of old games, PBRify by Kim2091 (third_party/PBRify), redraws them at four times their size on the player's own Mac;
-   half of that is kept, because a texture of four times the size takes sixteen times the memory.
+   half of that is kept, because a texture of four times the size takes sixteen times the memory. In memory they are ASTC (gp_astc.m).
    Only the color textures of materials are redrawn: no effects, menus, or pictures of the HUD. A texture is drawn as it is until its
    sharper version is ready. The results are kept as JPEG files in the caches folder, under a hash of the texture's pixels; the
    transparency comes from the game's texture each time. */
@@ -10,6 +10,7 @@
 #import <Metal/Metal.h>
 #include <os/lock.h>
 #include "gp_upscale.h"
+#include "gp_astc.h"
 #include "gp_surface.h"
 #include "gp_d3d9_state.h"
 #include <math.h>
@@ -229,11 +230,12 @@ static id<MTLTexture> texture_from(uint8_t *p, id<MTLTexture> game, const uint8_
 {
     const uint32_t gw = (uint32_t)game.width, gh = (uint32_t)game.height;
     uint32_t w = 2 * gw, h = 2 * gh;
-    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:YES];
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatASTC_4x4_LDR width:w height:h mipmapped:YES];
     d.storageMode = MTLStorageModeShared; d.usage = MTLTextureUsageShaderRead;
     d.mipmapLevelCount = MIN(d.mipmapLevelCount, game.mipmapLevelCount + 1);
     id<MTLTexture> t = [gp_mtl newTextureWithDescriptor:d];
-    if (!t) return nil;
+    void *blocks = NULL;
+    if (!t || posix_memalign(&blocks, 16, gp_astc_bytes(w, h))) return nil;
     bool holes = false;
     for (size_t i = 0; !holes && i < (size_t)gw * gh; i++) holes = rgba[4 * i + 3] != 255;
     if (holes) for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
@@ -247,8 +249,9 @@ static id<MTLTexture> texture_from(uint8_t *p, id<MTLTexture> game, const uint8_
             __attribute__((objc_precise_lifetime)) id<MTLBuffer> b = gp_surface_pixels(game, level - 1);
             if (b) put_alpha(p, w, h, b.contents);
         }
-        [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level withBytes:p bytesPerRow:4 * w];
-        if (level + 1 == t.mipmapLevelCount) return t;
+        const bool ok = gp_astc_encode(p, w, h, blocks);
+        if (ok) [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level withBytes:blocks bytesPerRow:gp_astc_row(w)];
+        if (!ok || level + 1 == t.mipmapLevelCount) { free(blocks); return ok ? t : nil; }
         const uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
         for (uint32_t y = 0; y < nh; y++) for (uint32_t x = 0; x < nw; x++) for (uint32_t k = 0; k < 4; k++) {   /* in place: never ahead of what is read */
             const size_t x0 = w > 1 ? 2 * x : 0, x1 = w > 1 ? x0 + 1 : 0, y0 = h > 1 ? 2 * y : 0, y1 = h > 1 ? y0 + 1 : 0;
@@ -305,7 +308,7 @@ static void answer_with(uint32_t index, uint32_t since, uint64_t hash, id<MTLTex
 static bool settled(id<MTLTexture> t, uint32_t index, uint32_t since, uint64_t hash)
 {
     os_unfair_lock_lock(&lock);
-    const bool there = place_of(hash) != PICTURES, full = !there && memory + t.width * t.height * 22 > allowed();
+    const bool there = place_of(hash) != PICTURES, full = !there && memory + t.width * t.height * 6 > allowed();
     refused += full;
     os_unfair_lock_unlock(&lock);
     if (there || full) answer_with(index, since, there ? hash : 0, nil);
