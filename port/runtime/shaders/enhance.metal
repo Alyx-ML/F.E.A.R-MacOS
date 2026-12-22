@@ -434,8 +434,9 @@ static float gt_ss(float x, float e0, float e1)
 static float gt_curve(float x, float peak)      // GTToneMappingCurveV2 with the parameters of GT7
 {
     // The reference toe strength is 1.280. It adds contrast to scene-referred images; F.E.A.R.'s frames already have their
-    // final contrast, and that toe would halve the brightness of its many dark areas. 1.14 deepens them a little.
-    const float alpha = 0.25f, mid = 0.538f, lin = 0.444f, toe = 1.14f;
+    // final contrast, and that toe would halve the brightness of its many dark areas. 1.06 with the brighter
+    // middle tones below keeps the darkest areas as the game drew them.
+    const float alpha = 0.25f, mid = 0.538f, lin = 0.444f, toe = 1.06f;
     float k = (lin - 1.0f) / (alpha - 1.0f);
     float ka = peak * lin + peak * k, kb = -peak * k * exp(lin / k), kc = -1.0f / (k * peak);
     if (x < 0.0f) return 0.0f;
