@@ -208,7 +208,7 @@ struct SR {
     float4 prev[4];                 // view space -> clip space of the last frame (rows)
     uint2 size, traced;             // screen, size of the reflection textures
     uint div, steps, frame, valid;  // size / traced; valid: there is a last frame
-    float maxd, pad0, pad1, pad2;
+    float maxd, strength, pad1, pad2;
 };
 static float gloss_power(float a) { return exp2(a * 8.0f) - 1.0f; }
 static float mirror(float a) { return smoothstep(0.28f, 0.72f, a); }                 // exponent 4: nothing, 53: all
@@ -336,7 +336,7 @@ fragment float4 ssr_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<fl
         r /= sum;
     }
     float fresnel = pow(1.0f - saturate(dot(N, -normalize(v))), 4.0f);
-    float3 F = saturate(m.rgb) * s * (0.22f + 0.78f * fresnel);
+    float3 F = saturate(saturate(m.rgb) * s * (0.22f + 0.78f * fresnel) * k.strength);
     float3 c = decode(max(dst.rgb, 0.0f));
     return float4(encode(c * (1.0f - F * r.a) + r.rgb * F), dst.a);
 }
@@ -434,9 +434,8 @@ static float gt_ss(float x, float e0, float e1)
 static float gt_curve(float x, float peak)      // GTToneMappingCurveV2 with the parameters of GT7
 {
     // The reference toe strength is 1.280. It adds contrast to scene-referred images; F.E.A.R.'s frames already have their
-    // final contrast, and the toe would halve the brightness of its many dark areas. 1.0 leaves everything below the
-    // shoulder as the game drew it.
-    const float alpha = 0.25f, mid = 0.538f, lin = 0.444f, toe = 1.0f;
+    // final contrast, and that toe would halve the brightness of its many dark areas. 1.14 deepens them a little.
+    const float alpha = 0.25f, mid = 0.538f, lin = 0.444f, toe = 1.14f;
     float k = (lin - 1.0f) / (alpha - 1.0f);
     float ka = peak * lin + peak * k, kb = -peak * k * exp(lin / k), kc = -1.0f / (k * peak);
     if (x < 0.0f) return 0.0f;
@@ -495,7 +494,7 @@ fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t 
                                          float3(0.0433136f, 0.0113612f, 0.8955950f));
         const float3x3 to709 = float3x3(float3(1.6604910f, -0.1245505f, -0.0181508f), float3(-0.5876411f, 1.1328999f, -0.1005789f),
                                         float3(-0.0728499f, -0.0083494f, 1.1187297f));
-        c = to709 * gt7(to2020 * c * 2.5f, 2.5f * peak) / 2.5f;
+        c = to709 * gt7(to2020 * c * 1.3f * 2.5f, 2.5f * peak) / 2.5f;     // brighter middle tones, into the shoulder
     } else if (peak > 1.01f) {
         float m = max3(c.r, c.g, c.b);          // up to SDR white the game's own image; above it a shoulder to the peak
         if (m > 1.0f) c *= (1.0f + (peak - 1.0f) * (1.0f - exp(-(m - 1.0f) / (peak - 1.0f)))) / m;

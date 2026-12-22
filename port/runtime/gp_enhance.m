@@ -402,6 +402,7 @@ void gp_enh_caster(const gp_enh_draw *d)
 static bool light_resolve(void)
 {
     static const struct { uint32_t cube, flat, blockers, taps; } quality[4] = { { 0, 0, 0, 0 }, { 512, 1024, 12, 16 }, { 1024, 2048, 16, 32 }, { 1024, 2048, 24, 64 } };
+    static const float softness[4] = { 0, 1.0f, 1.6f, 2.4f };                 /* the size of the lights */
     const uint32_t blockers = quality[gp_enh.pcss].blockers, taps = quality[gp_enh.pcss].taps;
     const uint32_t res = light.directional ? quality[gp_enh.pcss].flat : quality[gp_enh.pcss].cube;
     need_base();
@@ -426,14 +427,14 @@ static bool light_resolve(void)
             if (!(l > 1e-9)) return false;
             k.unit[i] = (float)(1.0 / l);
         }
-        k.near = 0; k.far = 1; k.light = 0.035f; k.limit = 24.0f;
+        k.near = 0; k.far = 1; k.light = 0.035f * softness[gp_enh.pcss]; k.limit = 24.0f * softness[gp_enh.pcss];
     } else {
         for (int i = 0; i < 3; i++) {
             v2l[i][3] = 0;
             for (int j = 0; j < 3; j++) { v2l[i][j] = world.r[j][i]; v2l[i][3] -= world.r[j][i] * light.light[j]; }
         }
         k.near = 1.0f; k.far = (float)(light.range * 2.1);   /* the game extrudes to twice the light's radius */
-        k.light = 7.0f; k.limit = 0.16f; k.range = (float)light.range;
+        k.light = 7.0f * softness[gp_enh.pcss]; k.limit = 0.16f * softness[gp_enh.pcss]; k.range = (float)light.range;
     }
     for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) k.m[i][j] = (float)v2l[i][j];
 
@@ -532,7 +533,7 @@ static void ambient_occlusion(void)
 {
     static id<MTLTexture> packed, level[CT_MIPS], normal, raw, visibility;
     static const uint32_t samples[4] = { 0, 8, 12, 16 };
-    static const float contact[4] = { 0, 1.4f, 2.0f, 2.6f };
+    static const float contact[4] = { 0, 1.8f, 3.2f, 5.0f };
     camera c;
     if (!world_camera(&c)) return;
     ran[RAN_AO]++;
@@ -677,8 +678,9 @@ static void reflections(void)
         now = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, tw, th, 1, rw);
         for (int i = 0; i < 2; i++) { hist[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, tw, th, 1, rw); zhist[i] = texture(MTLTextureType2D, MTLPixelFormatR32Float, tw, th, 1, rw); }
     }
+    static const float strength[4] = { 0, 1.2f, 1.8f, 2.6f };
     ssr_constants k = { .proj = { (float)c.px, (float)c.py, (float)c.a, (float)c.b }, .size = { (uint32_t)w, (uint32_t)h }, .traced = { (uint32_t)tw, (uint32_t)th },
-                        .div = (uint32_t)div, .steps = quality[gp_enh.ssr].steps, .frame = frame_number, .valid = world.valid && last_frame && last_frame + 1 == frame_number, .maxd = 2000.0f };
+                        .div = (uint32_t)div, .steps = quality[gp_enh.ssr].steps, .frame = frame_number, .valid = world.valid && last_frame && last_frame + 1 == frame_number, .maxd = 2000.0f, .pad = { strength[gp_enh.ssr] } };
     memcpy(k.prev, world.prev, sizeof k.prev);
     last_frame = frame_number;
 
@@ -722,6 +724,7 @@ _Static_assert(sizeof(indirect_constants) == 128, "indirect_constants differs fr
 static void indirect_light(void)
 {
     static const struct { uint32_t slices, steps; } quality[4] = { { 0, 0 }, { 1, 8 }, { 2, 8 }, { 3, 12 } };
+    static const float strength[4] = { 0, 5.0f, 10.0f, 16.0f };
     static id<MTLComputePipelineState> prep, trace, accum, blur;
     static id<MTLTexture> geometry, now, hist[2], smooth[2];
     static uint32_t last_frame;
@@ -745,7 +748,7 @@ static void indirect_light(void)
     if (show < 0) show = getenv("GP_SHOW_GI") != NULL;     /* developer: the light instead of the scene */
     indirect_constants k = { .proj = { (float)world.c.px, (float)world.c.py, (float)world.c.a, (float)world.c.b }, .size = { (uint32_t)w, (uint32_t)h }, .traced = { (uint32_t)tw, (uint32_t)th },
                              .slices = quality[gp_enh.gi].slices, .steps = quality[gp_enh.gi].steps, .frame = frame_number, .valid = world.valid && last_frame && last_frame + 1 == frame_number,
-                             .radius = 500.0f, .intensity = 3.0f, .thickness = 25.0f, .show = (uint32_t)show };
+                             .radius = 500.0f, .intensity = strength[gp_enh.gi], .thickness = 25.0f, .show = (uint32_t)show };
     memcpy(k.prev, world.prev, sizeof k.prev);
     last_frame = frame_number;
     id<MTL4ComputeCommandEncoder> ce = linear_scene();
@@ -851,8 +854,8 @@ static void smaa(void)
 static void bloom(id<MTLTexture> scene)
 {
     static id<MTLTexture> level[BLOOM_LEVELS];
-    static const float intensity[4] = { 0, 0.25f, 0.5f, 0.9f };
-    struct { float texel[2], step[2], threshold, knee, scale, pad; } k = { .threshold = 0.7f, .knee = 0.35f, .scale = intensity[gp_enh.bloom] / BLOOM_LEVELS };
+    static const float intensity[4] = { 0, 0.6f, 1.3f, 2.4f };
+    struct { float texel[2], step[2], threshold, knee, scale, pad; } k = { .threshold = 0.5f, .knee = 0.3f, .scale = intensity[gp_enh.bloom] / BLOOM_LEVELS };
     const NSUInteger w = scene.width, h = scene.height;
     if (level[0] && (level[0].width != w / 2 || level[0].height != h / 2)) for (int i = 0; i < BLOOM_LEVELS; i++) drop(&level[i]);
     if (!level[0]) for (int i = 0; i < BLOOM_LEVELS; i++) level[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, MAX(w >> (i + 1), 1u), MAX(h >> (i + 1), 1u), 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
