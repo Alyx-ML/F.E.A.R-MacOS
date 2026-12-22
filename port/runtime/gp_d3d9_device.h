@@ -24,6 +24,7 @@ typedef struct gp_res {
     bool mips_stale;               /* automatic mip chain: level 0 was rendered to since the other levels were made */
     bool locked;
     uint32_t lock_level, lock_face, lock_flags;
+    uint32_t fine, fine_since;     /* its sharper version (gp_upscale.m) */
     void *priv;                    /* shader / decl / query payload */
 } gp_res;
 

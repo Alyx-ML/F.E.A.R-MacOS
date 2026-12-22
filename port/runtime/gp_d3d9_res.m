@@ -1,6 +1,7 @@
 /* Direct3D 9 resources: textures, surfaces, vertex/index buffers. */
 #import <Metal/Metal.h>
 #include "gp_d3d9_state.h"
+#include "gp_upscale.h"
 #include "gp_enhance.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -268,6 +269,7 @@ static uint32_t GetType_(gp_thread *t)
 
 static void upload_level(gp_res *r, uint32_t face, uint32_t level)
 {
+    if (r->fine) gp_upscale_forget(r);
     uint32_t w = level_dim(r->width, level), h = level_dim(r->height, level), dd = r->kind == R_VOLUME ? level_dim(r->depth, level) : 1;
     uint32_t pitch, rows;
     level_layout(r->fmt, w, h, &pitch, &rows);
@@ -585,6 +587,7 @@ static void destroy_res(uint32_t idx)
     gp_res *r = gp_res_at(idx);
     if (r->kind == R_VB || r->kind == R_IB) buffer_free_later(r->sysmem, r->size);
     else if (r->sysmem) gp_heap_free(r->sysmem);
+    if (r->fine) gp_upscale_forget(r);
     if (r->tex && !r->owner) gp_d3d9_release_texture_later(r->tex);
     if (r->level_surfaces) {
         uint32_t n = (r->kind == R_CUBE ? 6 : 1) * r->levels;

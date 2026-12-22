@@ -1,6 +1,7 @@
 /* Direct3D 9 draw calls on Metal 4: shader variants, pipelines, fixed state objects, bindings. */
 #import <Metal/Metal.h>
 #include "gp_d3d9_state.h"
+#include "gp_upscale.h"
 #include "gp_d3d9_shader.h"
 #include "gp_sm.h"
 #include "gp_ff.h"
@@ -617,6 +618,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         id<MTLTexture> mt = t && t->tex ? t->tex : null_texture(ty);
         const bool made = normal && D.textures[s] == bumps;
         if (made) mt = normal;
+        else if (gp_enh.textures && ty == SM_TEX_2D && t && t->tex && t->kind == R_TEXTURE) mt = gp_upscaled(t, D.textures[s]);
         [ftable setTexture:mt.gpuResourceID atIndex:(NSUInteger)s];
         [ftable setSamplerState:sampler(s, ty == SM_TEX_SHADOW2D, ty == SM_TEX_2D && t && t->tex && (t->levels > 1 || made)).gpuResourceID atIndex:(NSUInteger)s];
     }

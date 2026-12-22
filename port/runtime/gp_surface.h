@@ -6,4 +6,11 @@
    made of, 0: unknown. detail: *normal receives a normal map with more detail; nil: there is none, or not yet. Renderer thread, for
    each draw. */
 void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, bool detail, int *type, id<MTLTexture> *normal);
+
+/* shared with gp_upscale.m */
+dispatch_queue_t gp_surface_worker(void);                              /* serial, low priority; from the renderer thread */
+bool gp_surface_is_color(id<MTLTexture> t);                            /* worker: it is the color texture of a material, other than an effect */
+id<MTLBuffer> gp_surface_pixels(id<MTLTexture> t, uint32_t level);     /* RGBA8; waits for the GPU */
+uint64_t gp_surface_hash(const void *data, size_t n, uint32_t w, uint32_t h);
+NSString *gp_surface_folder(NSString *name);                           /* in the caches folder; made if missing */
 #endif

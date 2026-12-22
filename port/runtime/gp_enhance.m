@@ -86,6 +86,7 @@ static int contact = 1, volumetric = 1;                    /* not in the game's 
 static int soft = 1, smoke = 1;                            /* always on; lit smoke goes with volumetric light */
 static int blur, calm = 1;                                 /* motion blur: the launcher has it, off; calm highlights: always on */
 static int pbr;                                            /* the launcher has it; off, as in the original */
+static int textures;                                       /* the launcher has it; off, as in the original */
 static int torch_shadows;                                  /* the launcher has it; off, as in the original */
 static int forced[OPTIONS] = { [0 ... OPTIONS - 1] = -1 };
 
@@ -141,16 +142,16 @@ static void take_options(void)
     gp_enh.volumetric = volumetric && gp_enh.pcss;         /* its shadows are those of PCSS */
     gp_enh.smoke = smoke && gp_enh.volumetric;
     gp_enh.torch = torch_shadows && gp_enh.pcss;
-    gp_enh.blur = blur < 0 || blur > 2 ? 0 : blur; gp_enh.calm = calm; gp_enh.pbr = pbr;
+    gp_enh.blur = blur < 0 || blur > 2 ? 0 : blur; gp_enh.calm = calm; gp_enh.pbr = pbr; gp_enh.textures = textures;
     if (!memcmp(&old, &gp_enh, sizeof old)) return;
     static const char *const level[4] = { "off", "low", "medium", "high" };
     gp_log("graphics: tone mapping %s, HDR %s (peak %d, paper white %d cd/m2; 0 = automatic), PCSS shadows %s, CORTAO ambient occlusion %s",
            gp_enh.tonemap ? "GT7" : "original", gp_enh.hdr ? "on" : "off", gp_enh.peak, gp_enh.paper, level[gp_enh.pcss], level[gp_enh.ao]);
     gp_log("graphics: reflections %s, bloom %s, less color banding %s, MetalFX %d%%", level[gp_enh.ssr], level[gp_enh.bloom], gp_enh.banding ? "on" : "off", gp_enh.metalfx);
-    gp_log("graphics: indirect light %s, SMAA %s, contact shadows %s, volumetric light %s, flashlight shadows %s, motion blur %s, physically based light %s", level[gp_enh.gi], gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off",
+    gp_log("graphics: indirect light %s, SMAA %s, contact shadows %s, volumetric light %s, flashlight shadows %s, motion blur %s, physically based light %s, sharper textures %s", level[gp_enh.gi], gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off",
            !gp_enh.contact ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)",
            !volumetric ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)",
-           !torch_shadows ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off", gp_enh.pbr ? "on" : "off");
+           !torch_shadows ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off", gp_enh.pbr ? "on" : "off", gp_enh.textures ? "on" : "off");
 }
 void gp_enh_setup(void)
 {
@@ -162,6 +163,8 @@ void gp_enh_setup(void)
     if (getenv("GP_ENH_TORCH")) torch_shadows = atoi(getenv("GP_ENH_TORCH"));
     pbr = [NSUserDefaults.standardUserDefaults boolForKey:@GP_PBR_KEY];
     if (getenv("GP_ENH_PBR")) pbr = atoi(getenv("GP_ENH_PBR"));
+    textures = [NSUserDefaults.standardUserDefaults boolForKey:@GP_TEXTURES_KEY];
+    if (getenv("GP_ENH_TEXTURES")) textures = atoi(getenv("GP_ENH_TEXTURES"));
     blur = (int)[NSUserDefaults.standardUserDefaults integerForKey:@GP_BLUR_KEY];
     if (getenv("GP_ENH_BLUR")) blur = atoi(getenv("GP_ENH_BLUR"));
     if (getenv("GP_ENH_CALM")) calm = atoi(getenv("GP_ENH_CALM"));
@@ -184,6 +187,7 @@ void gp_enh_override(const char *name, int value)
     if (!strcmp(name, "volumetric")) { volumetric = value; return; }
     if (!strcmp(name, "torch")) { torch_shadows = value; return; }
     if (!strcmp(name, "pbr")) { pbr = value; return; }
+    if (!strcmp(name, "textures")) { textures = value; return; }
     if (!strcmp(name, "blur")) { blur = value; return; }
     if (!strcmp(name, "calm")) { calm = value; return; }
     if (!strcmp(name, "smoke")) { smoke = value; return; }

@@ -2,7 +2,7 @@
    occlusion, screen-space reflections, indirect light, volumetric light, soft smoke, motion blur, SMAA, bloom, less color banding, MetalFX
    upscaling. Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's
    profile keeps; the launcher has the switches for contact shadows, volumetric light, flashlight shadows,
-   physically based light ("Realistic Materials") and motion blur. */
+   physically based light ("Realistic Materials"), sharper textures and motion blur. */
 #ifndef GP_ENHANCE_H
 #define GP_ENHANCE_H
 #include "gp.h"
@@ -31,12 +31,14 @@ typedef struct {
     int blur;                         /* motion blur: 0 off, 1 what moves by itself, 2 also what the camera moves (launcher) */
     int calm;                         /* 1: highlights narrower than a pixel do not sparkle; always on, developers can switch it off */
     int pbr;                          /* 1: physically based light on surfaces, normal maps for those without one (launcher) */
+    int textures;                     /* 1: sharper color textures (launcher, gp_upscale.m) */
     int torch;                        /* 1: the flashlight throws shadows, with the shadow maps of PCSS (launcher) */
 } gp_enh_options;
 #define GP_CONTACT_KEY "NoContactShadows"   /* user defaults of the launcher */
 #define GP_VOLUMETRIC_KEY "NoVolumetricLight"
 #define GP_TORCH_KEY "FlashlightShadows"
 #define GP_PBR_KEY "PhysicallyBasedLight"
+#define GP_TEXTURES_KEY "SharperTextures"
 #define GP_BLUR_KEY "MotionBlur"             /* gp_enh_options.blur */
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 

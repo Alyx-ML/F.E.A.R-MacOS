@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include "gp_d3d9_device.h"
+#include "gp_upscale.h"
 #include "gp_d3d9_state.h"
 #include "gp_window.h"
 #include "gp_present.h"
@@ -273,6 +274,7 @@ static void destroy_device(void)
     /* every resource belongs to the device; D3D releases them with it */
     for (uint32_t i = 1; i < MAX_RES; i++) {
         if (!res[i].kind) continue;
+        if (res[i].fine) gp_upscale_forget(&res[i]);
         if (res[i].tex) gp_residency_remove(res[i].tex);
         if (res[i].buf) gp_residency_remove(res[i].buf);
         if (res[i].sysmem) gp_heap_free(res[i].sysmem);

@@ -53,19 +53,28 @@ static MPSGraphTensor *silu(MPSGraphTensor *x)
 {
     return [graph multiplicationWithPrimaryTensor:x secondaryTensor:[graph sigmoidWithTensor:x name:nil] name:nil];
 }
+static bool make_reader(void)
+{
+    static bool tried;
+    if (tried) return reader && queue;
+    tried = true;
+    NSError *e = nil;
+    id<MTLLibrary> lib = [gp_mtl newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void rd(texture2d<float> t [[texture(0)]], device uchar4 *o [[buffer(0)]], constant uint &l [[buffer(1)]], uint2 p [[thread_position_in_grid]])\n"
+        "{ o[p.y * t.get_width(l) + p.x] = uchar4(saturate(t.read(p, l)) * 255.0f + 0.5f); }\n" options:nil error:&e];
+    reader = lib ? [gp_mtl newComputePipelineStateWithFunction:[lib newFunctionWithName:@"rd"] error:&e] : nil;
+    queue = [gp_mtl newCommandQueue];
+    if (!reader || !queue) gp_log("surfaces: not available: %s", e.localizedDescription.UTF8String);
+    return reader && queue;
+}
 static bool make_network(void)
 {
     static bool tried;
     if (tried) return net_out != nil;
     tried = true;
-    NSError *e = nil;
-    id<MTLLibrary> lib = [gp_mtl newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
-        "kernel void rd(texture2d<float> t [[texture(0)]], device uchar4 *o [[buffer(0)]], uint2 p [[thread_position_in_grid]])\n"
-        "{ o[p.y * t.get_width() + p.x] = uchar4(saturate(t.read(p)) * 255.0f + 0.5f); }\n" options:nil error:&e];
-    reader = lib ? [gp_mtl newComputePipelineStateWithFunction:[lib newFunctionWithName:@"rd"] error:&e] : nil;
-    queue = [gp_mtl newCommandQueue];
+    if (!make_reader()) return false;
     tile_in = [gp_mtl newBufferWithLength:TILE * TILE * 3 * 2 options:MTLResourceStorageModeShared];
-    if (!reader || !queue || !tile_in) { gp_log("normal maps: not available: %s", e.localizedDescription.UTF8String); return false; }
+    if (!tile_in) return false;
     graph = [MPSGraph new];
     next_weight = weights;
     net_in = [graph placeholderWithShape:@[@1, @3, @(TILE), @(TILE)] dataType:MPSDataTypeFloat16 name:nil];
@@ -85,17 +94,19 @@ static bool make_network(void)
     return true;
 }
 
-/* the color texture's pixels, RGBA8 */
-static id<MTLBuffer> pixels_of(id<MTLTexture> t)
+/* a texture's pixels, RGBA8 */
+id<MTLBuffer> gp_surface_pixels(id<MTLTexture> t, uint32_t level)
 {
-    id<MTLBuffer> b = [gp_mtl newBufferWithLength:t.width * t.height * 4 options:MTLResourceStorageModeShared];
+    const NSUInteger w = MAX(t.width >> level, 1u), h = MAX(t.height >> level, 1u);
+    id<MTLBuffer> b = [gp_mtl newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
     id<MTLCommandBuffer> c = [queue commandBuffer];
     id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
     if (!b || !e) return nil;
     [e setComputePipelineState:reader];
     [e setTexture:t atIndex:0];
     [e setBuffer:b offset:0 atIndex:0];
-    [e dispatchThreads:MTLSizeMake(t.width, t.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [e setBytes:&level length:4 atIndex:1];
+    [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     [e endEncoding];
     [c commit];
     [c waitUntilCompleted];
@@ -131,7 +142,9 @@ static bool run_network(const uint8_t *rgba, uint32_t w, uint32_t h, uint8_t *xy
 /* ------------------------------------------------------------- the game's material files (worker thread) */
 static struct type_of { uint64_t hash; int type; } *types;     /* sorted by hash */
 static size_t ntypes;
-static uint64_t hash_of(const void *data, size_t n, uint32_t w, uint32_t h)
+static uint64_t *colors;                                       /* the color textures of all materials but those of effects; sorted */
+static size_t ncolors;
+uint64_t gp_surface_hash(const void *data, size_t n, uint32_t w, uint32_t h)
 {
     uint64_t x = 0xcbf29ce484222325ull ^ ((uint64_t)w << 32 | h);
     const uint8_t *p = data;
@@ -143,6 +156,11 @@ static uint64_t hash_of(const void *data, size_t n, uint32_t w, uint32_t h)
 static int by_hash(const void *a, const void *b)
 {
     const uint64_t x = ((const struct type_of *)a)->hash, y = ((const struct type_of *)b)->hash;
+    return x < y ? -1 : x > y;
+}
+static int by_value(const void *a, const void *b)
+{
+    const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
     return x < y ? -1 : x > y;
 }
 /* bytes of a mip level in a format with blocks of `block` bytes for 4x4 pixels, or 4 bytes per pixel (block 0) */
@@ -159,7 +177,7 @@ static uint64_t dds_hash(int fd, uint64_t at, uint64_t size)
     for (; (w > 16 || h > 16) && --levels; w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1) o += level_bytes(w, h, block);
     uint8_t px[1024];
     const size_t n = level_bytes(w, h, block);
-    return w > 16 || h > 16 || o + n > size || pread(fd, px, n, (off_t)(at + o)) != (ssize_t)n ? 0 : hash_of(px, n, w, h);
+    return w > 16 || h > 16 || o + n > size || pread(fd, px, n, (off_t)(at + o)) != (ssize_t)n ? 0 : gp_surface_hash(px, n, w, h);
 }
 /* the color texture and the type a material file names */
 static NSString *read_material(const uint8_t *d, size_t n, int *type)
@@ -189,7 +207,7 @@ static NSString *read_material(const uint8_t *d, size_t n, int *type)
 typedef struct { uint32_t name; uint32_t at[2], packed[2], size[2]; uint32_t compression; } arch_file;       /* of a .Arch00 archive */
 typedef struct { uint32_t name, sub, next, files; } arch_dir;
 _Static_assert(sizeof(arch_file) == 32 && sizeof(arch_dir) == 16, "differs from the archive's layout");
-static void read_archive(NSString *path, NSMutableDictionary<NSString *, NSNumber *> *materials, NSMutableDictionary<NSString *, NSNumber *> *textures)
+static void read_archive(NSString *path, NSMutableDictionary<NSString *, NSNumber *> *materials, NSMutableDictionary<NSString *, NSNumber *> *textures, NSMutableSet<NSString *> *named)
 {
     const int fd = open(path.fileSystemRepresentation, O_RDONLY);
     if (fd < 0) return;
@@ -223,6 +241,7 @@ static void read_archive(NSString *path, NSMutableDictionary<NSString *, NSNumbe
                     uint8_t b[65536];
                     int type = 0;
                     NSString *color = pread(fd, b, size, (off_t)at) == (ssize_t)size && !memcmp(b, "LTMI", 4) ? read_material(b, size, &type) : nil;
+                    if (color && ![color hasPrefix:@"fx\\"]) [named addObject:color];
                     if (!color || !type) continue;
                     NSNumber *before = materials[color];
                     materials[color] = before && before.intValue != type ? @(-1) : @(type);       /* -1: materials disagree */
@@ -239,12 +258,16 @@ static void read_types(void)
     if (done) return;
     done = true;
     NSMutableDictionary *materials = [NSMutableDictionary new], *textures = [NSMutableDictionary new];
+    NSMutableSet<NSString *> *named = [NSMutableSet new];
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *root = [fm stringWithFileSystemRepresentation:gp_game_dir length:strlen(gp_game_dir)];
     /* an expansion lies in a folder of the game's and uses the game's archives as well */
     for (NSString *dir in @[root.stringByDeletingLastPathComponent, root, [root stringByAppendingPathComponent:@"FEARXP"], [root stringByAppendingPathComponent:@"FEARXP2"]])
         for (NSString *f in [[fm contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)])
-            if ([f.pathExtension caseInsensitiveCompare:@"Arch00"] == NSOrderedSame) read_archive([dir stringByAppendingPathComponent:f], materials, textures);
+            if ([f.pathExtension caseInsensitiveCompare:@"Arch00"] == NSOrderedSame) read_archive([dir stringByAppendingPathComponent:f], materials, textures, named);
+    colors = calloc(named.count + 1, sizeof *colors);
+    for (NSString *c in named) if (textures[c]) colors[ncolors++] = [textures[c] unsignedLongLongValue];
+    qsort(colors, ncolors, sizeof *colors, by_value);
     types = calloc(materials.count + 1, sizeof *types);
     for (NSString *c in materials) if (textures[c]) types[ntypes++] = (struct type_of){ [textures[c] unsignedLongLongValue], [materials[c] intValue] };
     qsort(types, ntypes, sizeof *types, by_hash);
@@ -255,7 +278,8 @@ static void read_types(void)
     ntypes = n;
     gp_log("surfaces: the types of %zu color textures are known", ntypes);
 }
-static int type_of(id<MTLTexture> t)
+/* what dds_hash() says about a texture of the game; 0: none */
+static uint64_t small_hash(id<MTLTexture> t)
 {
     const MTLPixelFormat f = t.pixelFormat;
     const uint32_t block = f == MTLPixelFormatBC1_RGBA ? 8 : f == MTLPixelFormatBC2_RGBA || f == MTLPixelFormatBC3_RGBA ? 16 : 0;
@@ -273,8 +297,19 @@ static int type_of(id<MTLTexture> t)
     [e endEncoding];
     [c commit];
     [c waitUntilCompleted];
-    const struct type_of key = { .hash = hash_of(b.contents, n, w, h) }, *found = ntypes ? bsearch(&key, types, ntypes, sizeof *types, by_hash) : NULL;
+    return gp_surface_hash(b.contents, n, w, h);
+}
+static int type_of(id<MTLTexture> t)
+{
+    const struct type_of key = { .hash = small_hash(t) }, *found = ntypes && key.hash ? bsearch(&key, types, ntypes, sizeof *types, by_hash) : NULL;
     return found && found->type > 0 ? found->type : 0;
+}
+bool gp_surface_is_color(id<MTLTexture> t)
+{
+    if (!make_reader()) return false;
+    read_types();
+    const uint64_t x = small_hash(t);
+    return x && ncolors && bsearch(&x, colors, ncolors, sizeof *colors, by_value);
 }
 
 /* ------------------------------------------------------------- the finished normal map (worker thread) */
@@ -291,6 +326,22 @@ static void slope(const relief *r, float u, float v, float out[2])
         n[k] = ((a[k] * (1 - fx) + b[k] * fx) * (1 - fy) + (c[k] * (1 - fx) + d[k] * fx) * fy) / 127.5f - 1.0f;
     const float z = r->bytes == 4 ? fmaxf(n[2], 0.2f) : sqrtf(fmaxf(1.0f - n[0] * n[0] - n[1] * n[1], 0.04f));
     out[0] = n[0] / z; out[1] = n[1] / z;
+}
+/* the texture's levels from the pixels of the first one, which are overwritten */
+static void fill(id<MTLTexture> t, uint8_t *p)
+{
+    uint32_t w = (uint32_t)t.width, h = (uint32_t)t.height;
+    for (NSUInteger level = 0; ; level++) {
+        [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level withBytes:p bytesPerRow:4 * w];
+        if (level + 1 == t.mipmapLevelCount) break;
+        const uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        for (uint32_t y = 0; y < nh; y++) for (uint32_t x = 0; x < nw; x++) for (uint32_t k = 0; k < 4; k++) {   /* in place: never ahead of what is read */
+            const size_t x0 = w > 1 ? 2 * x : 0, x1 = w > 1 ? x0 + 1 : 0, y0 = h > 1 ? 2 * y : 0, y1 = h > 1 ? y0 + 1 : 0;
+            const uint32_t sum = p[4 * (y0 * w + x0) + k] + p[4 * (y0 * w + x1) + k] + p[4 * (y1 * w + x0) + k] + p[4 * (y1 * w + x1) + k];
+            p[4 * ((size_t)y * nw + x) + k] = (uint8_t)((sum + 2) / 4);
+        }
+        w = nw; h = nh;
+    }
 }
 /* `made`: of the network; `own`: the game's normal map, p NULL: the blank one. The smaller mip levels are plain averages, whose
    shortened normals tell the shaders how rough the surface is from afar. */
@@ -315,29 +366,21 @@ static id<MTLTexture> texture_from(relief made, relief own)
         uint8_t *q = p + 4 * ((size_t)y * w + x);
         q[0] = (uint8_t)((b[0] * z + 1.0f) * 127.5f + 0.5f); q[1] = (uint8_t)((b[1] * z + 1.0f) * 127.5f + 0.5f); q[2] = (uint8_t)((z + 1.0f) * 127.5f + 0.5f); q[3] = 255;
     }
-    for (NSUInteger level = 0; ; level++) {
-        [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:level withBytes:p bytesPerRow:4 * w];
-        if (level + 1 == t.mipmapLevelCount) break;
-        const uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
-        for (uint32_t y = 0; y < nh; y++) for (uint32_t x = 0; x < nw; x++) for (uint32_t k = 0; k < 4; k++) {   /* in place: never ahead of what is read */
-            const size_t x0 = w > 1 ? 2 * x : 0, x1 = w > 1 ? x0 + 1 : 0, y0 = h > 1 ? 2 * y : 0, y1 = h > 1 ? y0 + 1 : 0;
-            const uint32_t sum = p[4 * (y0 * w + x0) + k] + p[4 * (y0 * w + x1) + k] + p[4 * (y1 * w + x0) + k] + p[4 * (y1 * w + x1) + k];
-            p[4 * ((size_t)y * nw + x) + k] = (uint8_t)((sum + 2) / 4);
-        }
-        w = nw; h = nh;
-    }
+    fill(t, p);
     free(p);
     return t;
 }
 
+NSString *gp_surface_folder(NSString *name)
+{
+    NSString *f = [[NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"FEAR Native"] stringByAppendingPathComponent:name];
+    [NSFileManager.defaultManager createDirectoryAtPath:f withIntermediateDirectories:YES attributes:nil error:nil];
+    return f;
+}
 static NSString *folder(void)
 {
     static NSString *f;
-    if (!f) {
-        f = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"FEAR Native/Normal Maps"];
-        [NSFileManager.defaultManager createDirectoryAtPath:f withIntermediateDirectories:YES attributes:nil error:nil];
-    }
-    return f;
+    return f ? f : (f = gp_surface_folder(@"Normal Maps"));
 }
 
 static uint32_t made, kept;
@@ -370,6 +413,11 @@ static entry *entries;                                     /* renderer thread; .
 static uint32_t nentries;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static dispatch_queue_t worker;
+dispatch_queue_t gp_surface_worker(void)
+{
+    if (!worker) worker = dispatch_queue_create("surfaces", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    return worker;
+}
 static uint32_t waiting;
 /* The game loads the same picture into several textures as a level goes on: one normal map for all of them. By the hashes of both
    pictures; under the lock. A map leaves together with the last entry that uses it. */
@@ -414,7 +462,7 @@ void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, bool detail, int 
     if (!entries) {
         entries = (entry *)calloc(ENTRIES, sizeof *entries);
         maps = [NSMutableDictionary new];
-        worker = dispatch_queue_create("surfaces", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+        gp_surface_worker();
     }
     const void *key = (__bridge const void *)color, *bk = (__bridge const void *)bumps;
     os_unfair_lock_lock(&lock);
@@ -443,9 +491,9 @@ void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, bool detail, int 
             NSString *name = nil;
             uint64_t hash = 0;
             const uint32_t w = (uint32_t)color.width, h = (uint32_t)color.height, own_w = (uint32_t)bumps.width, own_h = (uint32_t)bumps.height;
-            if (detail && ready && !flat && usable(color) && (!bumps || usable(bumps)) && (px = pixels_of(color)) && (!bumps || (own = pixels_of(bumps)))) {
-                hash = hash_of(px.contents, (size_t)w * h * 4, w, h);
-                name = [NSString stringWithFormat:@"%llx %llx", hash, own ? hash_of(own.contents, (size_t)own_w * own_h * 4, own_w, own_h) : 0ull];
+            if (detail && ready && !flat && usable(color) && (!bumps || usable(bumps)) && (px = gp_surface_pixels(color, 0)) && (!bumps || (own = gp_surface_pixels(bumps, 0)))) {
+                hash = gp_surface_hash(px.contents, (size_t)w * h * 4, w, h);
+                name = [NSString stringWithFormat:@"%llx %llx", hash, own ? gp_surface_hash(own.contents, (size_t)own_w * own_h * 4, own_w, own_h) : 0ull];
             }
             os_unfair_lock_lock(&lock);
             id<MTLTexture> n = name ? maps[name] : nil;
