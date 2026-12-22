@@ -1,6 +1,7 @@
 /* Game controllers through SDL3 (Xbox, PlayStation, Switch and other supported pads), read by the DirectInput
    layer as one joystick. SDL is used for the gamepad subsystem only; the window and audio stay native. */
 #include "gp_gamepad.h"
+#include "gp_aimassist.h"
 #include "gp_enhance.h"
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -104,6 +105,7 @@ static const cmdname command_names[] = {
     {"MENU",13},{"QUICKSAVE",74},{"QUICKLOAD",75},
 };
 #define MAX_COMMAND_ID 114
+#define CMD_GRENADE 81
 enum { CMD_FORWARD = 2, CMD_STRAFE = 5, CMD_PITCH = 22, CMD_YAW = 23 };
 
 enum { IN_A, IN_B, IN_X, IN_Y, IN_LB, IN_RB, IN_BACK, IN_START, IN_LS, IN_RS, IN_GUIDE, IN_TOUCHPAD, IN_LT, IN_RT,
@@ -115,7 +117,7 @@ typedef struct { int kind; uint8_t scan; bool ext; int button; int command; } ou
 
 static output game_map[IN_COUNT], menu_map[IN_COUNT];
 static float stick_deadzone = 0.24f, aim_sensitivity = 2.0f, menu_look_speed = 900.0f;
-static bool emulation_on = true, cfg_loaded;
+static bool emulation_on = true, aim_assist = true, cfg_loaded;
 
 static const char DEFAULT_CFG[] =
     "# Game controller settings. Format: input = output (one per line, # starts a comment).\n"
@@ -134,6 +136,9 @@ static const char DEFAULT_CFG[] =
     "stick_deadzone = 0.24\n"
     "aim_sensitivity = 2.0\n"
     "menu_look_speed = 900\n"
+    "\n"
+    "# Aim assist: shots turn towards an enemy close to the crosshair. on or off\n"
+    "aim_assist = on\n"
     "\n"
     "A = JUMP\nB = CROUCH\nX = RELOAD\nY = SLOWMO\n"
     "LS = MEDKIT\nRS = FLASHLIGHT\nLB = GRENADE\nRB = MELEE\n"
@@ -196,6 +201,7 @@ static void cfg_load(void)
         *eq = 0;
         char *k = trim(line), *v = trim(eq + 1);
         if (!strcasecmp(k, "emulation")) { emulation_on = !strcasecmp(v, "on") || !strcmp(v, "1"); continue; }
+        if (!strcasecmp(k, "aim_assist")) { aim_assist = !strcasecmp(v, "on") || !strcmp(v, "1"); continue; }
         if (!strcasecmp(k, "stick_deadzone")) { stick_deadzone = (float)atof(v); continue; }
         if (!strcasecmp(k, "aim_sensitivity")) { aim_sensitivity = (float)atof(v); continue; }
         if (!strcasecmp(k, "menu_look_speed")) { menu_look_speed = (float)atof(v); continue; }
@@ -281,6 +287,25 @@ bool gp_pad_hook_axis(uint32_t id, double *value)
     return true;
 }
 
+/* The aim assist follows the device that was used last: a mouse aims without it. It also rests during a grenade throw, as
+   it would send the grenade straight at the enemy instead of in its arc. */
+static volatile uint64_t mouse_ns;
+void gp_pad_note_mouse(void) { mouse_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static void update_aim_assist(const gp_pad_state *st, bool playing, const bool *held, uint64_t now)
+{
+    static uint64_t pad_ns, grenade_ns;
+    if (st) {
+        bool used = st->pov >= 0 || st->trigger[0] > 12000 || st->trigger[1] > 12000;
+        for (int i = 0; i < GP_PAD_BUTTONS; i++) used |= st->button[i];
+        for (int i = 0; i < GP_PAD_AXES; i++) used |= i != 2 && abs(st->axis[i]) >= 7849;      /* 2: the triggers */
+        if (used) pad_ns = now;
+        for (int i = 0; i < IN_COUNT; i++)
+            if (playing && held[i] && game_map[i].kind == OUT_COMMAND && game_map[i].command == CMD_GRENADE) grenade_ns = now;
+    }
+    bool throwing = grenade_ns && now - grenade_ns < 3000000000ull;
+    gp_aim_assist(aim_assist && st && playing && engine_ready && pad_ns > mouse_ns && !throwing);
+}
+
 static void emit_keys(const output *o, bool down)
 {
     switch (o->kind) {
@@ -318,7 +343,7 @@ void gp_pad_emulate(void)
         output *old = held_in_game ? game_map : menu_map;
         for (int i = 0; i < IN_COUNT; i++) if (held[i]) { held[i] = false; emit_keys(&old[i], false); }
         held_in_game = game_mode;
-        if (!have) return;
+        if (!have) { update_aim_assist(NULL, false, held, now); return; }
         switched = true;
     }
     bool now_down[IN_COUNT] = {0};
@@ -344,6 +369,7 @@ void gp_pad_emulate(void)
             if (getenv("GP_TRACE_PAD")) gp_log("pad: %s %s -> %s output kind %d command %d", in_names[i], now_down[i] ? "down" : "up", game_mode ? "game" : "menu", map[i].kind, map[i].command);
             emit_keys(&map[i], now_down[i]);
         }
+    update_aim_assist(&st, game_mode, held, now);
     if (game_mode) return;                                     /* gameplay sticks are analog, supplied through the hooks */
     /* menus: the right stick moves the mouse cursor */
     float rx = st.axis[3] / 32768.0f, ry = st.axis[4] / 32768.0f;

@@ -21,6 +21,7 @@ bool gp_pad_read(gp_pad_state *s);     /* false when no controller is connected 
 void gp_pad_emulate(void);
 void gp_pad_engine_init(const char *cache);       /* reads hooks.txt written by the converter */
 void gp_pad_note_cursor(bool shown);              /* the game showed or hid its mouse cursor */
+void gp_pad_note_mouse(void);                     /* the mouse moved (gp_window.m) */
 uint32_t gp_pad_hook_command_on(uint32_t id);     /* for the translated-code hooks (tc_hook_*) */
 bool gp_pad_hook_axis(uint32_t id, double *value);
 const char *gp_user_root(void);

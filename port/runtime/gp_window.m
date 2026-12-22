@@ -442,6 +442,7 @@ static void handle_ns_event(NSEvent *e)
         break;
     }
     case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged:
+        if ((int32_t)e.deltaX || (int32_t)e.deltaY) gp_pad_note_mouse();
         pthread_mutex_lock(&gp_input_lock);
         gp_mouse_dx += (int32_t)e.deltaX; gp_mouse_dy += (int32_t)e.deltaY;
         if ((int32_t)e.deltaX) gp_dinput_mouse(0, (uint32_t)(int32_t)e.deltaX);    /* DIMOFS_X */

@@ -111,12 +111,17 @@ The game's own automatic detection is switched off: it took every Mac for a slow
   not supported.
 - Single-player only.
 - Keyboard and mouse. Xbox and PlayStation controllers work (SDL3); bindings are in `gamepad.cfg`.
+- Aim assist for controllers: shots turn towards an enemy within about 5 degrees of the crosshair, on every difficulty. The
+  camera is not slowed down or moved. It is the game's own assist, which the PC version ships switched off. It rests while
+  you aim with the mouse and during a grenade throw. To switch it off, put `aim_assist = off` in
+  `~/Library/Application Support/FEAR/gamepad.cfg` and start the game again.
 - Full screen or a window. The picture keeps its shape, with black bars when the screen has a different one.
 
 ## Known problems
 
 - Looping stereo sound (mostly ambience and music) is muted by default because it played with background distortion.
   The cause is not found yet.
+- The aim assist has not been played with yet, only checked against the game's code and data.
 - Separate button for Activate (doors, items) is not mapped on the controller.
 - Not tested on a Mac without Xcode; tested on one Mac only.
 - MetalFX and HDR have had little checking on real displays.
