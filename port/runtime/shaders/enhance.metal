@@ -170,7 +170,10 @@ static float2 blockers(depthcube<float> map, thread const LP &o, constant PC &k)
 }
 
 // The search runs for one pixel of each 2x2. Most of the screen is fully lit or in the umbra: pcss_tiles finds the tiles of 8x8
-// pixels where that is so all around, and pcss_point has nothing to do there.
+// pixels where that is so all around, and pcss_point has nothing to do there. Where the light does not arrive at all, contact
+// shadows need not be looked for either.
+#define TILE_FAR 0.75f                          // beyond the light's reach
+static bool tile_lit(float t) { return t > 0.1f && abs(t - TILE_FAR) > 0.1f; }
 kernel void pcss_search(texture2d<uint, access::read> geo [[texture(0)]], depthcube<float> map [[texture(1)]],
                         texture2d<float, access::write> out [[texture(2)]], constant PC &k [[buffer(0)]],
                         uint2 g [[thread_position_in_grid]])
@@ -178,19 +181,19 @@ kernel void pcss_search(texture2d<uint, access::read> geo [[texture(0)]], depthc
     uint2 cell = g + k.origin / 2u;
     LP o = lit_point(geo.read(cell, 1u).xy, cell * 2u, k);
     float2 b = o.known >= 0.0f ? float2(o.known, -1.0f) : blockers(map, o, k);
-    out.write(float4(b, min(o.z, 6.0e4f), 0.0f), cell);
+    out.write(float4(b, min(o.z, 6.0e4f), o.known == 1.0f && o.z < 1.0e9f ? 1.0f : 0.0f), cell);
 }
 kernel void pcss_tiles(texture2d<float, access::read> found [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
                        constant PC &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
 {
     uint2 tile = g + k.origin / 8u;
     int2 first = int2(k.origin / 2u), last = int2(k.last);
-    float low = 1.0f, high = 0.0f;
+    float low = 1.0f, high = 0.0f, far = 1.0f;
     for (int y = -1; y <= 4 && !(low < 1.0f && high > 0.0f); y++) for (int x = -1; x <= 4; x++) {
-        float f = found.read(uint2(clamp(int2(tile * 4u) + int2(x, y), first, last))).x;
-        low = min(low, f); high = max(high, f);
+        float4 f = found.read(uint2(clamp(int2(tile * 4u) + int2(x, y), first, last)));
+        low = min(low, f.x); high = max(high, f.x); far = min(far, f.w);
     }
-    out.write(float4(low == 1.0f ? 1.0f : high == 0.0f ? 0.0f : 0.5f), tile);
+    out.write(float4(far == 1.0f ? TILE_FAR : low == 1.0f ? 1.0f : high == 0.0f ? 0.0f : 0.5f), tile);
 }
 
 kernel void pcss_point(texture2d<uint, access::read> geo [[texture(0)]], depthcube<float> map [[texture(1)]],
@@ -199,7 +202,9 @@ kernel void pcss_point(texture2d<uint, access::read> geo [[texture(0)]], depthcu
                        constant PC &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
 {
     uint2 p = g + k.origin;
-    float tile = tiles.read(p / 8u).x, most = k.contact != 0u && tile > 0.1f ? contact.read(p).x : 1.0f;
+    float tile = tiles.read(p / 8u).x;
+    if (abs(tile - TILE_FAR) < 0.1f) { mask.write(float4(1.0f), p); return; }
+    float most = k.contact != 0u && tile > 0.1f ? contact.read(p).x : 1.0f;
     if (tile != clamp(tile, 0.1f, 0.9f)) { mask.write(float4(min(tile, most)), p); return; }
     LP o = lit_point(geo.read(p).xy, p, k);
     if (o.known >= 0.0f || most <= 0.0f) { mask.write(float4(min(o.known, most)), p); return; }
@@ -304,19 +309,38 @@ static float2 to_pixel(float3 v, constant SR &k)
     float2 n = v.xy * k.proj.xy / v.z;
     return float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) * float2(k.size);
 }
-kernel void near_prep(depth2d<float, access::read> zt [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
-                      uint2 g [[thread_position_in_grid]])
+// the levels above one of 8x8 values that a group of threads holds
+static void near_up(threadgroup float *v, array<texture2d<float, access::write>, 4> out, uint2 g, uint2 at)
 {
+    for (uint l = 1u; l < 4u; l++) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        uint d = 1u << (l - 1u);                                         // the values left are d apart
+        if (any((at & (2u * d - 1u)) != 0u)) continue;
+        uint i = at.x + at.y * 8u;
+        v[i] = min(min(v[i], v[i + d]), min(v[i + d * 8u], v[i + d * 9u]));
+        out[l].write(float4(v[i]), g >> l);
+    }
+}
+kernel void near_prep(depth2d<float> zt [[texture(0)]], array<texture2d<float, access::write>, 4> out [[texture(1)]],
+                      uint2 g [[thread_position_in_grid]], uint2 at [[thread_position_in_threadgroup]], threadgroup float *v [[threadgroup(0)]])
+{
+    constexpr sampler s(coord::pixel, filter::nearest, address::clamp_to_edge);
     uint2 size = uint2(zt.get_width(), zt.get_height()), p = g * 4u;
     float z = 1.0f;
-    for (uint i = 0u; i < 16u; i++) { uint2 q = p + uint2(i & 3u, i >> 2u); if (all(q < size)) z = min(z, zt.read(q)); }
-    out.write(float4(z), g);
+    if (all(p + 3u < size)) {
+        float2 c = float2(p) + 1.0f;
+        float4 a = min(min(zt.gather(s, c), zt.gather(s, c + float2(2, 0))), min(zt.gather(s, c + float2(0, 2)), zt.gather(s, c + 2.0f)));
+        z = min(min(a.x, a.y), min(a.z, a.w));
+    } else for (uint i = 0u; i < 16u; i++) { uint2 q = p + uint2(i & 3u, i >> 2u); if (all(q < size)) z = min(z, zt.read(q)); }
+    out[0].write(float4(z), g);
+    v[at.x + at.y * 8u] = z;
+    near_up(v, out, g, at);
 }
-kernel void near_next(texture2d<float, access::read> in [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
-                      uint2 g [[thread_position_in_grid]])
+kernel void near_next(texture2d<float, access::read> in [[texture(0)]], array<texture2d<float, access::write>, 4> out [[texture(1)]],
+                      uint2 g [[thread_position_in_grid]], uint2 at [[thread_position_in_threadgroup]], threadgroup float *v [[threadgroup(0)]])
 {
-    uint2 p = g * 2u;
-    out.write(float4(min(min(in.read(p).x, in.read(p + uint2(1, 0)).x), min(in.read(p + uint2(0, 1)).x, in.read(p + 1u).x))), g);
+    v[at.x + at.y * 8u] = in.read(g).x;
+    near_up(v, out, g, at);
 }
 
 kernel void ssr_trace(depth2d<float, access::read> zt [[texture(0)]], texture2d<float> scene [[texture(1)]],
@@ -426,7 +450,7 @@ kernel void ssr_accum(texture2d<float, access::read> now [[texture(0)]], texture
 // ------------------------------------------------------------------------------------------------ onto the scene
 // Ambient occlusion, indirect light and reflections go onto the scene in one pass. What the light and the rays read is the
 // scene at half size in linear light, to which half_scene has already added the effects before them.
-enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MAT = 128 };
+enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MAT = 128, SHOW = 240, ON_GLOW = 256 };
 struct AP {
     float4 proj;                    // as in GB
     float4 prev[4];                 // as in SR
@@ -435,6 +459,17 @@ struct AP {
     float light, mirror;            // strength of the indirect light and of the reflections
     float2 pad;
 };
+// Distance of the point at pixel p and depth z from the plane through v with the normal n: z times a linear function of p.
+struct Plane {
+    float a, d; float2 b;
+    template <typename K> Plane(float3 v, float3 n, constant K &k)
+    {
+        float2 s = n.xy * float2(1.0f, -1.0f) / k.proj.xy;
+        b = s * 2.0f / float2(k.size); a = n.z - s.x - s.y; d = dot(v, n);
+    }
+    float operator()(float2 p, float z) const { return z * (a + dot(b, p)) - d; }
+};
+static float3 glow_at(texture2d<float, access::read> light, uint2 p, uint2 gp);
 static float3 bounced(float3 e, float strength)                          // the traced light as it reaches the scene
 {
     e *= strength;
@@ -466,31 +501,38 @@ kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, a
     out.write(float4(c, 1.0f), g);
 }
 
-fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> visibility [[texture(0)]],
-                         texture2d<uint, access::read> geo [[texture(1)]], texture2d<float, access::read> light [[texture(2)]],
+fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float> visibility [[texture(0)]],
+                         texture2d<uint> geo [[texture(1)]], texture2d<float, access::read> light [[texture(2)]],
                          texture2d<float, access::read> albedo [[texture(3)]], texture2d<float, access::read> refl [[texture(4)]],
-                         texture2d<float, access::read> mat [[texture(5)]], constant AP &k [[buffer(0)]])
+                         texture2d<float, access::read> mat [[texture(5)]], texture2d<float, access::read> glow [[texture(6)]], constant AP &k [[buffer(0)]])
 {
     int2 p = int2(in.pos.xy), hi = int2(k.size) - 1;
     uint2 g = geo.read(uint2(p)).xy;
-    if (g.y == 0u) return k.on < 16u ? dst : float4(0.0f, 0.0f, 0.0f, dst.a);
+    const float3 air = k.on & ON_GLOW ? glow_at(glow, uint2(p), g) : float3(0.0f);          // volumetric.metal
+    if (g.y == 0u) return (k.on & SHOW) ? float4(0.0f, 0.0f, 0.0f, dst.a) : max3(air.r, air.g, air.b) < 2e-5f ? dst : float4(encode(decode(max(dst.rgb, 0.0f)) + air), dst.a);
     const float z = geo_z(g);
     const float3 v = geo_pos(float2(p), z, k), N = geo_normal(g);
     float3 c = max(dst.rgb, 0.0f);
     if (k.on & ON_AO) {
         // The filter of CORTAO takes every third pixel; the mean of the 3x3 pixels at the same depth removes the grid that this
         // leaves. The scene is gamma encoded, the visibility is of linear light.
+        // Four gathers of 2x2 (order: left below, right below, right above, left above) hold them, each one once.
+        constexpr sampler four(coord::pixel, filter::nearest, address::clamp_to_edge);
+        const float2 c0 = float2(p), c1 = min(c0 + 1.0f, float2(hi));
+        #define NEAR(c, take) { float4 w = select(float4(0.0f), take, abs(as_type<float4>(geo.gather(four, c, int2(0), component::y)) - z) <= 0.02f * z); \
+                                sum += dot(visibility.gather(four, c), w); n += dot(w, float4(1.0f)); }
         float sum = 0.0f, n = 0.0f;
-        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-            uint2 q = uint2(clamp(p + int2(x, y), int2(0), hi));
-            float w = abs(geo_z(geo.read(q).xy) - z) > 0.02f * z ? 0.0f : 1.0f;
-            sum += visibility.read(q).r * w; n += w;
-        }
+        NEAR(c0, float4(1, 1, 1, 1))
+        NEAR(float2(c1.x, c0.y), float4(0, 1, 1, 0))
+        NEAR(float2(c0.x, c1.y), float4(1, 1, 0, 0))
+        NEAR(c1, float4(0, 1, 0, 0))
+        #undef NEAR
         c *= pow(saturate(sum / n), 1.0f / 2.2f);
         if (k.on & SHOW_AO) return float4(float3(sum / n), dst.a);
     }
     c = decode(c);
     const float same = 1.0f / (0.5f + 0.004f * z);                       // how far the samples may lie beside the surface
+    const Plane beside(v, N, k);
     if (k.on & ON_GI) {
         int2 b = p >> 1, top = int2(k.half_size) - 1;
         float2 f = float2(p & 1) * 0.5f;
@@ -499,7 +541,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
             int2 o = int2(i & 1, i >> 1), q = min(b + o, top);
             float4 s = light.read(uint2(q));
             if (s.a <= 0.0f) continue;
-            float w = ((o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) + 0.01f) * (exp(-abs(dot(geo_pos(float2(q * 2), s.a, k) - v, N)) * same) + 1e-4f);
+            float w = ((o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) + 0.01f) * (exp(-abs(beside(float2(q * 2), s.a)) * same) + 1e-4f);
             sum += s.rgb * w; n += w;
         }
         float3 e = n > 0.0f ? bounced(sum / n, k.light) : float3(0.0f);
@@ -519,7 +561,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
                 float sum = 0.0f;
                 for (int i = 0; i < 4; i++) {
                     int2 o = int2(i & 1, i >> 1), q = min(b + o, top), full = min(q * int(k.div), hi);
-                    float w = (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) * saturate(1.0f - abs(dot(geo_pos(float2(full), geo_z(geo.read(uint2(full)).xy), k) - v, N)) * same) + 1e-5f;
+                    float w = (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) * saturate(1.0f - abs(beside(float2(full), geo_z(geo.read(uint2(full)).xy))) * same) + 1e-5f;
                     r += refl.read(uint2(q)) * w; sum += w;
                 }
                 r /= sum;
@@ -530,6 +572,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
             c = c * (1.0f - F * r.a) + r.rgb * F;
         }
     }
+    c += air;
     return float4(encode(c), dst.a);
 }
 

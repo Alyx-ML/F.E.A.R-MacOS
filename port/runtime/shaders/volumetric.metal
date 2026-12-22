@@ -5,7 +5,8 @@
 //               front of the scene, in a few steps. Each one looks into the shadow map that PCSS has made of the light and into
 //               the light's projected texture. One ray for 4x4 pixels; the steps of 4x4 neighbours lie between each other.
 //   vol_blur    the mean over these 4x4 neighbours, so far as they lie at the same depth
-//   vol_apply   adds the light to the scene, following the edges of the full-size depth
+//   glow_at     the light in front of a pixel, following the edges of the full-size depth. apply_fs adds it to the scene, or
+//               vol_apply_fs when none of the effects of apply_fs is on.
 enum { V_POINT, V_SPOT, V_CUBE, V_BOX };
 struct VL {
     float4 proj;                    // as in GB
@@ -15,7 +16,7 @@ struct VL {
     float4 color;                   // the game's light color; w: strength
     uint2 size, origin;             // screen; first cell of the dispatch
     float near, far, texel; uint kind;
-    uint shadow, steps; float hands, pad;    // shadow: there is a map. hands: 1 when the light is in the player's hands
+    uint shadow, steps; float hands, stride; // shadow: there is a map. steps: at most, stride: their length. hands: 1 when the light is in the player's hands
 };
 constant float BAYER[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
 
@@ -56,10 +57,12 @@ kernel void vol_march(texture2d<uint, access::read> geo [[texture(0)]], texture2
         }
     }
     if (t1 <= t0) return;
-    const float dt = (t1 - t0) / float(k.steps), start = t0 + dt * (BAYER[(g.x & 3u) + (g.y & 3u) * 4u] + 0.5f) / 16.0f;
-    const float3 eye = normalize(d);
+    const float ray = length(d);
+    const uint steps = clamp(uint(ceil((t1 - t0) * ray / k.stride)), 6u, k.steps);
+    const float dt = (t1 - t0) / float(steps), start = t0 + dt * (BAYER[(g.x & 3u) + (g.y & 3u) * 4u] + 0.5f) / 16.0f;
+    const float ahead = dot(k.light.xyz, d) / ray;                       // the light's place along the ray
     float3 light = 0.0f;
-    for (uint i = 0u; i < k.steps; i++) {
+    for (uint i = 0u; i < steps; i++) {
         float3 p = d * (start + dt * float(i));
         float4 h = float4(p, 1.0f);
         float3 q = float3(dot(k.map[0], h), dot(k.map[1], h), dot(k.map[2], h)), c = 1.0f;
@@ -71,12 +74,12 @@ kernel void vol_march(texture2d<uint, access::read> geo [[texture(0)]], texture2
             c = decode_near(c);
         } else {
             float3 a = abs(q);
-            float r = length(q), m = max3(a.x, a.y, a.z), s = r / k.light.w, along = dot(q, float3(dot(k.map[0].xyz, eye), dot(k.map[1].xyz, eye), dot(k.map[2].xyz, eye))) / max(r, 1.0f);
+            float r = length(q), m = max3(a.x, a.y, a.z), s = r / k.light.w, along = (p.z * ray - ahead) / max(r, 1.0f), on = saturate(0.5f - 0.5f * along);
             if (k.shadow != 0u && m > k.near) w = cube.sample_compare(s_cmp, q, k.far / (k.far - k.near) * (m - k.near) / m);
             if (w <= 0.0f) continue;
             w *= (1.0f - s * s) * (1.0f - s * s);
             // dust scatters the light mostly onward: a lamp that shines toward the player glows more than one that shines away
-            w *= 0.7f + 0.9f * pow(saturate(0.5f - 0.5f * along), 3.0f);
+            w *= 0.7f + 0.9f * on * on * on;
             w *= k.hands > 0.0f ? smoothstep(20.0f, 260.0f, r) : smoothstep(0.0f, 300.0f, p.z);      // not a fog right in front of the eyes
             if (k.kind == V_SPOT) {
                 float2 uv = float2(dot(k.tex[0], h), dot(k.tex[1], h)) / max(dot(k.tex[3], h), 1e-5f);
@@ -86,7 +89,7 @@ kernel void vol_march(texture2d<uint, access::read> geo [[texture(0)]], texture2
         }
         light += c * w;
     }
-    light *= decode_near(max(k.color.rgb, 0.0f)) * k.color.w * dt * length(d);
+    light *= decode_near(max(k.color.rgb, 0.0f)) * k.color.w * dt * ray;
     sum.write(sum.read(g) + float4(min(light, 4.0f), 0.0f), g);
 }
 
@@ -108,10 +111,8 @@ kernel void vol_blur(texture2d<uint, access::read> geo [[texture(0)]], texture2d
     out.write(float4(sum * m / (m + 0.006f), z), g);
 }
 
-fragment float4 vol_apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> light [[texture(0)]],
-                             texture2d<uint, access::read> geo [[texture(1)]])
+static float3 glow_at(texture2d<float, access::read> light, uint2 p, uint2 gp)
 {
-    uint2 p = uint2(in.pos.xy), gp = geo.read(p).xy;
     float z = gp.y == 0u ? 2.0e4f : geo_z(gp), n = 0.0f;
     float2 h = max((float2(p) - 2.0f) * 0.25f, 0.0f);                    // the blur moved the cells by half of one
     int2 b = int2(h), hi = int2(light.get_width(), light.get_height()) - 1;
@@ -123,7 +124,12 @@ fragment float4 vol_apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], textur
         float w = ((o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) + 0.01f) / (0.02f + abs(s.a - z) / z);
         sum += s.rgb * w; n += w;
     }
-    sum /= n;
-    if (max3(sum.r, sum.g, sum.b) < 2e-5f) return dst;
-    return float4(encode(decode(max(dst.rgb, 0.0f)) + sum), dst.a);
+    return sum / n;
+}
+fragment float4 vol_apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> light [[texture(0)]],
+                             texture2d<uint, access::read> geo [[texture(1)]])
+{
+    uint2 p = uint2(in.pos.xy);
+    float3 air = glow_at(light, p, geo.read(p).xy);
+    return max3(air.r, air.g, air.b) < 2e-5f ? dst : float4(encode(decode(max(dst.rgb, 0.0f)) + air), dst.a);
 }

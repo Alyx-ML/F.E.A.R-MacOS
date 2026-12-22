@@ -116,8 +116,9 @@ kernel void gi_blur(texture2d<float, access::read> in [[texture(0)]], texture2d<
     uint2 cg = geo.read(g, 1u).xy;
     float4 c = float4(geo_normal(cg), geo_z(cg));
     if (c.w <= 0.0f) { out.write(float4(0.0f), g); return; }
-    float3 v = gi_pos(int2(g), c.w, k), sum = 0.0f;
-    float n = 0.0f;
+    float3 sum = 0.0f;
+    float n = 0.0f, same = 1.0f / (0.5f + 0.004f * c.w);
+    const Plane beside(gi_pos(int2(g), c.w, k), c.xyz, k);
     for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
         int2 q = int2(g) + int2(x, y) * gap;
         if (any(q < 0) || any(q >= int2(k.traced))) continue;
@@ -125,7 +126,7 @@ kernel void gi_blur(texture2d<float, access::read> in [[texture(0)]], texture2d<
         if (o.y == 0u) continue;
         float f = saturate(dot(geo_normal(o), c.xyz)); f *= f; f *= f;
         float w = (x == 0 ? 0.5f : 0.25f) * (y == 0 ? 0.5f : 0.25f) * f * f *
-                  exp(-abs(dot(gi_pos(q, geo_z(o), k) - v, c.xyz)) / (0.5f + 0.004f * c.w));
+                  exp(-abs(beside(float2(q * 2), geo_z(o))) * same);
         sum += in.read(uint2(q)).rgb * w; n += w;
     }
     out.write(float4(n > 1e-5f ? sum / n : in.read(g).rgb, c.w), g);

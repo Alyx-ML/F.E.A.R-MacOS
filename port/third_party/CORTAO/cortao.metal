@@ -10,9 +10,8 @@
 //
 // The port uses these settings of the reference: perspective projection, 32-bit calculations, 10 bits of packed
 // normal, CT_RAYS rays without the lookup tables (each occluder is tested against each ray), the large symmetric
-// filter. The view space is that of CORTAO: x right, y up, z toward the camera. The texture reads replace the
-// samplers of the reference: the nearest mip level (round) and texel, 0 outside the texture (border). The gather is
-// the four texels left of and above the pixel corner, in the gather order.
+// filter. The view space is that of CORTAO: x right, y up, z toward the camera. The samplers are those of the
+// reference: the nearest mip level and texel, 0 outside the texture (border).
 //
 // Additions of this port:
 // - The input normal comes from the depth of the neighbors (as in XeGTAO).
@@ -116,12 +115,9 @@ kernel void ct_pre(depth2d<float, access::read> dt [[texture(0)]], texture2d<flo
     pm[l].write(uint4(pd), q);
   }
 }
-static uint ct_load(texture2d<uint, access::read> pk, float2 uv, float mip, uint mips) {
-  uint l = uint(clamp(floor(mip + 0.5), 0.0, float(mips - 1u)));
-  float2 s = float2(float(pk.get_width(l)), float(pk.get_height(l)));
-  float2 t = floor(uv * s);
-  if (!(all(t >= 0.0) && all(t < s))) return 0u;
-  return pk.read(uint2(t), l).r;
+static uint ct_load(texture2d<uint> pk, float2 uv, float mip) {
+  constexpr sampler s(filter::nearest, mip_filter::nearest, address::clamp_to_zero);
+  return pk.sample(s, uv, level(mip)).r;
 }
 static float3 ct_unproj(float4 up, float2 uv, float d, float3 o) {
   return fma(float3(fma(uv, up.xy, up.zw), -1.0), float3(d), o);
@@ -192,7 +188,7 @@ static uint2 ct_deint(uint i) {
   return p;
 }
 // the main pass: CT_SAMPLES circular occluders from the packed data, the CT_RAYS rays of the hemisphere against them
-kernel void ct_main(texture2d<uint, access::read> pk [[texture(0)]], texture2d<float, access::read> nt [[texture(1)]],
+kernel void ct_main(texture2d<uint> pk [[texture(0)]], texture2d<float, access::read> nt [[texture(1)]],
   texture2d<float, access::write> ao [[texture(2)]], constant CTC &k [[buffer(0)]],
   uint li [[thread_index_in_threadgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
   uint2 p = tg * 16u + ct_deint(li);
@@ -235,7 +231,7 @@ kernel void ct_main(texture2d<uint, access::read> pk [[texture(0)]], texture2d<f
     float sw = disk.r.x;
     float3 pc = ot * float3(fma(disk.p.zw, float2(dith), disk.p.xy), 1.0);
     float2 sc = pc.xy / pc.z;
-    uint sd = ct_load(pk, sc, bmb + disk.r.y, k.mips);
+    uint sd = ct_load(pk, sc, bmb + disk.r.y);
     float3 dp = ct_unproj(k.unproj, sc, as_type<float>(sd), -vp);
     float l2 = dot(dp, dp);
     if (l2 < crad * crad && dot(dp, n) > 0.0) {
@@ -266,20 +262,9 @@ kernel void ct_main(texture2d<uint, access::read> pk [[texture(0)]], texture2d<f
   ao.write(float4(k.cpow > 0.0 ? v * (vn > 0.0 ? pow(vn, k.cpow) : 0.0) : v), p);
 }
 // the filter pass: each thread filters the 2 x 2 pixels around the corner p (the gather)
-static uint4 ct_g4(texture2d<uint, access::read> t, int2 p, int2 o) {
-  int2 s = int2(t.get_width(), t.get_height()), b = p + o;
-  int2 q[4] = {b + int2(-1, 0), b, b + int2(0, -1), b + int2(-1, -1)};
-  uint4 r;
-  for (int i = 0; i < 4; i++) r[i] = all(q[i] >= int2(0)) && all(q[i] < s) ? t.read(uint2(q[i])).r : 0u;
-  return r;
-}
-static float4 ct_g4f(texture2d<float, access::read> t, int2 p, int2 o) {
-  int2 s = int2(t.get_width(), t.get_height()), b = p + o;
-  int2 q[4] = {b + int2(-1, 0), b, b + int2(0, -1), b + int2(-1, -1)};
-  float4 r;
-  for (int i = 0; i < 4; i++) r[i] = all(q[i] >= int2(0)) && all(q[i] < s) ? t.read(uint2(q[i])).r : 0.0;
-  return r;
-}
+constexpr sampler ct_corner(coord::pixel, filter::nearest, address::clamp_to_zero);
+static uint4 ct_g4(texture2d<uint> t, int2 p, int2 o) { return t.gather(ct_corner, float2(p + o)); }
+static float4 ct_g4f(texture2d<float> t, int2 p, int2 o) { return t.gather(ct_corner, float2(p + o)); }
 static int4 ct_nx(uint4 pd) { return as_type<int4>(pd << 27u) >> 27; }
 static int4 ct_ny(uint4 pd) { return as_type<int4>(pd << 22u) >> 27; }
 static float4 ct_w(uint4 pd, int2 o, float4 dm, float doff, float4 dx, float4 dy, int4 cx, int4 cy, float nem) {
@@ -289,7 +274,7 @@ static float4 ct_w(uint4 pd, int2 o, float4 dm, float doff, float4 dx, float4 dy
   er = fma(float4(nx * nx + ny * ny), float4(nem), er);
   return exp2(-er);
 }
-kernel void ct_filter(texture2d<uint, access::read> pk [[texture(0)]], texture2d<float, access::read> ai [[texture(1)]],
+kernel void ct_filter(texture2d<uint> pk [[texture(0)]], texture2d<float> ai [[texture(1)]],
   texture2d<float, access::write> ao [[texture(2)]], constant CTC &k [[buffer(0)]], uint2 t [[thread_position_in_grid]]) {
   int2 res = int2(ao.get_width(), ao.get_height());
   int2 p = int2(t) * 2 + 1;

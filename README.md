@@ -106,7 +106,8 @@ nits; the port estimates it, so the nit values are approximate.
 
 At 1920x1080 on an M4 Pro, the lobby at the start of the Admin level runs at about 110 frames per second with every option
 on Medium, 85 on Maximum and 155 on Maximum with MetalFX Quality, contact shadows included. HDR was off.
-Volumetric Light was added later and takes about half a millisecond more per frame (measured in Bishop Rescue).
+Volumetric Light was added later and takes about a quarter of a millisecond more per frame (measured in Bishop Rescue). It is
+left out for lights as large as a landscape, such as the sun.
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
 **Auto-detect** on the Performance page therefore changes nothing.
