@@ -492,6 +492,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     /* ---- pixel shader ---- */
     sm_key pkk = {0};
     float soft = 0;
+    uint32_t specular = 0, diffuse = 0, bumps = 0;
+    id<MTLTexture> normal = nil;
     id<MTLFunction> ps;
     gp_res *psr = gp_res_at(D.ps);
     sm_info pinfo = {0};
@@ -502,6 +504,9 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pkk.float_target = target && target->tex.pixelFormat == MTLPixelFormatRGBA16Float;
         pkk.shadow_mask = enh == GP_ENH_MASKED;
         pkk.calm = gp_enh.calm;
+        bool model = false;
+        for (uint32_t i = 0; gp_enh.pbr && i < decl->n; i++) model |= decl->e[i].usage == 1 || decl->e[i].usage == 2;      /* D3DDECLUSAGE_BLENDWEIGHT, _BLENDINDICES */
+        pkk.pbr = (uint8_t)gp_enh_surface(model, &specular, &diffuse, &bumps, &normal);
         pkk.material = !D.pass_gbuffer || D.rs[27] ? 0 : D.material_map ? 2 : 1;
         pkk.material_color = pkk.material && D.color_map;
         soft = gp_enh_soft();
@@ -610,9 +615,13 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         gp_res *t = gp_res_at(D.textures[s]);
         uint8_t ty = psr ? (pinfo.sampler_dcl[s] != 255 ? pinfo.sampler_dcl[s] : pkk.sampler_type[s]) : tex_type(D.textures[s]);
         id<MTLTexture> mt = t && t->tex ? t->tex : null_texture(ty);
+        const bool made = normal && D.textures[s] == bumps;
+        if (made) mt = normal;
         [ftable setTexture:mt.gpuResourceID atIndex:(NSUInteger)s];
-        [ftable setSamplerState:sampler(s, ty == SM_TEX_SHADOW2D, ty == SM_TEX_2D && t && t->tex && t->levels > 1).gpuResourceID atIndex:(NSUInteger)s];
+        [ftable setSamplerState:sampler(s, ty == SM_TEX_SHADOW2D, ty == SM_TEX_2D && t && t->tex && (t->levels > 1 || made)).gpuResourceID atIndex:(NSUInteger)s];
     }
+    if (pkk.pbr) [ftable setTexture:gp_res_at(specular)->tex.gpuResourceID atIndex:17];
+    if (pkk.pbr == 2) [ftable setTexture:gp_res_at(diffuse)->tex.gpuResourceID atIndex:18];
     if (enh == GP_ENH_MASKED) [ftable setTexture:gp_enh_mask().gpuResourceID atIndex:16];
     if (pkk.material == 2) [ftable setTexture:gp_res_at(D.material_map)->tex.gpuResourceID atIndex:17];
     if (pkk.soft) [ftable setTexture:gp_enh_geometry().gpuResourceID atIndex:19];

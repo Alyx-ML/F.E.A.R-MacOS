@@ -1,8 +1,8 @@
 /* Mac graphics enhancements: GT7 tone mapping, HDR (EDR) output and its calibration, PCSS soft shadows, CORTAO ambient
    occlusion, screen-space reflections, indirect light, volumetric light, soft smoke, motion blur, SMAA, bloom, less color banding, MetalFX
    upscaling. Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's
-   profile keeps; the launcher has the switches for contact shadows, volumetric light, flashlight shadows and
-   motion blur. */
+   profile keeps; the launcher has the switches for contact shadows, volumetric light, flashlight shadows,
+   physically based light ("Realistic Materials") and motion blur. */
 #ifndef GP_ENHANCE_H
 #define GP_ENHANCE_H
 #include "gp.h"
@@ -30,11 +30,13 @@ typedef struct {
     int smoke;                        /* 1: smoke is lit by the lamps around it, together with volumetric light */
     int blur;                         /* motion blur: 0 off, 1 what moves by itself, 2 also what the camera moves (launcher) */
     int calm;                         /* 1: highlights narrower than a pixel do not sparkle; always on, developers can switch it off */
+    int pbr;                          /* 1: physically based light on surfaces, normal maps for those without one (launcher) */
     int torch;                        /* 1: the flashlight throws shadows, with the shadow maps of PCSS (launcher) */
 } gp_enh_options;
 #define GP_CONTACT_KEY "NoContactShadows"   /* user defaults of the launcher */
 #define GP_VOLUMETRIC_KEY "NoVolumetricLight"
 #define GP_TORCH_KEY "FlashlightShadows"
+#define GP_PBR_KEY "PhysicallyBasedLight"
 #define GP_BLUR_KEY "MotionBlur"             /* gp_enh_options.blur */
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 
@@ -57,6 +59,10 @@ id<MTLTexture> gp_enh_mask(void);
 /* the distance in front of the scene over which the translucent surface about to be drawn fades out; 0: it does not. The scene's
    depth is then in gp_enh_geometry(). */
 float gp_enh_soft(void);
+/* The light that is about to fall on a surface is physically based (sm_key.pbr): 0 no, 1 yes, 2 on metal. model: its vertices follow
+   bones. *specular, *color: its specular and diffuse map (resource index); *normal: a normal map to use instead of the texture *bumps (resource index),
+   nil: none. */
+int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bumps, id<MTLTexture> *normal);
 id<MTLTexture> gp_enh_geometry(void);
 typedef struct {
     id<MTLRenderPipelineState> pso;   /* layered, depth only, instance = layer (shader key "shadow") */

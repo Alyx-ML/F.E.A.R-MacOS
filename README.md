@@ -99,6 +99,13 @@ under a lamp and dark in the shadow. It needs Contact-Hardening Shadows (PCSS) t
 **Flashlight Shadows** are off by default, because the original game has none. Switch them on in the launcher, and people,
 walls and objects throw moving shadows in the light of your flashlight. They need Contact-Hardening Shadows (PCSS) too.
 
+**Realistic Materials** are off by default too, because they change the original look. Switch them on in the launcher, and the
+lamps light every surface by the rules of physically based rendering (PBR): bare metal, paint, concrete, tiles and skin each
+catch the light in their own way. How shiny a surface is comes from the game's own textures, and what it is made of from the
+game's material files. Walls, floors and objects also get finer relief, which a small neural network makes from the game's
+textures on your Mac. This happens while you play, so the relief appears bit by bit the first time you visit a place; it is
+then kept in `~/Library/Caches/FEAR Native`. Glass, screens, paper and people keep the game's own relief.
+
 **Motion Blur** is off by default as well. In the launcher, *Moving Objects* blurs people and things that move quickly, and
 *Objects and Camera* also blurs the picture when you turn. Your weapon stays sharp while you turn, and the blur is equally
 long at any frame rate.
@@ -120,6 +127,7 @@ Volumetric Light was added later and takes about a quarter of a millisecond more
 left out for lights as large as a landscape, such as the sun. Flashlight Shadows take about half a millisecond while the
 flashlight is on, and the light on smoke about a tenth or less while there is smoke (both measured in Docks).
 Motion Blur takes about 0.4 milliseconds for moving objects and 0.6 with the camera (Docks, all on Medium).
+Realistic Materials take up to about 0.3 milliseconds (Docks and Bishop Rescue), and about 180 megabytes of memory in Docks.
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
 **Auto-detect** on the Performance page therefore changes nothing.
@@ -164,6 +172,6 @@ This builds the SR recompiler, `llasm`, the runtime and the bundled converter to
 
 The static recompiler is SR/SRW by Roman Pauer (MIT), kept in `port/third_party/SR` with the changes this port needed.
 Controller support is based on EchoPatch by Wemino (github.com/Wemino/EchoPatch, GPL-3.0): the byte signatures used to find the game's input functions, and the default button layout, come from it. Ambient occlusion is CORTAO, which builds on Intel's XeGTAO (both MIT). The PCSS shadows are ported from vwa-code by Andrey Proskurin and
-UnityPCSS by TheMasonX (both MIT). The contact shadows are ported from Bend Studio's Screen Space Shadows (Apache-2.0, Copyright 2023 Sony Interactive Entertainment). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
+UnityPCSS by TheMasonX (both MIT). The contact shadows are ported from Bend Studio's Screen Space Shadows (Apache-2.0, Copyright 2023 Sony Interactive Entertainment). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The finer relief of Realistic Materials is made by the normal map model of PBRify_Remix by Kim2091 (CC0). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
 capstone and pefile; their licences are in the app under `Contents/Resources/licenses`. See `LICENSE.md`.
 "F.E.A.R." is a trademark of its owners; this project is not affiliated with them.

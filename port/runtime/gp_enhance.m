@@ -41,6 +41,7 @@
 #include "gp_smaa.h"
 #include "gp_contact.h"
 #include "gp_gputime.h"
+#include "gp_surface.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -54,7 +55,7 @@ gaddr gp_fx_applied_texture(const char *name);
 gp_enh_options gp_enh;
 
 /* What was really drawn, for the log: a setting that is on may still find nothing to work with. */
-enum { RAN_AO, RAN_SHADOWS, RAN_GI, RAN_SSR, RAN_BLOOM, RAN_TONEMAP, RAN_SMAA, RAN_METALFX, RAN_VOLUME, RAN_TORCH, RAN_SMOKE, RAN_BLUR, RAN_COUNT };
+enum { RAN_AO, RAN_SHADOWS, RAN_GI, RAN_SSR, RAN_BLOOM, RAN_TONEMAP, RAN_SMAA, RAN_METALFX, RAN_VOLUME, RAN_TORCH, RAN_SMOKE, RAN_BLUR, RAN_PBR, RAN_METAL, RAN_COUNT };
 static uint32_t ran[RAN_COUNT], ran_frames;
 static CFTimeInterval ran_since;
 static void ran_report(bool scene, bool changed)
@@ -64,7 +65,7 @@ static void ran_report(bool scene, bool changed)
     if (++ran_frames == 20) ran_since = CACurrentMediaTime();               /* the first frames make textures and pipelines */
     if (ran_frames != 120) return;
     gp_log("graphics: drawn in 120 frames of the level: ambient occlusion %u, soft shadows of %u lights, indirect light %u, reflections %u, bloom %u, "
-           "tone mapping %u, SMAA %u, MetalFX %u, light in the air of %u lights, flashlight shadows %u, lit smoke %u, motion blur %u; %.1f ms per frame", ran[RAN_AO], ran[RAN_SHADOWS], ran[RAN_GI], ran[RAN_SSR], ran[RAN_BLOOM], ran[RAN_TONEMAP], ran[RAN_SMAA], ran[RAN_METALFX], ran[RAN_VOLUME], ran[RAN_TORCH], ran[RAN_SMOKE], ran[RAN_BLUR], (CACurrentMediaTime() - ran_since) * 10.0);
+           "tone mapping %u, SMAA %u, MetalFX %u, light in the air of %u lights, flashlight shadows %u, lit smoke %u, motion blur %u, physically based light on %u surfaces and %u of metal; %.1f ms per frame", ran[RAN_AO], ran[RAN_SHADOWS], ran[RAN_GI], ran[RAN_SSR], ran[RAN_BLOOM], ran[RAN_TONEMAP], ran[RAN_SMAA], ran[RAN_METALFX], ran[RAN_VOLUME], ran[RAN_TORCH], ran[RAN_SMOKE], ran[RAN_BLUR], ran[RAN_PBR], ran[RAN_METAL], (CACurrentMediaTime() - ran_since) * 10.0);
 }
 
 /* ================================================================ settings */
@@ -84,6 +85,7 @@ static _Atomic int wanted[OPTIONS];
 static int contact = 1, volumetric = 1;                    /* not in the game's menu: the launcher has them */
 static int soft = 1, smoke = 1;                            /* always on; lit smoke goes with volumetric light */
 static int blur, calm = 1;                                 /* motion blur: the launcher has it, off; calm highlights: always on */
+static int pbr;                                            /* the launcher has it; off, as in the original */
 static int torch_shadows;                                  /* the launcher has it; off, as in the original */
 static int forced[OPTIONS] = { [0 ... OPTIONS - 1] = -1 };
 
@@ -139,16 +141,16 @@ static void take_options(void)
     gp_enh.volumetric = volumetric && gp_enh.pcss;         /* its shadows are those of PCSS */
     gp_enh.smoke = smoke && gp_enh.volumetric;
     gp_enh.torch = torch_shadows && gp_enh.pcss;
-    gp_enh.blur = blur < 0 || blur > 2 ? 0 : blur; gp_enh.calm = calm;
+    gp_enh.blur = blur < 0 || blur > 2 ? 0 : blur; gp_enh.calm = calm; gp_enh.pbr = pbr;
     if (!memcmp(&old, &gp_enh, sizeof old)) return;
     static const char *const level[4] = { "off", "low", "medium", "high" };
     gp_log("graphics: tone mapping %s, HDR %s (peak %d, paper white %d cd/m2; 0 = automatic), PCSS shadows %s, CORTAO ambient occlusion %s",
            gp_enh.tonemap ? "GT7" : "original", gp_enh.hdr ? "on" : "off", gp_enh.peak, gp_enh.paper, level[gp_enh.pcss], level[gp_enh.ao]);
     gp_log("graphics: reflections %s, bloom %s, less color banding %s, MetalFX %d%%", level[gp_enh.ssr], level[gp_enh.bloom], gp_enh.banding ? "on" : "off", gp_enh.metalfx);
-    gp_log("graphics: indirect light %s, SMAA %s, contact shadows %s, volumetric light %s, flashlight shadows %s, motion blur %s", level[gp_enh.gi], gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off",
+    gp_log("graphics: indirect light %s, SMAA %s, contact shadows %s, volumetric light %s, flashlight shadows %s, motion blur %s, physically based light %s", level[gp_enh.gi], gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off",
            !gp_enh.contact ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)",
            !volumetric ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)",
-           !torch_shadows ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off");
+           !torch_shadows ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off", gp_enh.pbr ? "on" : "off");
 }
 void gp_enh_setup(void)
 {
@@ -158,6 +160,8 @@ void gp_enh_setup(void)
     if (getenv("GP_ENH_VOLUMETRIC")) volumetric = atoi(getenv("GP_ENH_VOLUMETRIC"));
     torch_shadows = [NSUserDefaults.standardUserDefaults boolForKey:@GP_TORCH_KEY];
     if (getenv("GP_ENH_TORCH")) torch_shadows = atoi(getenv("GP_ENH_TORCH"));
+    pbr = [NSUserDefaults.standardUserDefaults boolForKey:@GP_PBR_KEY];
+    if (getenv("GP_ENH_PBR")) pbr = atoi(getenv("GP_ENH_PBR"));
     blur = (int)[NSUserDefaults.standardUserDefaults integerForKey:@GP_BLUR_KEY];
     if (getenv("GP_ENH_BLUR")) blur = atoi(getenv("GP_ENH_BLUR"));
     if (getenv("GP_ENH_CALM")) calm = atoi(getenv("GP_ENH_CALM"));
@@ -179,6 +183,7 @@ void gp_enh_override(const char *name, int value)
     if (!strcmp(name, "contact")) { contact = value; return; }
     if (!strcmp(name, "volumetric")) { volumetric = value; return; }
     if (!strcmp(name, "torch")) { torch_shadows = value; return; }
+    if (!strcmp(name, "pbr")) { pbr = value; return; }
     if (!strcmp(name, "blur")) { blur = value; return; }
     if (!strcmp(name, "calm")) { calm = value; return; }
     if (!strcmp(name, "smoke")) { smoke = value; return; }
@@ -1910,6 +1915,34 @@ int gp_enh_draw_begin(void)
         if (gp_enh.volumetric) plain_light();
     }
     return GP_ENH_PLAIN;
+}
+
+/* ---------------------------------------------------------------- physically based light (sm_pbr of gp_sm.c, gp_surface.m) */
+static uint32_t applied_map(const char *name)
+{
+    const gaddr map = gp_fx_applied_texture(name);
+    gp_res *r = map ? gp_res_at(rd32(map + 8)) : NULL;
+    return r && r->kind == R_TEXTURE && r->tex ? rd32(map + 8) : 0;
+}
+int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bumps, id<MTLTexture> *normal)
+{
+    *normal = nil;
+    if (!gp_enh.pbr || D.rt[0] != D.backbuffer) return 0;
+    const bool lit = D.rs[27] && light_technique();
+    if (!(lit || D.material_map) || !(*specular = applied_map("tSpecularMap"))) return 0;
+    int type = 0;
+    if ((*color = applied_map("tDiffuseMap"))) {
+        /* the game sets only the maps a pass reads: outside the light passes the normal map is still that of another material */
+        *bumps = lit ? applied_map("tNormalMap") : 0;
+        id<MTLTexture> b = *bumps ? gp_res_at(*bumps)->tex : nil;
+        if (b.width <= 16 && b.height <= 16) b = nil;      /* the engine's blank one */
+        gp_surface_of(gp_res_at(*color)->tex, b, *bumps && !model, &type, normal);
+    }
+    /* 20 to 29 and 77 are kinds of metal, 9 is a wire fence */
+    const bool metal = (type >= 20 && type <= 29) || type == 77 || type == 9;
+    if (!lit) return metal ? 2 : 0;
+    ran[metal ? RAN_METAL : RAN_PBR]++;
+    return metal ? 2 : 1;
 }
 
 id<MTLTexture> gp_enh_geometry(void) { return geometry; }

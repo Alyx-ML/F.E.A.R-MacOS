@@ -214,6 +214,7 @@ typedef struct {
              int normal;              /* xyz is the normalized vector n<number> of a normal map */
              int dot; } reg[32];      /* x is the dot product <number>, one side of which is a normal of a normal map */
     int calm;                         /* the last number */
+    int clamped[2];                   /* sm_key.pbr: the last two of those dot products that are clamped to 0..1 */
 } gen;
 
 static const char comp_ch[4] = { 'x', 'y', 'z', 'w' };
@@ -341,7 +342,9 @@ static void sample(gen *g, int s, const char *coord, char *out, size_t cap, cons
 }
 
 /* Highlights (sm_key.calm). The game's lit shaders take a normal from a normal map, normalize it and raise its cosine to the half
-   vector to the power of the gloss. Follows these three steps; `calm` receives the power, "" where the pattern does not hold. */
+   vector to the power of the gloss. Follows these three steps; `calm` receives the power, "" where the pattern does not hold.
+   sm_key.pbr: they also clamp the cosine to the light, before the power; its other side is the direction to the light. The power then
+   becomes the highlight of sm_pbr, and that cosine, which the shader multiplies the diffuse color by, is scaled by its diffuse part. */
 static void follow_highlight(gen *g, const ins *in, const char *a, const char *b, char *calm, size_t cap)
 {
     *calm = 0;
@@ -367,8 +370,25 @@ static void follow_highlight(gen *g, const ins *in, const char *a, const char *b
         put(&g->b, "    float3 na%d = (%s).xyz - (%s).xyz;\n", ++g->calm, a, b);
         put(&g->b, "    float nl%d = n%d;\n", g->calm, n);
         to.dot = g->calm;
+        if (g->key->pbr && (in->dst.dmod & 1) && (in->dst.mask & 1)) {
+            put(&g->b, "    float3 pn%d = (%s).xyz, px%d = (%s).xyz;\n", to.dot, from[0].normal ? a : b, to.dot, from[0].normal ? b : a);
+            g->clamped[0] = g->clamped[1]; g->clamped[1] = to.dot;
+        }
         break; }
     case OP_POW:
+        if (from[0].dot && (from[0].dot == g->clamped[0] || from[0].dot == g->clamped[1])) {
+            const int half = from[0].dot, light = g->clamped[0] == half ? g->clamped[1] : g->clamped[0];
+            int cosine = -1;
+            for (int i = 0; light && i < 32; i++) if (g->reg[i].dot == light) cosine = i;
+            if (cosine >= 0) {
+                put(&g->b, "    constexpr sampler pbr_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"
+                           "    float pbr_m = dot(spec_map.sample(pbr_s, in.t0.xy).rgb, float3(0.3f, 0.59f, 0.11f));\n"
+                           "    float2 pbr = sm_pbr(pn%d, px%d, px%d, (%s).x, nl%d, pbr_m, %s);\n"
+                           "    r%d.x *= pbr.y;\n", half, half, light, b, half, g->key->pbr == 2 ? "sm_bare(pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "0.0f", cosine);
+                snprintf(calm, cap, "float4(pbr.x)");
+                break;
+            }
+        }
         if (from[0].dot) snprintf(calm, cap, "float4(sm_calm_pow(abs((%s).x), (%s).x, na%d, nl%d))", a, b, from[0].dot, from[0].dot);
         break;
     default: break;
@@ -387,7 +407,7 @@ static void emit(gen *g, ins *in, ins *next)
     if (in->nsrc > 2) src(g, &in->src[2], c, sizeof c);
     (void)next;
     char calm[2200] = "";
-    if (g->key->calm && p->pixel) follow_highlight(g, in, a, b, calm, sizeof calm);
+    if ((g->key->calm || g->key->pbr) && p->pixel) follow_highlight(g, in, a, b, calm, sizeof calm);
     switch (in->op) {
     case OP_NOP: case OP_PHASE: case OP_DCL: case OP_DEF: case OP_DEFI: case OP_DEFB: return;
     case OP_MOV: case OP_MOVA: dst_write(g, &in->dst, a); return;
@@ -551,6 +571,26 @@ static const char *prelude =
     "  float3 dx = dfdx(a), dy = dfdy(a); float s = clamp(len, 0.4f, 0.99f);\n"
     "  float wide = min(0.32f * (dot(dx, dx) + dot(dy, dy)), 0.18f) + 2.0f * (0.99f - s) / s, q = max(2.0f / (2.0f / (p + 2.0f) + wide) - 2.0f, 0.5f);\n"
     "  return pow(x, min(p, q)) * (min(p, q) + 2.0f) / (p + 2.0f); }\n"
+    /* Physically based light on a surface: normal n, half vector h, direction to the light l, the game's specular power, luminance s of
+       the specular map. x replaces the power of the cosine, y scales the diffuse light.
+       The highlight is GGX with Smith's height-correlated shadowing (Heitz 2014) and Schlick's Fresnel term. Its width is that of the
+       game's (Walter et al. 2007) and head-on it is as bright, so the maps keep the look their artists gave them; from this the
+       reflectance follows. Diffuse: Burley 2012. `bare` (0..1): bare metal has little diffuse light and more highlight. */
+    /* The part of a metal surface that is bare: bright in the specular map and gray. Paint and rust have a color. */
+    "static inline float sm_bare(float s, float3 c) {\n"
+    "  float top = max3(c.r, c.g, c.b), low = min3(c.r, c.g, c.b);\n"
+    "  return smoothstep(0.1f, 0.5f, s) * (1.0f - smoothstep(0.2f, 0.45f, (top - low) / max(top, 0.05f))); }\n"
+    "static inline float sm_p5(float x) { float y = x * x; return y * y * x; }\n"
+    "static inline float2 sm_pbr(float3 n, float3 h, float3 l, float p, float len, float s, float bare) {\n"
+    "  float3 dx = dfdx(n - h), dy = dfdy(n - h); float k = clamp(len, 0.4f, 0.99f);\n"
+    "  float a = 2.0f / (max(p, 0.0f) + 2.0f), q = min(a + min(0.32f * (dot(dx, dx) + dot(dy, dy)), 0.18f) + 2.0f * (0.99f - k) / k, 1.0f);\n"
+    "  float nh = saturate(dot(n, h)), nl = saturate(dot(n, l)), lh = saturate(dot(l, h)), nv = max(abs(dot(n, 2.0f * lh * h - l)), 0.05f);\n"
+    "  float t = nh * nh * (q - 1.0f) + 1.0f, lobe = a * q / (t * t);\n"
+    "  float seen = 2.0f * nl / (nl * sqrt(nv * nv * (1.0f - q) + q) + nv * sqrt(nl * nl * (1.0f - q) + q) + 1e-4f);\n"
+    "  float f0 = clamp(4.0f * a * s, 0.02f, 1.0f), fresnel = 1.0f + (1.0f - f0) / f0 * sm_p5(1.0f - lh);\n"
+    "  float d = 2.0f * lh * lh * sqrt(sqrt(q)) - 0.5f;\n"
+    "  return float2(min(lobe * seen * fresnel, 3.0f) * mix(1.0f, clamp(0.25f / a, 1.0f, 2.5f), bare),\n"
+    "                (1.0f + d * sm_p5(1.0f - nl)) * (1.0f + d * sm_p5(1.0f - nv)) * (1.0f - 0.65f * bare)); }\n"
     "struct sm_varyings { float4 pos [[position]]; float4 d0 [[user(d0)]]; float4 d1 [[user(d1)]];"
     " float4 t0 [[user(t0)]]; float4 t1 [[user(t1)]]; float4 t2 [[user(t2)]]; float4 t3 [[user(t3)]];"
     " float4 t4 [[user(t4)]]; float4 t5 [[user(t5)]]; float4 t6 [[user(t6)]]; float4 t7 [[user(t7)]];"
@@ -630,8 +670,8 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         put(b, " };\n");
         put(b, "fragment pout gp_main(sm_varyings in [[stage_in]], constant float4 *c [[buffer(0)]], constant sm_ps_misc *m [[buffer(1)]],"
                " constant sm_ints *ints [[buffer(2)]]%s", key->shadow_mask ? ", texture2d<float, access::read> shadow [[texture(16)]]" : "");
-        if (material && key->material == 2) put(b, ", texture2d<float> spec_map [[texture(17)]]");
-        if (material && key->material_color) put(b, ", texture2d<float> color_map [[texture(18)]]");
+        if ((material && key->material == 2) || key->pbr) put(b, ", texture2d<float> spec_map [[texture(17)]]");
+        if ((material && key->material_color) || key->pbr == 2) put(b, ", texture2d<float> color_map [[texture(18)]]");
         if (key->soft) put(b, ", texture2d<uint, access::read> geo [[texture(19)]]");
         if (key->soft && key->lit) put(b, ", texture3d<float> smoke_light [[texture(20)]]");
         for (int s = 0; s < 16; s++) {
@@ -759,8 +799,9 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                              "    o.c2 = %s;\n", key->material_color ? "color_map.sample(spec_s, in.t0.xy)" : "float4(0.0f)");
         if (material && key->material == 1) put(b, "    o.c1 = float4(0.0f);\n");
         if (material && key->material == 2)                        /* the game's lit shaders read all maps of a material at t0 */
-            put(b, "    float4 spec = spec_map.sample(spec_s, in.t0.xy);\n"
-                   "    o.c1 = float4(spec.rgb, saturate(log2(1.0f + max(spec.a * m->spec_power, 0.0f)) / 8.0f));\n");
+            put(b, "    float4 spec = spec_map.sample(spec_s, in.t0.xy);\n%s"
+                   "    o.c1 = float4(spec.rgb, saturate(log2(1.0f + max(spec.a * m->spec_power, 0.0f)) / 8.0f));\n",
+                   key->pbr == 2 ? "    spec.rgb *= 1.0f + 1.2f * sm_bare(dot(spec.rgb, float3(0.3f, 0.59f, 0.11f)), color_map.sample(spec_s, in.t0.xy).rgb);\n" : "");               /* bare metal mirrors more than its highlights say */
         if (info->writes_depth) put(b, "    o.depth = odepth;\n");
         put(b, "    return o;\n}\n");
     }
@@ -779,7 +820,7 @@ int main(int argc, char **argv)
         uint32_t *w = malloc((size_t)n);
         if (fread(w, 1, (size_t)n, f) != (size_t)n) return 2;
         fclose(f);
-        sm_key k = { .calm = getenv("SM_CALM") != NULL, .motion = getenv("SM_MOTION") != NULL };
+        sm_key k = { .calm = getenv("SM_CALM") != NULL, .motion = getenv("SM_MOTION") != NULL, .pbr = getenv("SM_PBR") ? (uint8_t)atoi(getenv("SM_PBR")) : 0 };
         for (int r = 0; r < 16; r++) k.input_class[r] = 1;
         sm_info info;
         char err[256];
