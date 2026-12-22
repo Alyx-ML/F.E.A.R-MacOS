@@ -30,6 +30,31 @@ def data(f, e):
         raise SystemExit(f'{e[0]}: size {len(b)} != {sz}')
     return b
 
+def archive_list(game):
+    """The archives the engine opens, in order; a later one overrides an earlier one."""
+    cfg = next((f for f in os.listdir(game) if f.lower() == 'default.archcfg'), None)
+    if not cfg:
+        raise FileNotFoundError('Default.archcfg')
+    lines = [l.strip() for l in open(os.path.join(game, cfg), encoding='latin1')]
+    return [l for l in lines if l and not l.startswith(';')]
+
+
+def newest(game, wanted):
+    """(path in the archive, contents) of the file the engine would use: the one in the last archive that holds it.
+    wanted is a full path, or a file name alone."""
+    wanted, full = wanted.lower(), '/' in wanted
+    for name in reversed(archive_list(game)):
+        path = os.path.join(game, name)
+        if not os.path.isfile(path):                    # the list can also name a folder
+            continue
+        f, entries = read(path)
+        with f:
+            for e in entries:
+                if (e[0] if full else os.path.basename(e[0])).lower() == wanted:
+                    return e[0], data(f, e)
+    return None
+
+
 if __name__ == '__main__':
     f, ents = read(sys.argv[1])
     pat = sys.argv[2].lower() if len(sys.argv) > 2 else None

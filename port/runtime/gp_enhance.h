@@ -28,7 +28,8 @@ extern gp_enh_options gp_enh;         /* the options of the current frame */
 /* settings */
 const char *gp_enh_default(int index, int *value);    /* console variable and starting value of an option; NULL after the last */
 void gp_enh_setup(void);                              /* reads the options of the last session */
-void gp_enh_set_client(uint32_t address);            /* where the game keeps its pointer to the engine's client interface */
+/* where the game keeps its pointer to the engine's client interface, and the offset of GetConsoleVariable in it */
+void gp_enh_set_client(uint32_t address, uint32_t find);
 void gp_enh_override(const char *name, int value);    /* developer override (headless input script); names: gp_enhance.m */
 
 #ifdef __OBJC__

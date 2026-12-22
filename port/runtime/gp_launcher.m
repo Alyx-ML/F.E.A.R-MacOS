@@ -1,13 +1,25 @@
-/* App launcher: finds the player's game folder, converts the game on first launch (or after the game or the
-   converter changed), then hands the cache to the runtime. The converter is a Python tool shipped in the
-   app's Resources; it uses the LLVM tools and Python bundled in the app's converter/toolchain. */
-#import <AppKit/AppKit.h>
+/* App launcher: finds the player's game folder, sets the game up on first launch (or after the game or the converter
+   changed), then hands the cache to the runtime. The converter is a Python tool shipped in the app's Resources; it uses the
+   LLVM tools and Python bundled in the app's converter/toolchain.
+
+   One window goes through these states by itself: searching -> setup -> ready. The player only has to act when the game is
+   not found (drop or choose the folder) and to press Play. The window's structure, colors and event loop are adapted from
+   the launcher of the Singularity Mac port. */
+#import "gp_launcher.h"
+#import <QuartzCore/QuartzCore.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <libproc.h>
+#include <signal.h>
+#include <unistd.h>
 #include "gp.h"
 #include "gp_window.h"
 #include "gp_gamepad.h"
 
 #define APP_NAME @"FEAR Native"
 #define DEFAULTS_KEY @"GameFolder"
+#define SETUP_FREE_BYTES (2ll << 30)       /* free space the setup asks for */
 
 static NSString *support_dir(void)
 {
@@ -18,8 +30,10 @@ static NSString *support_dir(void)
         gp_fatal("cannot create %s: %s", dir.UTF8String, err.localizedDescription.UTF8String);
     return dir;
 }
+static NSString *cache_dir(void) { return [support_dir() stringByAppendingPathComponent:@"cache"]; }
+static NSString *converter_dir(void) { return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"converter"]; }
 
-static void alert_and_exit(NSString *title, NSString *text)
+static _Noreturn void alert_and_exit(NSString *title, NSString *text)
 {
     NSAlert *a = [NSAlert new];
     a.messageText = title;
@@ -29,135 +43,174 @@ static void alert_and_exit(NSString *title, NSString *text)
     exit(1);
 }
 
-static bool valid_game_folder(NSString *dir)
+/* ------------------------------------------------------------ checking a game folder */
+static bool is_file(NSString *path)
 {
-    BOOL isdir = NO;
-    return dir && [NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:@"FEAR.exe"] isDirectory:&isdir] && !isdir;
+    BOOL dir = NO;
+    return [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&dir] && !dir;
 }
-
-static NSTask *converter_task(NSString *converter, NSArray *args, NSPipe *out)
+static bool is_dir(NSString *path)
 {
-    NSTask *t = [NSTask new];
-    t.executableURL = [NSURL fileURLWithPath:[converter stringByAppendingPathComponent:@"toolchain/python/bin/python3"]];
-    t.arguments = [@[[converter stringByAppendingPathComponent:@"tools/convert.py"]] arrayByAddingObjectsFromArray:args];
-    t.standardOutput = out; t.standardError = out;
-    t.currentDirectoryURL = [NSURL fileURLWithPath:converter];
-    return t;
+    BOOL dir = NO;
+    return [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&dir] && dir;
 }
+static bool has_game(NSString *dir) { return is_file([dir stringByAppendingPathComponent:@"FEAR.exe"]); }
 
-static bool cache_is_valid(NSString *converter, NSString *game, NSString *cache)
+/* Adds the folders that hold FEAR.exe, at most depth levels below the roots, nearest first. It reads up to limit folders
+   and stops at the deadline, so a full disk does not hold the player up. */
+static void scan(NSArray<NSString *> *roots, int depth, int limit, CFTimeInterval deadline, NSMutableArray<NSString *> *found)
 {
-    NSPipe *out = [NSPipe pipe];
-    NSTask *t = converter_task(converter, @[@"--check", game, cache], out);
-    NSError *err = nil;
-    if (![t launchAndReturnError:&err]) alert_and_exit(@"Cannot run the converter", err.localizedDescription);
-    [out.fileHandleForReading readDataToEndOfFile];
-    [t waitUntilExit];
-    return t.terminationStatus == 0;
-}
-
-static void convert_with_progress(NSString *converter, NSString *game, NSString *cache)
-{
-    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 130)
-                                              styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
-    w.title = APP_NAME;
-    NSTextField *label = [NSTextField labelWithString:@"Preparing the game for this Mac. This happens once and can take a long time."];
-    label.frame = NSMakeRect(20, 80, 420, 34);
-    label.lineBreakMode = NSLineBreakByWordWrapping;
-    NSTextField *status = [NSTextField labelWithString:@"Starting"];
-    status.frame = NSMakeRect(20, 52, 420, 18);
-    NSProgressIndicator *bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 24, 420, 20)];
-    bar.indeterminate = NO; bar.minValue = 0; bar.maxValue = 1;
-    [w.contentView addSubview:label]; [w.contentView addSubview:status]; [w.contentView addSubview:bar];
-    [w center];
-    [w makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
-
-    NSPipe *out = [NSPipe pipe];
-    NSTask *t = converter_task(converter, @[game, cache], out);
-    NSMutableString *other = [NSMutableString string];      // converter output that is not progress: error details
-    NSMutableString *partial = [NSMutableString string];
-    __block bool eof = false;
-    void (^consume)(NSData *) = ^(NSData *data) {
-        [partial appendString:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @""];
-        NSRange r;
-        while ((r = [partial rangeOfString:@"\n"]).location != NSNotFound) {
-            NSString *line = [partial substringToIndex:r.location];
-            [partial deleteCharactersInRange:NSMakeRange(0, r.location + 1)];
-            if ([line hasPrefix:@"PROGRESS "]) {
-                NSArray *parts = [[line substringFromIndex:9] componentsSeparatedByString:@" "];
-                bar.doubleValue = [parts.firstObject doubleValue];
-                status.stringValue = [[parts subarrayWithRange:NSMakeRange(1, parts.count - 1)] componentsJoinedByString:@" "];
-            } else [other appendFormat:@"%@\n", line];
+    NSMutableArray<NSString *> *level = [roots mutableCopy];
+    for (int d = 0; d <= depth && level.count; d++) {
+        NSMutableArray<NSString *> *next = [NSMutableArray array];
+        for (NSString *dir in level) {
+            if (--limit < 0 || CACurrentMediaTime() > deadline) return;
+            DIR *h = opendir(dir.fileSystemRepresentation);
+            if (!h) continue;
+            NSMutableArray<NSString *> *subs = [NSMutableArray array];
+            bool game = false;
+            for (struct dirent *e; (e = readdir(h)); ) {
+                if (e->d_name[0] == '.') continue;
+                if (!strcasecmp(e->d_name, "FEAR.exe")) game = true;
+                if (e->d_type != DT_DIR && e->d_type != DT_LNK && e->d_type != DT_UNKNOWN) continue;
+                NSString *name = [NSString stringWithUTF8String:e->d_name];
+                if (name && ![@[@"app", @"photoslibrary", @"musiclibrary", @"framework"] containsObject:name.pathExtension.lowercaseString] &&
+                    ![name isEqualToString:@"node_modules"]) [subs addObject:[dir stringByAppendingPathComponent:name]];
+            }
+            closedir(h);
+            if (game && has_game(dir)) { if (![found containsObject:dir]) [found addObject:dir]; }
+            else [next addObjectsFromArray:subs];
         }
-    };
-    // Reads happen off the main thread; the main run loop keeps the window alive during long silent stages.
-    out.fileHandleForReading.readabilityHandler = ^(NSFileHandle *h) {
-        NSData *data = h.availableData;
-        if (!data.length) { h.readabilityHandler = nil; dispatch_async(dispatch_get_main_queue(), ^{ eof = true; }); return; }
-        dispatch_async(dispatch_get_main_queue(), ^{ consume(data); });
-    };
-    NSError *err = nil;
-    if (![t launchAndReturnError:&err]) alert_and_exit(@"Cannot run the converter", err.localizedDescription);
-    while (!eof || t.isRunning)
-        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-    [t waitUntilExit];
-    [w orderOut:nil];
-    if (t.terminationStatus != 0) {
-        NSString *tail = other.length > 1500 ? [other substringFromIndex:other.length - 1500] : other;
-        alert_and_exit(@"The game could not be prepared", tail.length ? tail : @"The converter stopped without a message.");
+        level = next;
     }
 }
 
-/* ------------------------------------------------------------ finding the game */
-static bool folder_is_supported_game(NSString *converter, NSString *dir)
+/* what the player chose or dropped -> the game folder: FEAR.exe itself, an expansion folder inside the game, or a folder
+   around the game all work */
+static NSString *game_folder_from(NSString *path)
 {
-    if (!valid_game_folder(dir)) return false;
-    NSPipe *out = [NSPipe pipe];
-    NSTask *t = converter_task(converter, @[@"--supported", dir], out);
-    NSError *err = nil;
-    if (![t launchAndReturnError:&err]) return false;
-    [out.fileHandleForReading readDataToEndOfFile];
-    [t waitUntilExit];
-    return t.terminationStatus == 0;
+    if (!is_dir(path)) path = path.stringByDeletingLastPathComponent;
+    if (!has_game(path) && has_game(path.stringByDeletingLastPathComponent)) return path.stringByDeletingLastPathComponent;
+    NSMutableArray *found = [NSMutableArray array];
+    scan(@[path], 4, 3000, CACurrentMediaTime() + 2, found);
+    return found.firstObject;
 }
 
-/* Spotlight finds FEAR.exe anywhere it is indexed; the usual Steam and GOG folders are tried as well.
-   Every candidate is checked against the exact supported version before it is offered. */
-static NSString *find_game(NSString *converter)
+static NSTask *converter_task(NSArray *args, id out)
 {
-    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
-    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:DEFAULTS_KEY];
-    if (saved) [candidates addObject:saved];
+    NSString *converter = converter_dir();
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:[converter stringByAppendingPathComponent:@"toolchain/python/bin/python3"]];
+    t.arguments = [@[@"-B", [converter stringByAppendingPathComponent:@"tools/convert.py"]] arrayByAddingObjectsFromArray:args];
+    t.standardOutput = out; t.standardError = out;
+    t.currentDirectoryURL = [NSURL fileURLWithPath:converter];
+    /* Python's cache files would break the seal of the app's signature; a player's own Python settings do not apply */
+    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    for (NSString *key in env.allKeys) if ([key hasPrefix:@"PYTHON"]) [env removeObjectForKey:key];
+    env[@"PYTHONDONTWRITEBYTECODE"] = @"1";
+    t.environment = env;
+    return t;
+}
+/* why a folder with FEAR.exe cannot be used, in the player's words; nil when it can. Every version of the game is accepted
+   whose files can be converted (tools/gamecheck.py); *tested tells whether it is the one the port is tested with. */
+static NSString *folder_problem(NSString *dir, bool *tested)
+{
+    int fd = open([dir stringByAppendingPathComponent:@"FEAR.exe"].fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return @"FEAR.exe can't be read. If macOS asked for access to the folder, allow it in System Settings > Privacy & Security > Files & Folders.";
+    close(fd);
+    NSPipe *out = [NSPipe pipe];
+    NSTask *t = converter_task(@[@"--inspect", dir], out);
+    if (![t launchAndReturnError:nil]) return @"This app is damaged. Download it again.";
+    NSData *data = [out.fileHandleForReading readDataToEndOfFile];
+    [t waitUntilExit];
+    NSString *answer = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (tested) *tested = [answer isEqualToString:@"OK tested"];
+    if (t.terminationStatus == 0 && [answer hasPrefix:@"OK "]) return nil;
+    if ([answer hasPrefix:@"NO "]) return [answer substringFromIndex:3];
+    return @"The game files can't be read. Copy or install the game again.";
+}
+
+/* ------------------------------------------------------------ finding the game
+   Spotlight finds FEAR.exe anywhere it is indexed. The usual places are looked through as well; those that make macOS ask
+   the player for access come last. Returns the first folder that works, or the first one that does not and its problem. */
+static NSString *find_game(NSString **problem)
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *home = NSHomeDirectory(), *support = [home stringByAppendingPathComponent:@"Library/Application Support"];
+    NSString *(^in_home)(NSString *) = ^(NSString *p) { return [home stringByAppendingPathComponent:p]; };
+    __block NSString *bad = nil, *bad_problem = nil;
+    NSMutableSet *seen = [NSMutableSet set];
+    NSString *(^pick)(NSArray *) = ^NSString *(NSArray *dirs) {
+        for (NSString *dir in dirs) {
+            if ([seen containsObject:dir] || [dir containsString:@"/.Trash/"]) continue;
+            [seen addObject:dir];
+            if (!has_game(dir)) continue;
+            NSString *p = folder_problem(dir, NULL);
+            if (!p) return dir;
+            if (!bad) { bad = dir; bad_problem = p; }
+        }
+        return nil;
+    };
+    NSString *(^look)(NSArray *, int) = ^NSString *(NSArray *roots, int depth) {
+        NSMutableArray *found = [NSMutableArray array];
+        scan(roots, depth, 30000, CACurrentMediaTime() + 10, found);
+        return pick(found);
+    };
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:DEFAULTS_KEY], *dir;
+    if (saved && (dir = pick(@[saved]))) return dir;
+
+    NSMutableArray *spot = [NSMutableArray array];
     NSPipe *out = [NSPipe pipe];
     NSTask *t = [NSTask new];
     t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/mdfind"];
     t.arguments = @[@"-name", @"FEAR.exe"];
     t.standardOutput = out; t.standardError = NSFileHandle.fileHandleWithNullDevice;
-    NSError *err = nil;
-    if ([t launchAndReturnError:&err]) {
+    if ([t launchAndReturnError:nil]) {
+        /* with Spotlight switched off a query can take minutes */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ if (t.isRunning) [t terminate]; });
         NSData *data = [out.fileHandleForReading readDataToEndOfFile];
         [t waitUntilExit];
         for (NSString *line in [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"])
-            if ([line.lastPathComponent caseInsensitiveCompare:@"FEAR.exe"] == NSOrderedSame) [candidates addObject:line.stringByDeletingLastPathComponent];
+            if (line.length) [spot addObject:line.stringByDeletingLastPathComponent];
     }
-    NSString *home = NSHomeDirectory();
-    NSArray *roots = @[[home stringByAppendingPathComponent:@"Library/Application Support/Steam/steamapps/common"],
-                       [home stringByAppendingPathComponent:@"Games"], [home stringByAppendingPathComponent:@"Downloads"],
-                       [home stringByAppendingPathComponent:@"Desktop"], @"/Applications"];
-    for (NSString *root in roots)
-        for (NSString *sub in [NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil]) {
-            NSString *dir = [root stringByAppendingPathComponent:sub];
-            [candidates addObject:dir];
-            [candidates addObject:[dir stringByAppendingPathComponent:@"F.E.A.R. Platinum Collection"]];
-        }
-    NSMutableSet *seen = [NSMutableSet set];
-    for (NSString *dir in candidates) {
-        if ([seen containsObject:dir]) continue;
-        [seen addObject:dir];
-        if (folder_is_supported_game(converter, dir)) return dir;
+    if ((dir = pick(spot))) return dir;
+
+    NSMutableArray *roots = [@[in_home(@"Games"), in_home(@"GOG Games"), in_home(@"Applications"), @"/Applications", @"/Users/Shared",
+                               [support stringByAppendingPathComponent:@"Steam/steamapps/common"]] mutableCopy];
+    NSMutableArray *drives = [@[in_home(@".wine/drive_c")] mutableCopy];                /* Windows drives of CrossOver and Wine */
+    NSString *bottles = [support stringByAppendingPathComponent:@"CrossOver/Bottles"];
+    for (NSString *b in [fm contentsOfDirectoryAtPath:bottles error:nil])
+        [drives addObject:[[bottles stringByAppendingPathComponent:b] stringByAppendingPathComponent:@"drive_c"]];
+    for (NSString *d in drives)
+        for (NSString *sub in @[@"GOG Games", @"Program Files (x86)", @"Program Files", @"Games"]) [roots addObject:[d stringByAppendingPathComponent:sub]];
+    if ((dir = look(roots, 3))) return dir;
+
+    NSMutableArray *asking = [@[in_home(@"Downloads"), in_home(@"Desktop"), in_home(@"Documents")] mutableCopy];
+    for (NSURL *v in [fm mountedVolumeURLsIncludingResourceValuesForKeys:@[NSURLVolumeIsLocalKey] options:NSVolumeEnumerationSkipHiddenVolumes]) {
+        NSNumber *local = nil;
+        if (![v.path isEqualToString:@"/"] && [v getResourceValue:&local forKey:NSURLVolumeIsLocalKey error:nil] && local.boolValue) [asking addObject:v.path];
     }
+    if ((dir = look(asking, 5))) return dir;
+    *problem = bad ? [NSString stringWithFormat:@"Found a copy in “%@”, but it can't be used. %@", bad.lastPathComponent, bad_problem] : nil;
     return nil;
+}
+
+/* ------------------------------------------------------------ the converter */
+static bool cache_is_valid(NSString *game)
+{
+    if (!is_file([cache_dir() stringByAppendingPathComponent:@"manifest.json"])) return false;
+    NSTask *t = converter_task(@[@"--check", game, cache_dir()], NSFileHandle.fileHandleWithNullDevice);
+    if (![t launchAndReturnError:nil]) return false;           /* the setup that follows reports why */
+    [t waitUntilExit];
+    return t.terminationStatus == 0;
+}
+/* the converter runs compilers of its own; all of them stop together */
+static void stop_tree(pid_t pid)
+{
+    pid_t kids[256];
+    int n = proc_listchildpids(pid, kids, sizeof kids);
+    kill(pid, SIGTERM);
+    for (int i = 0; i < n && i < 256; i++) if (kids[i] > 0) stop_tree(kids[i]);
 }
 
 /* ------------------------------------------------------------ settings
@@ -192,124 +245,632 @@ static void current_resolution(int *w, int *h)
     }
 }
 
-/* ------------------------------------------------------------ launcher window */
-@interface LauncherController : NSObject
-@property (strong) NSWindow *window;
-@property (strong) NSTextField *gamePath;
-@property (strong) NSPopUpButton *resolution;
-@property (strong) NSButton *playButton;
-@property (copy) NSString *game;
-@property BOOL play;
+/* ------------------------------------------------------------ window */
+#define WIN_W 880.0
+#define WIN_H 560.0
+#define PANEL_W 380.0
+#define PAD 22.0
+#define TEXT_W (PANEL_W - 2 * PAD)
+
+static NSColor *rgb(unsigned hex, double alpha)
+{
+    return [NSColor colorWithSRGBRed:((hex >> 16) & 255) / 255.0 green:((hex >> 8) & 255) / 255.0 blue:(hex & 255) / 255.0 alpha:alpha];
+}
+#define C_GROUND 0x05090Au
+#define C_PANEL  0x0A1212u
+#define C_LINE   0x7FB5ABu
+#define C_TEXT   0xEAF1EFu
+#define C_HINT   0x9DB2ADu
+#define C_RED    0xC21A1Au       /* the red of the game's "paused" */
+#define C_RED_BAR 0xE03A30u
+#define C_WARN   0xF0B44Au
+
+static NSTextField *text(NSString *s, CGFloat size, NSFontWeight weight, unsigned color)
+{
+    NSTextField *t = [NSTextField wrappingLabelWithString:s];
+    t.font = [NSFont systemFontOfSize:size weight:weight];
+    t.textColor = rgb(color, 1);
+    t.selectable = NO;
+    t.preferredMaxLayoutWidth = TEXT_W;
+    return t;
+}
+static NSTextField *heading(NSString *s, CGFloat size, unsigned color)
+{
+    NSFont *f = [NSFont fontWithName:@"DINCondensed-Bold" size:size] ?: [NSFont systemFontOfSize:size * 0.8 weight:NSFontWeightHeavy];
+    return [NSTextField labelWithAttributedString:[[NSAttributedString alloc] initWithString:s.uppercaseString
+        attributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: rgb(color, 1), NSKernAttributeName: @(size * 0.05) }]];
+}
+
+/* a progress bar in the launcher's colors (the standard one takes the player's accent color); below 0 it moves back and forth */
+@interface LauncherBar : NSView
+@property (nonatomic) double value;
 @end
+@implementation LauncherBar { CALayer *fill; }
+- (instancetype)init
+{
+    if (!(self = [super initWithFrame:NSMakeRect(0, 0, TEXT_W, 6)])) return nil;
+    self.wantsLayer = YES;
+    self.layer.backgroundColor = rgb(C_LINE, 0.22).CGColor;
+    self.layer.cornerRadius = 3;
+    self.layer.masksToBounds = YES;
+    fill = [CALayer layer];
+    fill.backgroundColor = rgb(C_RED_BAR, 1).CGColor;
+    fill.cornerRadius = 3;
+    fill.anchorPoint = CGPointMake(0, 0);
+    [self.layer addSublayer:fill];
+    [self.widthAnchor constraintEqualToConstant:TEXT_W].active = YES;
+    [self.heightAnchor constraintEqualToConstant:6].active = YES;
+    self.accessibilityElement = YES;
+    self.accessibilityRole = NSAccessibilityProgressIndicatorRole;
+    self.value = -1;
+    return self;
+}
+- (void)setValue:(double)value
+{
+    _value = value;
+    [fill removeAllAnimations];
+    fill.bounds = CGRectMake(0, 0, value < 0 ? TEXT_W * 0.25 : TEXT_W * MIN(value, 1), 6);
+    if (value < 0) {
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"position.x"];
+        a.fromValue = @0; a.toValue = @(TEXT_W * 0.75);
+        a.duration = 1.2; a.autoreverses = YES; a.repeatCount = HUGE_VALF;
+        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [fill addAnimation:a forKey:@"move"];
+    } else self.accessibilityValue = @(value);
+}
+@end
+
+/* the red button; a standard button turns gray when the window is in the background, as after a long setup */
+@interface LauncherButton : NSButton
+@end
+@implementation LauncherButton
+- (NSSize)intrinsicContentSize { NSSize s = super.intrinsicContentSize; return NSMakeSize(s.width + 28, 34); }
+- (void)highlight:(BOOL)on { [super highlight:on]; self.layer.backgroundColor = rgb(on ? 0x8E1010u : C_RED, 1).CGColor; }
+@end
+
+typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, FAILED, READY };
+
+@class LauncherController;
+@interface LauncherView : NSView                        /* the whole window takes a dropped game folder */
+@property (weak) LauncherController *owner;
+@end
+
+@interface LauncherController : NSObject <NSWindowDelegate, NSApplicationDelegate>
+@property (strong) NSWindow *window;
+@property (strong) CALayer *art, *drawn, *dropFrame;
+@property (strong) NSImageView *logo;
+@property (strong) NSView *drawnLogo, *panel;
+@property (strong) NSStackView *content;
+@property (strong) LauncherBar *bar;
+@property (strong) NSTextField *status;
+@property (strong) NSPopUpButton *resolution;
+@property (copy) NSString *game, *problem, *details;
+@property (strong) NSTask *task;
+@property (strong) id<NSObject> awake;
+@property launcher_state state;
+@property int run;                                      /* counts searches and setups: results of an older one are ignored */
+@property BOOL play, quit, untested;
+- (void)use:(NSString *)path;
+@end
+
+@implementation LauncherView
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info
+{
+    if (![info.draggingPasteboard canReadObjectForClasses:@[NSURL.class] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }]) return NSDragOperationNone;
+    self.owner.dropFrame.hidden = NO;
+    return NSDragOperationLink;
+}
+- (void)draggingExited:(id<NSDraggingInfo>)info { (void)info; self.owner.dropFrame.hidden = YES; }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info
+{
+    self.owner.dropFrame.hidden = YES;
+    NSURL *u = [info.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }].firstObject;
+    if (!u) return NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self.owner use:u.path]; });
+    return YES;
+}
+@end
+
+static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}, {3840,2160} };
+#define NSIZES ((int)(sizeof sizes / sizeof *sizes))
+
 @implementation LauncherController
-- (void)playPressed:(id)sender { (void)sender; self.play = YES; [NSApp stopModal]; }
-- (void)quitPressed:(id)sender { (void)sender; [NSApp stopModal]; }
-- (void)changeGame:(id)sender
+
+/* ---- building blocks */
+- (NSButton *)button:(NSString *)title action:(SEL)action main:(BOOL)main
+{
+    NSButton *b = [main ? LauncherButton.class : NSButton.class buttonWithTitle:title target:self action:action];
+    b.controlSize = NSControlSizeLarge;
+    if (main) {
+        b.keyEquivalent = @"\r";
+        b.bordered = NO;
+        b.wantsLayer = YES;
+        b.layer.backgroundColor = rgb(C_RED, 1).CGColor;
+        b.layer.cornerRadius = 8;
+        b.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
+            NSFontAttributeName: [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSForegroundColorAttributeName: NSColor.whiteColor }];
+    }
+    return b;
+}
+- (NSStackView *)row:(NSArray<NSView *> *)views
+{
+    NSStackView *r = [NSStackView stackViewWithViews:views];
+    r.spacing = 10;
+    return r;
+}
+/* the three steps at the top of the panel */
+- (NSView *)steps
+{
+    static NSString *const names[] = { @"Find game", @"Set up", @"Play" };
+    int at = self.state <= NO_GAME ? 0 : self.state == READY ? 2 : 1;
+    NSMutableArray *v = [NSMutableArray array];
+    for (int i = 0; i < 3; i++) {
+        NSString *symbol = i < at ? @"checkmark.circle.fill" : [NSString stringWithFormat:@"%d.circle%@", i + 1, i == at ? @".fill" : @""];
+        NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:i < at ? @"Done" : @""]];
+        icon.contentTintColor = i == at ? rgb(C_TEXT, 1) : rgb(C_LINE, i < at ? 1 : 0.6);
+        NSStackView *step = [self row:@[icon, text(names[i], 12, i == at ? NSFontWeightSemibold : NSFontWeightRegular, i == at ? C_TEXT : C_HINT)]];
+        step.spacing = 5;
+        [v addObject:step];
+    }
+    NSStackView *r = [self row:v];
+    r.spacing = 20;
+    return r;
+}
+- (void)show:(launcher_state)state
+{
+    self.state = state;
+    self.bar = nil; self.status = nil; self.resolution = nil;
+    NSMutableArray<NSView *> *v = [NSMutableArray arrayWithObject:[self steps]];
+    NSString *title = nil;
+    NSMutableArray<NSView *> *body = [NSMutableArray array];
+    switch (state) {
+    case SEARCHING:
+        title = @"Looking for F.E.A.R.";
+        self.bar = [LauncherBar new];
+        [body addObject:text(@"Searching this Mac for your copy of the game. If macOS asks for access to a folder, allow it.", 13, NSFontWeightRegular, C_HINT)];
+        [body addObject:self.bar];
+        [body addObject:[self button:@"Choose Folder…" action:@selector(choose:) main:NO]];
+        break;
+    case NO_GAME:
+        title = self.problem ? @"That copy won't work" : @"Where is F.E.A.R.?";
+        if (self.problem) [body addObject:text(self.problem, 13, NSFontWeightMedium, C_WARN)];
+        [body addObject:text(self.problem ? @"Drag another game folder onto this window, or choose it." :
+                             @"Drag your F.E.A.R. game folder onto this window, or choose it. It is the folder with FEAR.exe in it.", 13, NSFontWeightRegular, C_TEXT)];
+        [body addObject:[self row:@[[self button:@"Choose Folder…" action:@selector(choose:) main:YES], [self button:@"Search Again" action:@selector(search:) main:NO]]]];
+        [body addObject:[self button:@"Where do I get the game folder?" action:@selector(help:) main:NO]];
+        ((NSButton *)body.lastObject).bordered = NO;
+        ((NSButton *)body.lastObject).contentTintColor = rgb(C_LINE, 1);
+        ((NSButton *)body.lastObject).controlSize = NSControlSizeRegular;
+        break;
+    case SETUP:
+        title = @"Setting up the game";
+        self.bar = [LauncherBar new];
+        self.status = text(@"Checking the game files", 13, NSFontWeightMedium, C_TEXT);
+        [body addObject:self.bar];
+        [body addObject:self.status];
+        [body addObject:text(@"This happens once and takes several minutes. You can use your Mac in the meantime. If you quit, setup continues where it stopped.", 12, NSFontWeightRegular, C_HINT)];
+        [body addObject:[self folder_row]];
+        break;
+    case FAILED:
+        title = @"Setup didn't finish";
+        [body addObject:text(self.problem, 13, NSFontWeightMedium, C_WARN)];
+        [body addObject:[self row:self.details.length ? @[[self button:@"Try Again" action:@selector(retry:) main:YES], [self button:@"Copy Details" action:@selector(copy_details:) main:NO]]
+                                                      : @[[self button:@"Try Again" action:@selector(retry:) main:YES]]]];
+        [body addObject:[self folder_row]];
+        break;
+    case READY: {
+        title = @"Ready to play";
+        self.resolution = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+        self.resolution.accessibilityLabel = @"Resolution";
+        int w, h, sel = 2;
+        current_resolution(&w, &h);
+        for (int i = 0; i < NSIZES; i++) {
+            [self.resolution addItemWithTitle:[NSString stringWithFormat:@"%d × %d", sizes[i][0], sizes[i][1]]];
+            if (sizes[i][0] == w && sizes[i][1] == h) sel = i;
+        }
+        [self.resolution selectItemAtIndex:sel];
+        NSButton *play = [self button:@"Play" action:@selector(play:) main:YES];
+        [play.widthAnchor constraintEqualToConstant:TEXT_W].active = YES;
+        [body addObject:[self row:@[text(@"Resolution", 13, NSFontWeightRegular, C_TEXT), self.resolution]]];
+        [body addObject:play];
+        if (self.untested) [body addObject:text(@"This version of F.E.A.R. hasn't been tested with this app. If something doesn't work, please report it on GitHub.", 12, NSFontWeightRegular, C_WARN)];
+        [body addObject:text(@"More graphics options are in the game: Options > Performance > Advanced video card options > Mac. Connect a controller before you press Play.", 12, NSFontWeightRegular, C_HINT)];
+        [body addObject:[self folder_row]];
+        break; }
+    }
+    [v addObject:heading(title, 28, C_TEXT)];
+    [v addObjectsFromArray:body];
+    [self.content setViews:v inGravity:NSStackViewGravityTop];
+    [self.content setCustomSpacing:18 afterView:v[0]];
+    NSAccessibilityPostNotificationWithUserInfo(self.window, NSAccessibilityAnnouncementRequestedNotification, @{ NSAccessibilityAnnouncementKey: title });
+}
+- (NSView *)folder_row
+{
+    NSTextField *path = [NSTextField labelWithString:self.game.stringByAbbreviatingWithTildeInPath ?: @""];
+    path.font = [NSFont systemFontOfSize:11];
+    path.textColor = rgb(C_HINT, 1);
+    path.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    path.toolTip = self.game;
+    path.accessibilityLabel = [@"Game folder: " stringByAppendingString:self.game ?: @""];
+    [path setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSButton *change = [NSButton buttonWithTitle:@"Change…" target:self action:@selector(choose:)];
+    change.controlSize = NSControlSizeSmall;
+    change.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    NSStackView *r = [self row:@[path, change]];
+    [r.widthAnchor constraintLessThanOrEqualToConstant:TEXT_W].active = YES;
+    return r;
+}
+
+- (void)build
+{
+    NSRect frame = NSMakeRect(0, 0, WIN_W, WIN_H);
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:frame
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView
+        backing:NSBackingStoreBuffered defer:NO];
+    w.title = @"F.E.A.R.";
+    w.titleVisibility = NSWindowTitleHidden;
+    w.titlebarAppearsTransparent = YES;
+    w.movableByWindowBackground = YES;
+    w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    w.backgroundColor = rgb(C_GROUND, 1);
+    w.releasedWhenClosed = NO;
+    w.delegate = self;
+    self.window = w;
+    LauncherView *root = [[LauncherView alloc] initWithFrame:frame];
+    root.owner = self;
+    root.wantsLayer = YES;
+    [root registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    w.contentView = root;
+
+    /* the picture: 4:3 like the game's screens, moved to the right so its middle is beside the panel */
+    CGRect whole = NSRectToCGRect(frame), art = CGRectMake(150, -44, 920, 690);    /* without the light strip at the top */
+    self.drawn = [CALayer layer];
+    self.drawn.frame = whole;
+    CGImageRef img = gp_art_drawn_background((size_t)WIN_W * 2, (size_t)WIN_H * 2);
+    self.drawn.contents = (__bridge id)img;
+    CGImageRelease(img);
+    self.art = [CALayer layer];
+    self.art.frame = art;
+    self.art.opacity = 0;
+    CAGradientLayer *edge = [CAGradientLayer layer];
+    edge.frame = self.art.bounds;
+    edge.startPoint = CGPointMake(0, 0.5); edge.endPoint = CGPointMake(1, 0.5);
+    edge.colors = @[(id)NSColor.clearColor.CGColor, (id)NSColor.blackColor.CGColor];
+    edge.locations = @[@0, @0.3];
+    self.art.mask = edge;
+    [root.layer addSublayer:self.drawn];
+    [root.layer addSublayer:self.art];
+    CAGradientLayer *side = [CAGradientLayer layer], *foot = [CAGradientLayer layer];
+    side.frame = foot.frame = whole;
+    side.startPoint = CGPointMake(0, 0.5); side.endPoint = CGPointMake(1, 0.5);
+    side.colors = @[(id)rgb(C_GROUND, 1).CGColor, (id)rgb(C_GROUND, 0.95).CGColor, (id)rgb(C_GROUND, 0.0).CGColor];
+    side.locations = @[@0, @0.19, @0.62];
+    foot.startPoint = CGPointMake(0.5, 0); foot.endPoint = CGPointMake(0.5, 1);
+    foot.colors = @[(id)rgb(C_GROUND, 0.85).CGColor, (id)rgb(C_GROUND, 0).CGColor];
+    foot.locations = @[@0, @0.35];
+    [root.layer addSublayer:side];
+    [root.layer addSublayer:foot];
+    self.dropFrame = [CALayer layer];
+    self.dropFrame.frame = CGRectInset(whole, 8, 8);
+    self.dropFrame.borderColor = rgb(C_LINE, 1).CGColor;
+    self.dropFrame.borderWidth = 3;
+    self.dropFrame.cornerRadius = 10;
+    self.dropFrame.hidden = YES;
+    [root.layer addSublayer:self.dropFrame];
+
+    NSStackView *name = [NSStackView stackViewWithViews:@[heading(@"F.E.A.R.", 74, C_TEXT), heading(@"First Encounter Assault Recon", 17, C_HINT)]];
+    name.orientation = NSUserInterfaceLayoutOrientationVertical;
+    name.alignment = NSLayoutAttributeLeading;
+    name.spacing = 0;
+    name.translatesAutoresizingMaskIntoConstraints = NO;
+    self.drawnLogo = name;
+    self.logo = [NSImageView new];
+    self.logo.imageScaling = NSImageScaleProportionallyUpOrDown;
+    self.logo.imageAlignment = NSImageAlignLeft;
+    self.logo.alphaValue = 0;
+    self.logo.frame = NSMakeRect(28, WIN_H - 34 - 118, 400, 118);
+    self.logo.accessibilityLabel = @"F.E.A.R.";
+    [self.logo unregisterDraggedTypes];
+
+    self.panel = [NSView new];
+    self.panel.wantsLayer = YES;
+    self.panel.layer.backgroundColor = rgb(C_PANEL, 0.86).CGColor;
+    self.panel.layer.borderColor = rgb(C_LINE, 0.35).CGColor;
+    self.panel.layer.borderWidth = 1;
+    self.panel.layer.cornerRadius = 10;
+    self.panel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.content = [NSStackView new];
+    self.content.orientation = NSUserInterfaceLayoutOrientationVertical;
+    self.content.alignment = NSLayoutAttributeLeading;
+    self.content.spacing = 12;
+    self.content.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.panel addSubview:self.content];
+    [root addSubview:name];
+    [root addSubview:self.logo];
+    [root addSubview:self.panel];
+    [NSLayoutConstraint activateConstraints:@[
+        [name.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:34],
+        [name.topAnchor constraintEqualToAnchor:root.topAnchor constant:44],
+        [self.panel.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:32],
+        [self.panel.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-32],
+        [self.panel.widthAnchor constraintEqualToConstant:PANEL_W],
+        [self.content.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:PAD],
+        [self.content.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-PAD],
+        [self.content.topAnchor constraintEqualToAnchor:self.panel.topAnchor constant:18],
+        [self.content.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-18],
+    ]];
+}
+
+/* fade from our drawing to the game's own pictures */
+- (void)show_art
+{
+    NSString *game = self.game;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CGImageRef back = gp_art_game_background(game), logo = gp_art_game_logo(game);
+        NSImage *icon = gp_art_game_icon(game);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (icon) NSApp.applicationIconImage = icon;                 /* in the Dock while the app runs */
+            [CATransaction begin];
+            [CATransaction setAnimationDuration:NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : 0.9];
+            if (back) { self.art.contents = (__bridge id)back; self.art.opacity = 1; self.drawn.opacity = 0; }
+            [CATransaction commit];
+            if (logo) {
+                /* the game stretches its square textures to 4:3 */
+                NSSize s = NSMakeSize(CGImageGetWidth(logo) * 4.0 / 3.0, CGImageGetHeight(logo));
+                self.logo.imageScaling = NSImageScaleAxesIndependently;
+                self.logo.frame = NSMakeRect(24, WIN_H - 40 - 400 * s.height / s.width, 400, 400 * s.height / s.width);
+                self.logo.image = [[NSImage alloc] initWithCGImage:logo size:s];
+                self.logo.alphaValue = 1;
+                self.drawnLogo.hidden = YES;
+            }
+            CGImageRelease(back);
+            CGImageRelease(logo);
+        });
+    });
+}
+
+/* ---- the steps */
+- (IBAction)search:(id)sender
+{
+    (void)sender;
+    int run = ++self.run;
+    self.problem = nil;
+    [self show:SEARCHING];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *problem = nil, *game = find_game(&problem);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (run != self.run) return;
+            if (game) { [self found:game]; return; }
+            self.problem = problem;
+            [self show:NO_GAME];
+        });
+    });
+}
+- (void)use:(NSString *)path                            /* a folder the player chose or dropped */
+{
+    NSString *name = path.lastPathComponent.lowercaseString;
+    if (!is_dir(path) && [name hasPrefix:@"setup_"]) {
+        [self refuse:@"This is the game's installer, not the installed game. Install it first, then choose the folder it creates."];
+        return;
+    }
+    NSString *game = game_folder_from(path);
+    if (!game) { [self refuse:[NSString stringWithFormat:@"There is no FEAR.exe in “%@”.", path.lastPathComponent]]; return; }
+    NSString *problem = folder_problem(game, NULL);
+    if (problem) { [self refuse:problem]; return; }
+    if ([game isEqualToString:self.game] && (self.state == SETUP || self.state == READY)) return;
+    [self found:game];
+}
+/* a wrong choice does not disturb a setup or a game that is ready */
+- (void)refuse:(NSString *)problem
+{
+    if (self.state == SETUP || self.state == READY || self.state == FAILED) {
+        NSAlert *a = [NSAlert new];
+        a.messageText = @"That folder can't be used";
+        a.informativeText = problem;
+        [a beginSheetModalForWindow:self.window completionHandler:nil];
+        return;
+    }
+    self.run++;
+    self.problem = problem;
+    [self show:NO_GAME];
+}
+- (void)found:(NSString *)game
+{
+    [self stop_task];
+    int run = ++self.run;
+    self.game = game;
+    self.problem = nil;
+    [NSUserDefaults.standardUserDefaults setObject:game forKey:DEFAULTS_KEY];
+    [self show_art];
+    [self show:SETUP];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        bool ready = cache_is_valid(game), tested = true;
+        folder_problem(game, &tested);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (run != self.run) return;
+            self.untested = !tested;
+            if (ready) [self show:READY]; else [self convert];
+        });
+    });
+}
+- (void)stop_task
+{
+    if (self.task.isRunning) {
+        NSTask *t = self.task;
+        stop_tree(t.processIdentifier);
+        [t waitUntilExit];
+    }
+    self.task = nil;
+    if (self.awake) { [NSProcessInfo.processInfo endActivity:self.awake]; self.awake = nil; }
+}
+- (void)fail:(NSString *)problem details:(NSString *)details
+{
+    self.problem = problem;
+    self.details = details;
+    [self show:FAILED];
+}
+- (void)convert
+{
+    int run = self.run;
+    NSNumber *space = nil;
+    [[NSURL fileURLWithPath:support_dir()] getResourceValue:&space forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
+    if (space && space.longLongValue < SETUP_FREE_BYTES) {
+        [self fail:[NSString stringWithFormat:@"Setup needs %lld GB of free disk space for a while. Free some space and try again.", SETUP_FREE_BYTES >> 30] details:nil];
+        return;
+    }
+    self.bar.value = 0;
+    self.awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityIdleSystemSleepDisabled reason:@"Setting up the game"];
+    NSPipe *out = [NSPipe pipe];
+    NSTask *t = converter_task(@[self.game, cache_dir()], out);
+    NSMutableString *other = [NSMutableString string];             /* output that is not progress: error details */
+    NSMutableData *partial = [NSMutableData data];
+    __block double first = -1, last = 0;                           /* where and when the time estimate starts */
+    __block CFTimeInterval begun = 0;
+    void (^line_in)(NSString *) = ^(NSString *line) {
+        if (![line hasPrefix:@"PROGRESS "]) { [other appendFormat:@"%@\n", line]; return; }
+        NSScanner *s = [NSScanner scannerWithString:[line substringFromIndex:9]];
+        double p = 0;
+        if (![s scanDouble:&p]) return;
+        /* the conversion (from 0.1 on) runs at an even pace; what an earlier setup left done passes in a moment */
+        double now = CACurrentMediaTime();
+        if (p >= 0.1 && (first < 0 || (p > last && now - begun < 3))) { first = p; begun = now; }
+        last = p;
+        NSString *what = [[s.string substringFromIndex:s.scanLocation] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        double spent = now - begun;
+        if (first >= 0 && p - first > 0.05 && spent > 15 && p < 0.95) {
+            int minutes = (int)ceil(spent / (p - first) * (1 - p) / 60);
+            what = [what stringByAppendingFormat:minutes > 1 ? @" · about %d minutes left" : @" · about a minute left", minutes];
+        }
+        self.bar.value = p;
+        self.status.stringValue = what;
+    };
+    void (^finished)(void) = ^{
+        [t waitUntilExit];
+        if (run != self.run) return;
+        [self stop_task];
+        if (t.terminationStatus == 0) {
+            [self show:READY];
+            if (!NSApp.isActive) [NSApp requestUserAttention:NSInformationalRequest];
+            return;
+        }
+        NSString *tail = other.length > 6000 ? [other substringFromIndex:other.length - 6000] : other;
+        [self fail:@"Something went wrong while the game was converted. Try again; setup continues where it stopped. If it happens again, use Copy Details and report the problem on GitHub."
+           details:tail.length ? tail : @"The converter stopped without a message."];
+    };
+    out.fileHandleForReading.readabilityHandler = ^(NSFileHandle *h) {
+        NSData *data = h.availableData;
+        if (!data.length) { h.readabilityHandler = nil; dispatch_async(dispatch_get_main_queue(), finished); return; }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (run != self.run) return;
+            [partial appendData:data];
+            NSRange nl;
+            while ((nl = [partial rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, partial.length)]).location != NSNotFound) {
+                line_in([[NSString alloc] initWithData:[partial subdataWithRange:NSMakeRange(0, nl.location)] encoding:NSUTF8StringEncoding] ?: @"");
+                [partial replaceBytesInRange:NSMakeRange(0, nl.location + 1) withBytes:NULL length:0];
+            }
+        });
+    };
+    self.task = t;
+    NSError *err = nil;
+    if (![t launchAndReturnError:&err]) {
+        out.fileHandleForReading.readabilityHandler = nil;
+        self.task = nil;
+        [self stop_task];
+        [self fail:@"The converter in this app can't be started. Download the app again." details:err.localizedDescription];
+    }
+}
+
+/* ---- buttons */
+- (IBAction)choose:(id)sender
 {
     (void)sender;
     NSOpenPanel *p = [NSOpenPanel openPanel];
-    p.canChooseDirectories = YES; p.canChooseFiles = NO;
-    p.message = @"Choose your F.E.A.R. game folder (the one containing FEAR.exe).";
+    p.canChooseDirectories = YES; p.canChooseFiles = YES;
+    p.allowedContentTypes = @[UTTypeFolder, [UTType typeWithFilenameExtension:@"exe"]];
+    p.message = @"Choose your F.E.A.R. game folder (the folder with FEAR.exe in it).";
     p.prompt = @"Choose";
-    if ([p runModal] != NSModalResponseOK) return;
-    NSString *converter = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"converter"];
-    if (!folder_is_supported_game(converter, p.URL.path)) {
-        NSAlert *a = [NSAlert new];
-        a.messageText = @"This is not a supported copy of F.E.A.R.";
-        a.informativeText = @"The folder must contain FEAR.exe from the F.E.A.R. Platinum Collection (version 1.08) with its game files.";
-        [a runModal];
+    [p beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+        if (r != NSModalResponseOK || !p.URL) return;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self use:p.URL.path]; });
+    }];
+}
+- (IBAction)help:(id)sender
+{
+    (void)sender;
+    NSAlert *a = [NSAlert new];
+    a.messageText = @"Where do I get the game folder?";
+    a.informativeText = @"F.E.A.R. was only made for Windows, so this app needs the files of the Windows version you own.\n\n"
+        "1. Install F.E.A.R. on a Windows PC, or on this Mac with CrossOver. Any version works if its FEAR.exe has no copy protection. "
+        "The one from GOG.com has none; discs and Steam usually do.\n\n"
+        "2. From a PC, copy the whole game folder to this Mac. It is the folder with FEAR.exe in it. "
+        "With CrossOver, you don't need to copy anything: use Search Again.";
+    [a addButtonWithTitle:@"OK"];
+    [a beginSheetModalForWindow:self.window completionHandler:nil];
+}
+- (IBAction)retry:(id)sender { (void)sender; [self found:self.game]; }
+- (IBAction)copy_details:(id)sender
+{
+    (void)sender;
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:[self.details stringByReplacingOccurrencesOfString:NSHomeDirectory() withString:@"~"] forType:NSPasteboardTypeString];
+}
+- (IBAction)play:(id)sender
+{
+    (void)sender;
+    NSString *problem = folder_problem(self.game, NULL);            /* the folder may have moved while the window was open */
+    if (!has_game(self.game) || problem) {
+        self.problem = has_game(self.game) ? problem : @"The game folder is no longer there.";
+        [self show:NO_GAME];
         return;
     }
-    self.game = p.URL.path;
-    self.gamePath.stringValue = self.game;
-    self.playButton.enabled = YES;
+    write_resolution(sizes[self.resolution.indexOfSelectedItem][0], sizes[self.resolution.indexOfSelectedItem][1]);
+    self.play = YES;
+    [self wake];
 }
+/* the event loop of gp_launcher_prepare waits for the next event */
+- (void)wake
+{
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
+                                    windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender { (void)sender; self.quit = YES; [self wake]; return YES; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app { (void)app; self.run++; [self stop_task]; return NSTerminateNow; }
 @end
-
-static NSTextField *label(NSString *text, NSRect frame, BOOL bold)
-{
-    NSTextField *f = [NSTextField labelWithString:text];
-    f.frame = frame;
-    if (bold) f.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
-    return f;
-}
-
-/* shows the launcher; returns the chosen game folder when Play is pressed, exits when the window is closed */
-static NSString *run_launcher_window(NSString *found_game)
-{
-    LauncherController *c = [LauncherController new];
-    c.game = found_game;
-    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 360)
-                                              styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
-    w.title = APP_NAME;
-    NSView *v = w.contentView;
-    [v addSubview:label(@"F.E.A.R.", NSMakeRect(24, 314, 472, 26), YES)];
-    [v addSubview:label(@"Game folder", NSMakeRect(24, 284, 472, 18), NO)];
-    c.gamePath = [NSTextField labelWithString:found_game ?: @"F.E.A.R. was not found. Choose the folder that contains FEAR.exe."];
-    c.gamePath.frame = NSMakeRect(24, 262, 380, 18);
-    c.gamePath.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    c.gamePath.textColor = found_game ? NSColor.labelColor : NSColor.systemRedColor;
-    [v addSubview:c.gamePath];
-    NSButton *change = [NSButton buttonWithTitle:@"Change…" target:c action:@selector(changeGame:)];
-    change.frame = NSMakeRect(412, 256, 84, 28);
-    [v addSubview:change];
-
-    [v addSubview:label(@"Graphics", NSMakeRect(24, 224, 472, 18), YES)];
-    [v addSubview:label(@"Resolution", NSMakeRect(24, 196, 100, 18), NO)];
-    c.resolution = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(130, 190, 200, 28) pullsDown:NO];
-    static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}, {3840,2160} };
-    int cw, ch;
-    current_resolution(&cw, &ch);
-    NSInteger sel = 2;
-    for (int i = 0; i < 5; i++) {
-        [c.resolution addItemWithTitle:[NSString stringWithFormat:@"%d × %d", sizes[i][0], sizes[i][1]]];
-        if (sizes[i][0] == cw && sizes[i][1] == ch) sel = i;
-    }
-    [c.resolution selectItemAtIndex:sel];
-    [v addSubview:c.resolution];
-
-    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    NSTextField *more = label(@"MetalFX upscaling, HDR, SMAA, reflections, indirect light, bloom, shadows, ambient occlusion and tone mapping are in the game: Options > Performance > Advanced video card options > Mac.", NSMakeRect(24, 126, 472, 50), NO);
-    more.textColor = NSColor.secondaryLabelColor; more.lineBreakMode = NSLineBreakByWordWrapping;
-    [v addSubview:more];
-    NSTextField *note = label(@"Controller: plug in or pair an Xbox or PlayStation controller before you press Play. Its buttons are in gamepad.cfg.", NSMakeRect(24, 74, 472, 36), NO);
-    note.textColor = NSColor.secondaryLabelColor; note.lineBreakMode = NSLineBreakByWordWrapping;
-    [v addSubview:note];
-
-    c.playButton = [NSButton buttonWithTitle:@"Play" target:c action:@selector(playPressed:)];
-    c.playButton.frame = NSMakeRect(396, 24, 100, 32);
-    c.playButton.keyEquivalent = @"\r";
-    c.playButton.enabled = found_game != nil;
-    [v addSubview:c.playButton];
-    NSButton *quit = [NSButton buttonWithTitle:@"Quit" target:c action:@selector(quitPressed:)];
-    quit.frame = NSMakeRect(288, 24, 100, 32);
-    [v addSubview:quit];
-
-    [w center];
-    [w makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
-    c.window = w;
-    [NSApp runModalForWindow:w];
-    [w orderOut:nil];
-    if (!c.play || !c.game) exit(0);
-    [d setObject:c.game forKey:DEFAULTS_KEY];
-    write_resolution(sizes[c.resolution.indexOfSelectedItem][0], sizes[c.resolution.indexOfSelectedItem][1]);
-    return c.game;
-}
 
 void gp_launcher_prepare(char *game_out, size_t game_cap, char *cache_out, size_t cache_cap)
 {
     @autoreleasepool {
         gp_app_init();
-        NSString *converter = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"converter"];
-        if (![NSFileManager.defaultManager fileExistsAtPath:[converter stringByAppendingPathComponent:@"tools/convert.py"]])
+        if (!is_file([converter_dir() stringByAppendingPathComponent:@"tools/convert.py"]))
             alert_and_exit(@"Incomplete app", @"The converter is missing from this app. Run the runtime from a terminal with a cache and game folder, or rebuild the app.");
-        NSString *game = run_launcher_window(find_game(converter));
-        NSString *cache = [support_dir() stringByAppendingPathComponent:@"cache"];
-        if (!cache_is_valid(converter, game, cache)) {
-            convert_with_progress(converter, game, cache);
-        }
-        snprintf(game_out, game_cap, "%s", game.UTF8String);
-        snprintf(cache_out, cache_cap, "%s", cache.UTF8String);
+        LauncherController *c = [LauncherController new];
+        id<NSApplicationDelegate> before = NSApp.delegate;
+        NSApp.delegate = c;
+        NSMenu *bar = [NSMenu new], *app = [NSMenu new];
+        NSMenuItem *item = [NSMenuItem new];
+        [app addItemWithTitle:@"Quit F.E.A.R." action:@selector(terminate:) keyEquivalent:@"q"];
+        item.submenu = app;
+        [bar addItem:item];
+        NSMenu *menu_before = NSApp.mainMenu;
+        NSApp.mainMenu = bar;
+        [c build];
+        [c search:nil];
+        [c.window center];
+        [NSApp activateIgnoringOtherApps:YES];
+        [c.window makeKeyAndOrderFront:nil];
+        /* An event loop in the default mode, not a modal one: menu actions such as Quit come from the run loop. */
+        while (!c.play && !c.quit)
+            @autoreleasepool {
+                NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantFuture inMode:NSDefaultRunLoopMode dequeue:YES];
+                if (e && e.type != NSEventTypeApplicationDefined) [NSApp sendEvent:e];
+            }
+        [c.window orderOut:nil];
+        c.run++;
+        [c stop_task];
+        if (!c.play) exit(0);
+        NSApp.delegate = before;
+        NSApp.mainMenu = menu_before;
+        snprintf(game_out, game_cap, "%s", c.game.fileSystemRepresentation);
+        snprintf(cache_out, cache_cap, "%s", cache_dir().fileSystemRepresentation);
     }
 }

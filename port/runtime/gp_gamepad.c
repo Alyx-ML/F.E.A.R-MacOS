@@ -222,16 +222,20 @@ void gp_pad_engine_init(const char *cache)
     if (!f) gp_fatal("%s is missing: the converted game does not have the controller hooks; convert the game again", path);
     char name[64];
     unsigned addr;
-    bool client = false;
+    unsigned client = 0, find = 0;
     while (fscanf(f, "%63s %x", name, &addr) == 2) {
         if (!strcmp(name, "OnCommandOn")) addr_on_command_on = addr;
         else if (!strcmp(name, "OnCommandOff")) addr_on_command_off = addr;
         else if (!strcmp(name, "ShellVariable")) addr_shell_var = addr;
-        else if (!strcmp(name, "ClientVariable")) { gp_enh_set_client(addr); client = true; }
+        else if (!strcmp(name, "ClientVariable")) client = addr;
+        else if (!strcmp(name, "ClientFind")) find = addr;
     }
     fclose(f);
-    if (!addr_on_command_on || !addr_on_command_off || !addr_shell_var || !client) gp_fatal("%s is incomplete", path);
-    engine_ready = true;
+    /* a version of the game that the converter knows less about runs without what is missing (tools/hooks.py) */
+    if (client && find) gp_enh_set_client(client, find);
+    else gp_log("%s: no client interface: the Mac graphics options keep their defaults", path);
+    engine_ready = addr_on_command_on && addr_on_command_off && addr_shell_var;
+    if (!engine_ready) gp_log("%s: no command functions: controllers are not supported with this version", path);
 }
 
 static void engine_command(int id, bool on)

@@ -71,7 +71,8 @@ const char *gp_enh_default(int index, int *value)
    calls are of the client interface (ILTClient): GetConsoleVariable(name), GetConsoleVariableFloat(variable) and
    SetConsoleVariableFloat(name, value). */
 static gaddr addr_client;                                 /* the game's pointer to that interface; from the converter (hooks.txt) */
-void gp_enh_set_client(uint32_t address) { addr_client = address; }
+static uint32_t find_offset;                              /* differs between versions of the game (tools/hooks.py) */
+void gp_enh_set_client(uint32_t address, uint32_t find) { addr_client = address; find_offset = find; }
 static void read_variables(void)
 {
     static gaddr names;
@@ -82,7 +83,7 @@ static void read_variables(void)
         names = gp_heap_alloc(OPTIONS * 32, true);
         for (uint32_t i = 0; i < OPTIONS; i++) snprintf((char *)G(names + 32 * i), 32, "%s", option[i].variable);
     }
-    gaddr find = rd32(rd32(client) + 0x10c), value = rd32(rd32(client) + 0x114), set = rd32(rd32(client) + 0x118);
+    gaddr table = rd32(client) + find_offset, find = rd32(table), value = rd32(table + 8), set = rd32(table + 12);
     for (uint32_t i = 0; i < OPTIONS; i++) {
         uint32_t name = names + 32 * i, var = gp_call_guest_this(t, find, client, 1, &name);
         if (!var) continue;

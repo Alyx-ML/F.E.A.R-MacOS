@@ -101,6 +101,9 @@ def _compile_jobs():
 COMPILE_JOBS = _compile_jobs()
 
 
+part_done = None        # convert.py sets this: called with (parts compiled, parts) for the launcher's progress bar
+
+
 def compile_unit(w, unit, reuse_ir=False):
     if not (reuse_ir and os.path.exists(os.path.join(w, 'unit.ll'))):
         run([LLASM, '-m64', '-ptrofs', '-O', '-guest-code-map', 'code-map.csv', '-guest-unit', unit,
@@ -126,8 +129,12 @@ def compile_unit(w, unit, reuse_ir=False):
         run([os.path.join(LLVM_BIN, 'llc'), '-O2', f'-mtriple={TARGET}', '-filetype=obj', base + '.bc', '-o', base + '.o'], w, log)
         os.remove(base + '.bc')
         return os.path.relpath(base + '.o', w)
+    objs = []
     with cf.ThreadPoolExecutor(max_workers=COMPILE_JOBS) as ex:
-        objs = list(ex.map(one, inputs))
+        for o in ex.map(one, inputs):
+            objs.append(o)
+            if part_done:
+                part_done(len(objs), len(inputs))
     with open(os.path.join(w, 'unit.objs'), 'w') as f:        # the final link reads this list (Apple-free lld has no partial link)
         f.write('\n'.join(objs) + '\n')
 

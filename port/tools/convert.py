@@ -4,9 +4,9 @@
 usage: convert.py <game dir> <cache dir>          convert (resumable), then write the cache manifest
        convert.py --check <game dir> <cache dir>  exit 0 when the cache matches this game and this converter
        convert.py --identity <game dir>           print the game identity string
-       convert.py --supported <game dir>          exit 0 when the folder holds the supported version of the game
+       convert.py --inspect <game dir>            print OK tested, OK untested or NO <reason> (gamecheck.py)
 
-Pipeline: prepare (pin, extract, rebase) -> recover (per module) -> bind imports -> translate (SRW -> LLasm ->
+Pipeline: prepare (check, extract, rebase) -> recover (per module) -> bind imports -> translate (SRW -> LLasm ->
 LLVM IR -> ARM64 object per module) -> link one guest.dylib -> options menu archive (options.py). Nothing here executes guest code.
 Progress is printed as "PROGRESS <0..1> <message>" lines. Uses the LLVM tools in ROOT/toolchain (nothing from Xcode is needed).
 """
@@ -22,10 +22,6 @@ LLVM = os.path.join(ROOT, 'toolchain', 'llvm')
 LLD = os.path.join(LLVM, 'bin', 'ld64.lld')
 LIBSYSTEM_STUB = os.path.join(HERE, 'stub')       # our own empty libSystem.tbd: the link needs the load command, not the symbols
 TARGET = 'arm64-apple-macos26'
-# files whose identity decides whether a cache is still valid (the archive holds GameClient/GameServer/ClientFx)
-IDENTITY_FILES = ['FEAR.exe', 'EngineServer.dll', 'GameDatabase.dll', 'StringEditRuntime.dll', 'LTMemory.dll',
-                  'SndDrv.dll', 'msvcr71.dll', 'msvcp71.dll', 'binkw32.dll']
-IDENTITY_SIZED = ['FEARE_8.Arch00']
 
 
 def progress(fraction, text):
@@ -41,14 +37,19 @@ def sha256_file(path):
 
 
 def game_identity(game):
+    """Decides whether a cache is still valid: the program files, and names and sizes of the archives (they hold
+    GameClient, GameServer, ClientFx and the options menu)."""
+    import gamecheck
     h = hashlib.sha256()
-    for name in IDENTITY_FILES:
+    for name in gamecheck.IN_FOLDER:
         p = os.path.join(game, name)
         if not os.path.isfile(p):
             raise SystemExit(f'{game}: {name} not found; choose the F.E.A.R. game folder')
         h.update(f'{name}:{sha256_file(p)}\n'.encode())
-    for name in IDENTITY_SIZED:
+    for name in gamecheck.archives(game):
         p = os.path.join(game, name)
+        if os.path.isdir(p):
+            continue
         if not os.path.isfile(p):
             raise SystemExit(f'{game}: {name} not found; choose the F.E.A.R. game folder')
         h.update(f'{name}:{os.path.getsize(p)}\n'.encode())
@@ -74,15 +75,6 @@ def converter_id():
     return h.hexdigest()
 
 
-def supported(game):
-    """Cheap check for the launcher's folder search: the files exist and FEAR.exe is the exact version we convert."""
-    pins = json.load(open(os.path.join(HERE, 'module_hashes.json')))
-    exe = os.path.join(game, 'FEAR.exe')
-    if not all(os.path.isfile(os.path.join(game, n)) for n in IDENTITY_FILES + IDENTITY_SIZED):
-        return False
-    return sha256_file(exe) == pins['FEAR.exe']
-
-
 def manifest_path(cache):
     return os.path.join(cache, 'manifest.json')
 
@@ -93,7 +85,7 @@ def cache_valid(game, cache):
     except (OSError, ValueError):
         return False
     return (m.get('converter') == converter_id() and m.get('game') == game_identity(game)
-            and all(os.path.isfile(os.path.join(cache, f)) for f in ('guest.dylib', 'FEARMac.Arch00')))
+            and all(os.path.isfile(os.path.join(cache, f)) for f in ('guest.dylib',) + (('FEARMac.Arch00',) if m.get('options') else ())))
 
 
 def run(cmd, log, cwd=None, env=None):
@@ -148,7 +140,7 @@ def convert(game, cache):
         if not os.path.exists(os.path.join(d, 'recover.json')):
             run([py, os.path.join(HERE, 'recover.py'), os.path.join(d, name + '.analysis.pe'), d],
                 os.path.join(d, 'recover.log'), env=env)
-        progress(0.02 + 0.08 * (i + 1) / len(names), f'Analysing the game code ({name})')
+        progress(0.02 + 0.08 * (i + 1) / len(names), 'Analysing the game code')
     if not os.path.exists(os.path.join(modules, 'imports.json')):
         run([py, os.path.join(HERE, 'bind_imports.py'), modules], os.path.join(work, 'bind.log'), env=env)
 
@@ -159,7 +151,7 @@ def convert(game, cache):
     translate.TARGET = TARGET
     total = sum(manifest[n]['size'] for n in names)
     done = 0
-    progress(0.10, 'Preparing the system call layer')
+    progress(0.10, 'Converting the game code')
     if not os.path.exists(os.path.join(units, 'imports', 'unit.objs')):
         translate.translate_imports(modules, units)
     for name in names:
@@ -168,7 +160,10 @@ def convert(game, cache):
         if os.path.exists(os.path.join(w, '.done')):
             done += manifest[name]['size']
             continue
-        progress(0.10 + 0.85 * done / total, f'Converting {name} (this happens once)')
+        start = 0.10 + 0.85 * done / total
+        progress(start, 'Converting the game code')
+        # the steps before the compiler take about a fifth of a module's time
+        translate.part_done = lambda n, parts: progress(start + share * (0.2 + 0.8 * n / parts), 'Converting the game code')
         shutil.rmtree(w, ignore_errors=True)
         translate.translate_module(modules, units, name)
         for junk in ('unit.ll', 'unit.llasm', 'unit.srw.llasm', 'split') + tuple(f for f in os.listdir(w) if f.endswith('.llinc')):
@@ -176,9 +171,9 @@ def convert(game, cache):
             shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else (os.path.exists(p) and os.remove(p))
         open(os.path.join(w, '.done'), 'w').close()
         done += manifest[name]['size']
-        progress(0.10 + 0.85 * done / total, f'Converted {name}')
+        progress(0.10 + 0.85 * done / total, 'Converting the game code')
 
-    progress(0.95, 'Linking')
+    progress(0.95, 'Finishing')
     objs = []
     for u in sorted(os.listdir(units)):
         lst = os.path.join(units, u, 'unit.objs')
@@ -198,9 +193,17 @@ def convert(game, cache):
         d = os.path.join(modules, os.path.splitext(name)[0])
         shutil.copy(os.path.join(d, name + '.bound.pe'), images)
     import options                                          # the Mac graphics options for the game's own menu
-    options.build(game, os.path.join(cache, 'FEARMac.Arch00'))
+    archive = os.path.join(cache, 'FEARMac.Arch00')
+    try:
+        options.build(game, archive)
+        has_options = True
+    except SystemExit as e:                                 # another version's database: the game works without the added options
+        print(f'the graphics options were not added: {e}', flush=True)
+        has_options = False
+        if os.path.exists(archive):
+            os.remove(archive)
     shutil.rmtree(work)                                     # intermediates are not needed to run
-    json.dump({'converter': cid, 'game': ident, 'created': time.time(), 'modules': names}, open(manifest_path(cache), 'w'), indent=1)
+    json.dump({'converter': cid, 'game': ident, 'created': time.time(), 'modules': names, 'options': has_options}, open(manifest_path(cache), 'w'), indent=1)
     progress(1.0, 'Done')
 
 
@@ -208,8 +211,11 @@ def main():
     args = sys.argv[1:]
     if args[:1] == ['--identity'] and len(args) == 2:
         print(game_identity(args[1]))
-    elif args[:1] == ['--supported'] and len(args) == 2:
-        sys.exit(0 if supported(args[1]) else 1)
+    elif args[:1] == ['--inspect'] and len(args) == 2:
+        import gamecheck
+        ok, text = gamecheck.inspect(args[1])
+        print('OK' if ok else 'NO', text)
+        sys.exit(0 if ok else 1)
     elif args[:1] == ['--check'] and len(args) == 3:
         sys.exit(0 if cache_valid(args[1], args[2]) else 1)
     elif len(args) == 2 and not args[0].startswith('--'):

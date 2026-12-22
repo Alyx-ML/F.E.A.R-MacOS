@@ -20,7 +20,7 @@ chmod u+w "$APP/Contents/Frameworks/libSDL3.0.dylib"
 install_name_tool -id @rpath/libSDL3.0.dylib "$APP/Contents/Frameworks/libSDL3.0.dylib"
 install_name_tool -change /opt/homebrew/opt/sdl3/lib/libSDL3.0.dylib @rpath/libSDL3.0.dylib "$APP/Contents/MacOS/FEARNative"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/FEARNative"
-cp "$PORT"/tools/{convert,prepare,recover,bind_imports,translate,ltar,hooks,splitir,options}.py "$PORT/tools/module_hashes.json" "$CONV/tools/"
+cp "$PORT"/tools/{convert,prepare,recover,bind_imports,translate,ltar,gamecheck,hooks,splitir,options}.py "$PORT/tools/module_hashes.json" "$CONV/tools/"
 cp -R "$PORT/tools/stub" "$CONV/tools/stub"
 "$PORT/tools/make_toolchain.sh" "$CONV/toolchain"
 cp "$PORT/build/srw/srw" "$CONV/build/srw/srw"
@@ -29,6 +29,12 @@ cp "$PORT"/runtime/llasm/*.llinc "$CONV/runtime/llasm/"
 cp "$PORT"/third_party/SR/SR/llasm-support/*.llinc "$PORT"/third_party/SR/SR/llasm-support/*.h "$CONV/third_party/SR/SR/llasm-support/"
 cp -R "$PORT/.pydeps/capstone" "$PORT/.pydeps/ordlookup" "$PORT/.pydeps/pefile.py" "$PORT/.pydeps/peutils.py" "$CONV/pydeps/"
 find "$CONV" -name __pycache__ -prune -exec rm -rf {} +
+
+# the app icon is our own drawing; the game's art is only ever read from the player's copy (gp_launcher_art.m)
+/usr/bin/clang -fobjc-arc -O2 -framework AppKit "$PORT/tools/make_icon.m" -o "$PORT/build/make_icon"
+rm -rf "$PORT/build/AppIcon.iconset"
+"$PORT/build/make_icon" "$PORT/build/AppIcon.iconset"
+iconutil -c icns "$PORT/build/AppIcon.iconset" -o "$RES/AppIcon.icns"
 
 # licences of the bundled third-party code
 mkdir -p "$RES/licenses"
@@ -56,10 +62,15 @@ cat > "$APP/Contents/Info.plist" <<'P'
  <key>CFBundleDisplayName</key><string>FEAR Native</string>
  <key>CFBundleIdentifier</key><string>local.gameport.fear</string>
  <key>CFBundleExecutable</key><string>FEARNative</string>
+ <key>CFBundleIconFile</key><string>AppIcon</string>
  <key>CFBundlePackageType</key><string>APPL</string>
  <key>CFBundleShortVersionString</key><string>0.1</string>
  <key>CFBundleVersion</key><string>1</string>
  <key>LSMinimumSystemVersion</key><string>26.0</string>
+ <key>NSDownloadsFolderUsageDescription</key><string>To look for your F.E.A.R. game folder.</string>
+ <key>NSDesktopFolderUsageDescription</key><string>To look for your F.E.A.R. game folder.</string>
+ <key>NSDocumentsFolderUsageDescription</key><string>To look for your F.E.A.R. game folder.</string>
+ <key>NSRemovableVolumesUsageDescription</key><string>To look for your F.E.A.R. game folder.</string>
  <key>NSHighResolutionCapable</key><true/>
  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
  <key>LSApplicationCategoryType</key><string>public.app-category.games</string>

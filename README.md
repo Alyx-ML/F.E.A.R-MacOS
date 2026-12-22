@@ -7,20 +7,63 @@ runtime provides the Windows, Direct3D 9 (drawn with Metal 4), DirectSound and D
 You need an Apple silicon Mac running macOS 26 or later, and your own copy of the game. This download contains no
 game files and no code derived from the game.
 
-## Use
+## Install
 
-1. Download `FEAR-Native-macOS-ARM64.zip` from the Releases page and unzip it.
-2. Open **FEAR Native.app**. It looks for your F.E.A.R. folder and shows it in the launcher. Use **Change…** if it
-   picked the wrong one or found none. The folder is the installed game (it contains `FEAR.exe` and the `.Arch00` files).
-3. Choose a resolution, then press **Play**.
+You need your own Windows copy of F.E.A.R., any version, whose `FEAR.exe` has **no copy protection**. The GOG version has
+none and is the one the port is tested with. See [Supported copies](#supported-copies).
 
-The first launch converts the game on your Mac. This takes about 6 minutes, uses several GB of memory and about
-90 MB of disk space, and needs nothing installed. Later launches start straight away. The result is stored in
-`~/Library/Application Support/FEAR Native/` and is rebuilt automatically if the game files or the app change.
-Your game folder is not modified.
+1. **Get your game folder onto the Mac.** This is the folder that has `FEAR.exe` in it. You can keep it anywhere, for
+   example in Downloads. If you don't have it yet, see [Where to get the game folder](#where-to-get-the-game-folder).
+2. **Download the app.** Get `FEAR-Native-macOS-ARM64.dmg` from the
+   [latest release](https://github.com/Alyx-ML/F.E.A.R-MacOS/releases/latest), open it, and drag **FEAR Native** onto
+   **Applications**.
+3. **Open the app and allow it once.** The first time, macOS says it can't check the app, because it isn't registered
+   with Apple:
+   - Click **Done** in that message (not Move to Trash).
+   - Open **System Settings > Privacy & Security** and scroll down to the message about FEAR Native.
+   - Click **Open Anyway** and confirm.
+4. **Wait for the setup, then press Play.** The launcher finds your game folder and sets the game up by itself. This takes
+   about 6 minutes on an M4 Pro, longer on a slower Mac, and happens only once.
 
-Downloaded apps with an ad-hoc signature need approval the first time: open System Settings > Privacy & Security and
-choose Open Anyway. The app is not notarized.
+From then on, open the app and press **Play**.
+
+### If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| "Where is F.E.A.R.?" | Drag your game folder onto the launcher window. |
+| "FEAR.exe has copy protection" | This copy can't be converted. See [Supported copies](#supported-copies). |
+| "This version of F.E.A.R. hasn't been tested" | You can play. Please report what doesn't work in a [new issue](https://github.com/Alyx-ML/F.E.A.R-MacOS/issues/new). |
+| "This copy of the game is incomplete" | Some files were not copied. Copy the whole game folder again. |
+| "Setup didn't finish" | Press **Try Again**. If it fails again, press **Copy Details** and paste them into a [new issue](https://github.com/Alyx-ML/F.E.A.R-MacOS/issues/new). |
+| macOS asks to let the app into Downloads, Desktop or Documents | Allow it. The app only looks for your game folder there. |
+
+### Where to get the game folder
+
+F.E.A.R. was only made for Windows, so its installer doesn't run on a Mac by itself. Use one of these:
+
+- **A Windows PC:** install the game there, then copy the whole game folder to your Mac with a USB drive or over the
+  network. For the GOG version, the folder is usually `C:\GOG Games\F.E.A.R. Platinum Collection`.
+- **CrossOver or Wine on your Mac:** install the game with it. You don't have to copy anything: the launcher also looks in
+  CrossOver's and Wine's drives.
+
+The expansions (`FEARXP` and `FEARXP2`) are not used. You can leave those two folders out to save about 9 GB.
+
+### Supported copies
+
+| Copy | Works? |
+|---|---|
+| GOG (F.E.A.R. Platinum Collection, 1.08) | Yes. This is the tested version. |
+| Any other version or language without copy protection | Accepted, but not tested. The launcher tells you so. |
+| Copies with SecuROM, SafeDisc or Steam protection on `FEAR.exe` | No. The protection encrypts the program, so there is no readable code to convert. The launcher detects this and tells you. |
+
+Many disc and Steam copies are protected. The launcher checks your copy first and never changes it, so you can just try it.
+
+### What the setup does
+
+The setup converts the game's code for your Mac's processor. It needs 2 GB of free disk space while it runs and keeps about
+90 MB in `~/Library/Application Support/FEAR Native/`. Nothing else has to be installed, and your game folder is not
+changed. If you quit during the setup, it continues where it stopped. It runs again by itself after an update of the app.
 
 ## Graphics options
 
@@ -57,8 +100,8 @@ to the default settings.
 
 ## Supported
 
-- One exact build of the game: `FEAR.exe` must match the SHA-256 in `port/tools/module_hashes.json`. Other builds
-  are refused with a message rather than converted wrongly. Steam, retail and Platinum Collection copies may differ.
+- The original game, in any version without copy protection (see [Supported copies](#supported-copies)). The expansions are
+  not supported.
 - Single-player only.
 - Keyboard and mouse. Xbox and PlayStation controllers work (SDL3); bindings are in `gamepad.cfg`.
 - 16:9 is preserved with black bars when the window has a different shape.
@@ -85,7 +128,7 @@ Needs Xcode (macOS 26+ SDK), Homebrew `llvm`, `lld`, `sdl3`, a standalone CPytho
     tools/package.sh
 
 This builds the SR recompiler, `llasm`, the runtime and the bundled converter toolchain, and writes
-`port/dist/FEAR Native.app` (ad-hoc signed). `tools/build_dev.sh` builds only the runtime for development.
+`port/dist/FEAR Native.app` (ad-hoc signed). `tools/make_dmg.sh` then makes the disk image in `release/`. `tools/build_dev.sh` builds only the runtime for development.
 
 ## Credits and licences
 

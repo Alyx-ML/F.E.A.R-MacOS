@@ -79,23 +79,10 @@ T_FLOAT, T_INT, T_STRING, T_VECTOR2, T_LINK, T_STRUCT = 2, 3, 4, 6, 9, 10
 
 
 def newest(game, wanted):
-    """The file the engine would use: the last archive of default.archcfg that holds it."""
-    cfg = next(f for f in os.listdir(game) if f.lower() == 'default.archcfg')
-    found = None
-    for line in open(os.path.join(game, cfg), encoding='latin1'):
-        name = line.strip()
-        path = os.path.join(game, name)
-        if not name or name.startswith(';') or not os.path.isfile(path):
-            continue
-        f, entries = ltar.read(path)
-        for e in entries:
-            if e[0].lower() == wanted:
-                found = (path, e)
-        f.close()
+    found = ltar.newest(game, wanted)
     if not found:
         raise SystemExit(f'options menu: {wanted} is not in the game archives')
-    f, _ = ltar.read(found[0])
-    return found[1][0], ltar.data(f, found[1])
+    return found
 
 
 # ------------------------------------------------------------------ game database ("GADB" version 3)

@@ -7,11 +7,13 @@ conversion time: it finds the functions in the player's GameClient.dll with thos
 at the start of the two functions that report input, so the runtime can supply controller input. It also writes the
 addresses of the game's OnCommandOn/OnCommandOff and the game-shell pointer for the runtime.
 
-Nothing here executes guest code. A signature that does not match exactly once stops the conversion loudly.
+The signatures match GameClient.dll of every patch from 1.00 to 1.08. A version without a match is converted without
+that hook: the game runs, but without controller support or without the Mac options.
+Nothing here executes guest code.
 """
 import os, re, struct, sys
 
-# EchoPatch src/Client/ClientPatch.cpp signatures (game version 1.08)
+# EchoPatch src/Client/ClientPatch.cpp signatures
 SIG_SHELL = 'C1 F8 02 C1 E0 05 2B C2 8B CB BA 01 00 00 00 D3 E2 8B CD 03 C3 50 85 11'
 SIG_EXTREMAL = '83 EC 08 56 57 8B F9 8B 77 04 3B 77 08 C7 44 24 08 00 00 00 00'
 SIG_IS_COMMAND_ON = '8B D1 8A 42 4C 84 C0 56 74 58'
@@ -22,8 +24,8 @@ def scan(image, base, name, sig):
     pat = b''.join(re.escape(bytes.fromhex(t)) if t != '??' else b'.' for t in sig.split())
     hits = [m.start() for m in re.finditer(pat, image, re.S)]
     if len(hits) != 1:
-        raise SystemExit(f'controller hooks: signature for {name} matched {len(hits)} times (expected 1); '
-                         f'this GameClient.dll is not the supported version')
+        print(f'controller hooks: signature for {name} matched {len(hits)} times (expected 1)', flush=True)
+        return None, None
     return base + hits[0], hits[0]
 
 
@@ -36,22 +38,27 @@ def locate(pe_path):
     base = pe.OPTIONAL_HEADER.ImageBase
     image = pe.get_memory_mapped_image()
     # the engine's client interface (console variables, for the Mac graphics options): GetConsoleVariable("MouseSensitivityMin")
-    # is mov ecx,[client]; ...; mov edx,[ecx]; push name; mov edi,ecx; call [edx+0x10c]
+    # is mov ecx,[client]; ...; mov edx,[ecx]; push name; mov edi,ecx; call [edx+0x10c]. The offset is 0xf4 before 1.02; the
+    # functions to read and to set a variable follow 8 and 12 bytes later in every version
     name = image.find(b'\0MouseSensitivityMin\0') + 1
-    push = b'\x8b\x11\x68' + struct.pack('<I', base + name) + bytes.fromhex('8BF9FF920C010000')
-    loads = {image[m.start(1):m.end(1)] for m in re.finditer(rb'\x8b\x0d(.{4})(?:(?!\x8b\x0d).){0,40}' + re.escape(push), image, re.S)}
-    if not name or len(loads) != 1:
-        raise SystemExit('graphics options: the client interface was not found; this GameClient.dll is not the supported version')
+    push = b'\x8b\x11\x68' + struct.pack('<I', base + name) + bytes.fromhex('8BF9FF92')
+    loads = {m.groups() for m in re.finditer(rb'\x8b\x0d(.{4})(?:(?!\x8b\x0d).){0,40}' + re.escape(push) + b'(.{4})', image, re.S)}
+    client = [struct.unpack('<I', x)[0] for x in loads.pop()] if name and len(loads) == 1 else (None, None)
+    if not client[0]:
+        print('graphics options: the client interface was not found', flush=True)
     shell, off = scan(image, base, 'pGameClientShell', SIG_SHELL)
     rel = lambda o: struct.unpack_from('<i', image, off + o)[0]
+    if shell is None:
+        rel = lambda o: 0
     return {
         'IsCommandOn': scan(image, base, 'IsCommandOn', SIG_IS_COMMAND_ON)[0],
         'GetExtremalCommandValue': scan(image, base, 'GetExtremalCommandValue', SIG_EXTREMAL)[0],
         'UseCursor': scan(image, base, 'UseCursor', SIG_USE_CURSOR)[0],
-        'OnCommandOn': (shell + rel(0x21) + 0x25) & 0xffffffff,
-        'OnCommandOff': (shell + rel(0x28) + 0x2c) & 0xffffffff,
-        'ShellVariable': struct.unpack_from('<I', image, off + 0x1a)[0],      # global that holds the shell pointer
-        'ClientVariable': struct.unpack('<I', loads.pop())[0],                # global that holds the client interface pointer
+        'OnCommandOn': shell and (shell + rel(0x21) + 0x25) & 0xffffffff,
+        'OnCommandOff': shell and (shell + rel(0x28) + 0x2c) & 0xffffffff,
+        'ShellVariable': shell and struct.unpack_from('<I', image, off + 0x1a)[0],      # global that holds the shell pointer
+        'ClientVariable': client[0],                                            # global that holds the client interface pointer
+        'ClientFind': client[1],                                                # offset of GetConsoleVariable in its vtable
     }
 
 
@@ -110,6 +117,7 @@ def apply(work_dir, pe_path, hooks_out):
     """Insert the hooks into the module's code segments and write the addresses for the runtime."""
     a = locate(pe_path)
     targets = {a['IsCommandOn']: IS_COMMAND_ON, a['GetExtremalCommandValue']: EXTREMAL, a['UseCursor']: USE_CURSOR}
+    targets.pop(None, None)                                 # functions that were not found
     done = set()
     for seg in sorted(f for f in os.listdir(work_dir) if re.fullmatch(r'seg\d+_code\.llinc', f)):
         path = os.path.join(work_dir, seg)
@@ -124,11 +132,12 @@ def apply(work_dir, pe_path, hooks_out):
     if done != set(targets):
         raise SystemExit(f'controller hooks: functions {[hex(x) for x in set(targets) - done]} were not found in the converted code')
     with open(hooks_out, 'w') as f:
-        for k in ('OnCommandOn', 'OnCommandOff', 'ShellVariable', 'ClientVariable'):
-            f.write(f'{k} {a[k]:08x}\n')
+        for k in ('OnCommandOn', 'OnCommandOff', 'ShellVariable', 'ClientVariable', 'ClientFind'):
+            if a[k]:
+                f.write(f'{k} {a[k]:08x}\n')
     return a
 
 
 if __name__ == '__main__':
     for k, v in locate(sys.argv[1]).items():
-        print(f'{k} {v:08x}')
+        print(k, f'{v:08x}' if v else '-')
