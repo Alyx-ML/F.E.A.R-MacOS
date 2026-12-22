@@ -138,13 +138,11 @@ The game's own automatic detection is switched off: it took every Mac for a slow
 
 ## Known problems
 
-- Looping stereo sound (mostly ambience and music) is muted by default because it played with background distortion.
-  The cause is not found yet.
 - The aim assist has not been played with yet, only checked against the game's code and data.
 - Separate button for Activate (doors, items) is not mapped on the controller.
 - Not tested on a Mac without Xcode; tested on one Mac only.
 - MetalFX and HDR have had little checking on real displays.
-- The flashlight casts no shadows in this game, so its beam has none either.
+- The beam of the flashlight shows shadows only while Flashlight Shadows are on.
 - Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion,
   screen-space reflections, indirect light or volumetric light.
 - Screen-space reflections and indirect light only know what is on the screen: reflections fade out towards its edges, and

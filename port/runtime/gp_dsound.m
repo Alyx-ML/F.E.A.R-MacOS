@@ -182,7 +182,7 @@ static void spatialise(const dsbuf *b, float *gl, float *gr, double *pitch)
 
 /* Debug A/B: kill -USR2 <pid> steps through modes so a listener can find which sound layer causes an artefact.
    0 normal, 1 no reverb send, 2 no 3D positioning/Doppler, 3 mute looping mono, 4 mute looping stereo, 5 mute one-shots */
-static volatile int ds_mode = 4;   /* default: looping stereo muted (fixes the warble); F12 steps modes when GP_AUDIO_AB is set */
+static volatile int ds_mode = 0;   /* F12 steps modes when GP_AUDIO_AB is set */
 static volatile sig_atomic_t ds_mode_step;
 static void ds_usr2(int sig) { (void)sig; ds_mode_step = 1; }
 /* F12 in the game window (see gp_window.m): steps the mode now and returns its description for the window title */

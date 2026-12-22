@@ -149,8 +149,10 @@ static uint32_t acmFormatSuggest_(gp_thread *t)
 typedef struct {
     wfx_t src, dst;
     AudioConverterRef mp3;
-    /* MP3: complete frames handed to the converter */
-    const uint8_t *in; uint32_t in_len, in_used;
+    /* MP3: the caller cuts its data anywhere, also inside a frame. Like the codec of Windows this one takes all of it and
+       keeps what does not make a whole frame, or did not fit into the output, for the next call. */
+    uint8_t *in; uint32_t in_len, in_used, in_cap;
+    uint8_t frame[1500];                             /* the frame at the converter, which may read it until it asks for the next */
     AudioStreamPacketDescription pkt;
     bool eos;
     uint32_t skipped, converted_in, converted_out;   /* diagnostics: bytes dropped while resyncing, totals */
@@ -185,7 +187,9 @@ static OSStatus mp3_input(AudioConverterRef c, UInt32 *packets, AudioBufferList 
     while (s->in_used + 4 <= s->in_len && !mp3_frame_len(s->in + s->in_used, &samples)) { s->in_used++; s->skipped++; }
     uint32_t len = s->in_used + 4 <= s->in_len ? mp3_frame_len(s->in + s->in_used, &samples) : 0;
     if (!len || s->in_used + len > s->in_len) { *packets = 0; data->mBuffers[0].mDataByteSize = 0; return 1; }   /* need more input */
-    data->mBuffers[0].mData = (void *)(s->in + s->in_used);
+    if (len > sizeof s->frame) { s->in_used++; s->skipped++; *packets = 0; data->mBuffers[0].mDataByteSize = 0; return 1; }
+    memcpy(s->frame, s->in + s->in_used, len);
+    data->mBuffers[0].mData = s->frame;
     data->mBuffers[0].mDataByteSize = len;
     s->pkt = (AudioStreamPacketDescription){ 0, 0, len };
     if (desc) *desc = &s->pkt;
@@ -228,6 +232,7 @@ static uint32_t acmStreamClose_(gp_thread *t)
     stream *s = stream_of(A(0));
     if (!s) return MMSYSERR_INVALHANDLE;
     if (s->mp3) AudioConverterDispose(s->mp3);
+    free(s->in);
     streams[(A(0) - 0x000A1000u) / 4] = NULL;
     free(s);
     return MMSYSERR_NOERROR;
@@ -287,6 +292,7 @@ static uint32_t acmStreamConvert_(gp_thread *t)
     if (s->src.tag == TAG_MP3) {
         if (A(2) & 0x10) {
             AudioConverterReset(s->mp3);                       /* ACM_STREAMCONVERTF_START */
+            s->in_len = 0;
             if (getenv("GP_TRACE_ACM")) {
                 uint32_t o = 0, sm;
                 while (o + 4 <= slen && !mp3_frame_len(src + o, &sm)) o++;
@@ -300,13 +306,21 @@ static uint32_t acmStreamConvert_(gp_thread *t)
                 } else gp_log("MP3 stream start: no frame header in the first %u bytes", slen);
             }
         }
-        s->in = src; s->in_len = slen; s->in_used = 0;
+        if (s->in_len + slen > s->in_cap) {
+            s->in_cap = (s->in_len + slen) * 2;
+            s->in = realloc(s->in, s->in_cap);
+            if (!s->in) gp_fatal("out of memory for MP3 data");
+        }
+        memcpy(s->in + s->in_len, src, slen);
+        s->in_len += slen; s->in_used = 0;
         UInt32 frames = dlen / s->dst.block;
         AudioBufferList out = { 1, { { s->dst.ch, dlen, dst } } };
         OSStatus e = AudioConverterFillComplexBuffer(s->mp3, mp3_input, s, &frames, &out, NULL);
         if (e != noErr && e != 1) gp_log("MP3 decode error %d", (int)e);
         made = frames * s->dst.block;
-        used = s->in_used;
+        s->in_len -= s->in_used;
+        memmove(s->in, s->in + s->in_used, s->in_len);
+        used = slen;
         s->converted_in += used; s->converted_out += made;
         if (getenv("GP_TRACE_ACM") && (s->skipped || made < dlen / 2))
             gp_log("MP3 convert: in %u used %u -> out %u of %u bytes, skipped %u so far, total in %u out %u", slen, used, made, dlen, s->skipped, s->converted_in, s->converted_out);
