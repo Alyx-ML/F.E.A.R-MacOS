@@ -32,5 +32,10 @@ mkdir -p "$DEST/licenses"
 cp "$LLVM/LICENSE.TXT" "$DEST/licenses/LLVM.txt"
 cp "$PY/lib/python3.12/LICENSE.txt" "$DEST/licenses/Python.txt" 2>/dev/null || true
 rsync -a --exclude test --exclude idlelib --exclude tkinter --exclude turtledemo --exclude __pycache__ --exclude site-packages --exclude ensurepip --exclude 'config-3.12-darwin' "$PY/" "$DEST/python/"
+# uv writes its own folder into these files; nothing in the converter uses it
+chmod -R u+w "$DEST/python"
+sed -i '' "s#$PY#/install#g" "$DEST"/python/lib/python3.12/_sysconfigdata_*.py
+install_name_tool -id @rpath/libpython3.12.dylib "$DEST/python/lib/libpython3.12.dylib" 2>/dev/null
+codesign --force --sign - --timestamp=none "$DEST/python/lib/libpython3.12.dylib"
 "$DEST/python/bin/python3" -c "import sys; print('python', sys.version.split()[0])"
 "$DEST/llvm/bin/llc" --version | sed -n 2p

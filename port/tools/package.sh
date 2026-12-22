@@ -20,11 +20,13 @@ chmod u+w "$APP/Contents/Frameworks/libSDL3.0.dylib"
 install_name_tool -id @rpath/libSDL3.0.dylib "$APP/Contents/Frameworks/libSDL3.0.dylib"
 install_name_tool -change /opt/homebrew/opt/sdl3/lib/libSDL3.0.dylib @rpath/libSDL3.0.dylib "$APP/Contents/MacOS/FEARNative"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/FEARNative"
+strip -S "$APP/Contents/MacOS/FEARNative"           # debug information names the folders of the Mac it was built on
 cp "$PORT"/tools/{convert,prepare,recover,bind_imports,translate,ltar,gamecheck,hooks,splitir,options}.py "$PORT/tools/module_hashes.json" "$CONV/tools/"
 cp -R "$PORT/tools/stub" "$CONV/tools/stub"
 "$PORT/tools/make_toolchain.sh" "$CONV/toolchain"
 cp "$PORT/build/srw/srw" "$CONV/build/srw/srw"
 cp "$PORT/build/llasm" "$CONV/build/llasm"
+strip -S "$CONV/build/srw/srw" "$CONV/build/llasm"
 cp "$PORT"/runtime/llasm/*.llinc "$CONV/runtime/llasm/"
 cp "$PORT"/third_party/SR/SR/llasm-support/*.llinc "$PORT"/third_party/SR/SR/llasm-support/*.h "$CONV/third_party/SR/SR/llasm-support/"
 cp -R "$PORT/.pydeps/capstone" "$PORT/.pydeps/ordlookup" "$PORT/.pydeps/pefile.py" "$PORT/.pydeps/peutils.py" "$CONV/pydeps/"
@@ -78,6 +80,7 @@ cat > "$APP/Contents/Info.plist" <<'P'
 P
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 chmod -R u+w "$APP"
+if grep -rlaF "$HOME" "$APP"; then echo "these files name a folder of this Mac" >&2; exit 1; fi
 xattr -cr "$APP"      # extended attributes become ._ files in a zip and break the signature seal
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
