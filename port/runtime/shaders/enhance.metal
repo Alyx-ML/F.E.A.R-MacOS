@@ -27,8 +27,13 @@ struct PC {
     uint2 origin, size;             // first pixel of the dispatch, size of the screen
     uint blockers, taps; float texel, limit;   // samples; 1 / map size; largest penumbra (point: of the distance)
     float4 unit;                    // directional: 1 / length of the rows of m (world units per u, v, depth)
-    uint2 last, pad;                // point: the last cell of pcss_search
+    uint2 last;                     // point: the last cell of pcss_search
+    float shift, pad;               // SMAA T2x: the scene is drawn this many pixels further right and down
 };
+
+// Shadows compare distances closely, for them the shift counts.
+template <typename K> static float shift_of(constant K &k) { return 0.0f; }
+static float shift_of(constant PC &k) { return k.shift; }
 
 template <typename K> static float3 view_pos(depth2d<float, access::read> zt, int2 p, constant K &k)
 {
@@ -36,7 +41,7 @@ template <typename K> static float3 view_pos(depth2d<float, access::read> zt, in
     float z = min(zt.read(uint2(p)), 0.9999999f);
     float w = k.proj.w / (z - k.proj.z);
     // Direct3D 9 puts the pixel centre at the integer position
-    float2 ndc = float2(float(p.x) / float(k.size.x) * 2.0f - 1.0f, 1.0f - float(p.y) / float(k.size.y) * 2.0f);
+    float2 at = float2(p) - shift_of(k), ndc = float2(at.x / float(k.size.x) * 2.0f - 1.0f, 1.0f - at.y / float(k.size.y) * 2.0f);
     return float3(ndc * w / k.proj.xy, w);
 }
 static float3 to_light(float3 v, constant PC &k)
@@ -113,7 +118,7 @@ static LP lit_point(depth2d<float, access::read> zt, uint2 p, constant PC &k)
     // Compared where the map was sampled (texel_centre), the surface needs no allowance for its slope. With one, casters
     // just in front of a surface would be missed.
     float c = clamp(facing, 0.15f, 1.0f), slope = sqrt(1.0f - c * c) / c;
-    o.bias = o.plane ? 0.05f + 0.0004f * o.dr : 0.6f + o.dr * 2.0f * k.texel * (0.75f + slope);
+    o.bias = o.plane ? (0.03f + 0.0002f * (o.dr + v.z)) / max(facing, 0.1f) : 0.6f + o.dr * 2.0f * k.texel * (0.75f + slope);
     return o;
 }
 // distance of the caster in front of the surface at an offset from the pixel; negative: none

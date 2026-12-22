@@ -369,7 +369,7 @@ typedef struct {
     uint32_t origin[2], size[2];
     uint32_t blockers, taps; float texel, limit;
     float unit[4];
-    uint32_t last[2], pad[2];
+    uint32_t last[2]; float shift, pad;
 } mask_constants;
 
 static void light_reset(void) { light.n = 0; light.ready = light.usable = false; }
@@ -507,7 +507,7 @@ static bool light_resolve(void)
     if (r <= l || b <= t) return true;
     k.proj[0] = (float)light.cam.px; k.proj[1] = (float)light.cam.py; k.proj[2] = (float)light.cam.a; k.proj[3] = (float)light.cam.b;
     k.origin[0] = (uint32_t)l; k.origin[1] = (uint32_t)t; k.size[0] = sw; k.size[1] = sh;
-    k.blockers = blockers; k.taps = taps; k.texel = 1.0f / (float)res;
+    k.shift = D.jitter; k.blockers = blockers; k.taps = taps; k.texel = 1.0f / (float)res;
     id<MTLComputePipelineState> __strong *pso = light.directional ? &pso_directional : &pso_point;
     if (!*pso) *pso = compute(lib_enhance, light.directional ? @"pcss_directional" : @"pcss_point", nil);
     id<MTL4ComputeCommandEncoder> ce = [D.cmd computeCommandEncoder];
