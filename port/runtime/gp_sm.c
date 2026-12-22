@@ -485,7 +485,7 @@ static const char *prelude =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct sm_vs_misc { float4 pos_fixup; float4 clip[6]; };\n"
-    "struct sm_ps_misc { float alpha_ref; uint alpha_func; uint fog_mode; float fog_start, fog_end, fog_density, spec_power, pad;"
+    "struct sm_ps_misc { float alpha_ref; uint alpha_func; uint fog_mode; float fog_start, fog_end, fog_density, spec_power, soft;"
     " float4 fog_color; float lod_bias[16]; float4 bumpenv[8]; };\n"
     "struct sm_ints { int4 i[16]; uint b[16]; };\n"
     "static_assert(sizeof(sm_ps_misc) == 240, \"differs from the struct of gp_sm.h\");\n"
@@ -575,6 +575,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                " constant sm_ints *ints [[buffer(2)]]%s", key->shadow_mask ? ", texture2d<float, access::read> shadow [[texture(16)]]" : "");
         if (material && key->material == 2) put(b, ", texture2d<float> spec_map [[texture(17)]]");
         if (material && key->material_color) put(b, ", texture2d<float> color_map [[texture(18)]]");
+        if (key->soft) put(b, ", texture2d<uint, access::read> geo [[texture(19)]]");
         for (int s = 0; s < 16; s++) {
             if (!(info->sampler_mask & (1u << s))) continue;
             uint8_t ty = sampler_type(&g, s);
@@ -674,6 +675,9 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                "    }\n");
         if (key->float_target) put(b, "    oC0 = float4(clamp(oC0.xyz, -64.0f, 64.0f), saturate(oC0.w));\n");
         if (key->shadow_mask) put(b, "    oC0.xyz *= shadow.read(uint2(in.pos.xy)).x;\n");
+        if (key->soft)                                             /* position.w is 1 / view depth; 0 in the geometry texture is the sky */
+            put(b, "    float behind = as_type<float>(geo.read(uint2(in.pos.xy)).y), gap = behind - 1.0f / in.pos.w;\n"
+                   "    if (behind > 0.0f) oC0.%s *= smoothstep(0.0f, 1.0f, gap / m->soft);\n", key->soft == 1 ? "w" : "xyz");
         for (int k = 0; k < 4; k++) if (info->color_outputs & (1u << k)) put(b, "    o.c%d = oC%d;\n", k, k);
         const bool material = key->material && !(info->color_outputs & 6);
         if (material) put(b, "    constexpr sampler spec_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"

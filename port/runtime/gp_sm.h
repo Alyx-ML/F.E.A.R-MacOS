@@ -28,6 +28,8 @@ typedef struct {
     bool shadow_mask;                 /* pixel: colour times the shadow mask, texture(16) */
     uint8_t material;                 /* pixel: also writes the material to color 1; 1: none (zero), 2: the specular map (texture(17)) and its gloss */
     bool material_color;              /* pixel, with material: the diffuse map (texture(18)) to color 2, else zero */
+    uint8_t soft;                     /* pixel: fades out in front of the scene behind it, whose depth is in texture(19) (gp_enhance.m, geometry);
+                                         1: the alpha, 2: the color */
     bool float_target;                /* pixel: the render target is floating point: keep alpha in 0..1 as an 8-bit target does */
 } sm_key;
 
@@ -42,7 +44,7 @@ typedef struct {
     uint32_t alpha_func;              /* D3DCMPFUNC; 8 = always (no test) */
     uint32_t fog_mode;                /* 0 off, 1 exp, 2 exp2, 3 linear (table fog), 4 vertex fog factor */
     float fog_start, fog_end, fog_density;
-    float spec_power, pad;            /* spec_power: the material's fMaxSpecularPower (sm_key.material) */
+    float spec_power, soft;           /* spec_power: the material's fMaxSpecularPower (sm_key.material); soft: distance of sm_key.soft */
     float fog_color[4];
     float lod_bias[16];
     float bumpenv[8][4];              /* ps_1_x texbem matrices (00 01 10 11) */

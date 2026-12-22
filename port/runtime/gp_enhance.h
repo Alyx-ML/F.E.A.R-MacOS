@@ -1,6 +1,7 @@
 /* Mac graphics enhancements: GT7 tone mapping, HDR (EDR) output and its calibration, PCSS soft shadows, CORTAO ambient
-   occlusion, screen-space reflections, indirect light, SMAA, bloom, less color banding, MetalFX upscaling.
-   Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's profile keeps. */
+   occlusion, screen-space reflections, indirect light, volumetric light, soft smoke, SMAA, bloom, less color banding, MetalFX
+   upscaling. Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's
+   profile keeps; the launcher has the switches for contact shadows and volumetric light. */
 #ifndef GP_ENHANCE_H
 #define GP_ENHANCE_H
 #include "gp.h"
@@ -23,8 +24,11 @@ typedef struct {
     int peak, paper;                  /* HDR: peak brightness and paper white in cd/m2; 0: what the display reports */
     int calibration;                  /* 1: shows the HDR calibration image */
     int contact;                      /* 1: contact shadows, together with PCSS (launcher) */
+    int volumetric;                   /* 1: volumetric light, with the shadow maps of PCSS (launcher) */
+    int soft;                         /* 1: soft smoke; always on, developers can switch it off */
 } gp_enh_options;
-#define GP_CONTACT_KEY "NoContactShadows"   /* user default of the launcher */
+#define GP_CONTACT_KEY "NoContactShadows"   /* user defaults of the launcher */
+#define GP_VOLUMETRIC_KEY "NoVolumetricLight"
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 
 /* settings */
@@ -43,6 +47,10 @@ enum { GP_ENH_PLAIN, GP_ENH_CASTER, GP_ENH_MASKED, GP_ENH_LIT, GP_ENH_SKIP };
    LIT: a light without shadows, whose stencil test and destination alpha say nothing. SKIP: nothing to draw. */
 int gp_enh_draw_begin(void);
 id<MTLTexture> gp_enh_mask(void);
+/* the distance in front of the scene over which the translucent surface about to be drawn fades out; 0: it does not. The scene's
+   depth is then in gp_enh_geometry(). */
+float gp_enh_soft(void);
+id<MTLTexture> gp_enh_geometry(void);
 typedef struct {
     id<MTLRenderPipelineState> pso;   /* layered, depth only, instance = layer (shader key "shadow") */
     uint32_t streams; uint64_t addr[16]; uint32_t stride[16];

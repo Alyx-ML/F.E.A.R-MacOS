@@ -283,7 +283,7 @@ static void make_tables(void)
 {
     if (vtable) return;
     MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new];
-    d.maxBufferBindCount = 19; d.maxTextureBindCount = 19; d.maxSamplerStateBindCount = 16;
+    d.maxBufferBindCount = 19; d.maxTextureBindCount = 20; d.maxSamplerStateBindCount = 16;
     d.supportAttributeStrides = YES; d.initializeBindings = YES;
     NSError *e = nil;
     vtable = [gp_mtl newArgumentTableWithDescriptor:d error:&e];
@@ -464,6 +464,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     }
     /* ---- pixel shader ---- */
     sm_key pkk = {0};
+    float soft = 0;
     id<MTLFunction> ps;
     gp_res *psr = gp_res_at(D.ps);
     sm_info pinfo = {0};
@@ -475,6 +476,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pkk.shadow_mask = enh == GP_ENH_MASKED;
         pkk.material = !D.pass_gbuffer || D.rs[27] ? 0 : D.material_map ? 2 : 1;
         pkk.material_color = pkk.material && D.color_map;
+        soft = gp_enh_soft();
+        pkk.soft = soft > 0 ? D.rs[19] == 5 ? 1 : 2 : 0;
         ps = shader_variant(D.ps, &pkk, &pinfo);
     } else {
         ps = gp_ff_fragment_function(&pinfo.sampler_mask);
@@ -561,7 +564,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         }
         for (int s = 0; s < 16; s++) memcpy(&pm.lod_bias[s], &D.ss[s][8], 4);
         if (scaled) for (int s = 0; s < 16; s++) pm.lod_bias[s] += D.mip_bias;
-        pm.spec_power = D.material_power;
+        pm.spec_power = D.material_power; pm.soft = soft;
         for (int s = 0; s < 8; s++) for (int k = 0; k < 4; k++) memcpy(&pm.bumpenv[s][k], &D.tss[s][7 + k], 4);
         [ftable setAddress:gp_transient(D.ps_const, sizeof D.ps_const, 256, NULL) atIndex:0];
         [ftable setAddress:gp_transient(&pm, sizeof pm, 256, NULL) atIndex:1];
@@ -579,6 +582,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     }
     if (enh == GP_ENH_MASKED) [ftable setTexture:gp_enh_mask().gpuResourceID atIndex:16];
     if (pkk.material == 2) [ftable setTexture:gp_res_at(D.material_map)->tex.gpuResourceID atIndex:17];
+    if (pkk.soft) [ftable setTexture:gp_enh_geometry().gpuResourceID atIndex:19];
     if (pkk.material_color) [ftable setTexture:gp_res_at(D.color_map)->tex.gpuResourceID atIndex:18];
     [D.enc setArgumentTable:ftable atStages:MTLRenderStageFragment];
     trace_draw(decl, streams);

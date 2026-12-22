@@ -92,6 +92,11 @@ your player profile.
 **Contact Shadows** are a setting of the launcher, next to Resolution and Display, and on by default. They add small, sharp
 shadows where objects touch a surface, and need Contact-Hardening Shadows (PCSS).
 
+**Volumetric Light** is another setting of the launcher, on by default. The air in the light of lamps and of the flashlight
+glows a little, and what stands in the light throws its shadow through it. It needs Contact-Hardening Shadows (PCSS) too.
+
+Smoke, dust and sparks always fade out where they meet a wall or the floor, instead of being cut off in a straight line.
+
 16x anisotropic texture filtering is always on, whatever the game's own texture filtering option says. The game's own
 anti-aliasing option has no effect; use Anti-Aliasing (SMAA).
 
@@ -101,6 +106,7 @@ nits; the port estimates it, so the nit values are approximate.
 
 At 1920x1080 on an M4 Pro, the lobby at the start of the Admin level runs at about 110 frames per second with every option
 on Medium, 85 on Maximum and 155 on Maximum with MetalFX Quality, contact shadows included. HDR was off.
+Volumetric Light was added later and takes about half a millisecond more per frame (measured in Bishop Rescue).
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
 **Auto-detect** on the Performance page therefore changes nothing.
@@ -125,8 +131,9 @@ The game's own automatic detection is switched off: it took every Mac for a slow
 - Separate button for Activate (doors, items) is not mapped on the controller.
 - Not tested on a Mac without Xcode; tested on one Mac only.
 - MetalFX and HDR have had little checking on real displays.
-- Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion or
-  screen-space reflections or indirect light.
+- The flashlight casts no shadows in this game, so its beam has none either.
+- Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion,
+  screen-space reflections, indirect light or volumetric light.
 - Screen-space reflections and indirect light only know what is on the screen: reflections fade out towards its edges, and
   a lit wall stops lighting the room when you look away from it.
 

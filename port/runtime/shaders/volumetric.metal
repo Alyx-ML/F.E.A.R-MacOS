@@ -1,0 +1,129 @@
+// Volumetric light (gp_enhance.m, volumetric_light()): the air in the beam of a lamp or of the flashlight glows, and what stands
+// in the beam throws its shadow through it. Compiled together with enhance.metal, written for this port.
+//   vol_clear   once per frame
+//   vol_march   for each light: the part of the view ray that lies in the light's volume (sphere, projector frustum or box) and in
+//               front of the scene, in a few steps. Each one looks into the shadow map that PCSS has made of the light and into
+//               the light's projected texture. One ray for 4x4 pixels; the steps of 4x4 neighbours lie between each other.
+//   vol_blur    the mean over these 4x4 neighbours, so far as they lie at the same depth
+//   vol_apply   adds the light to the scene, following the edges of the full-size depth
+enum { V_POINT, V_SPOT, V_CUBE, V_BOX };
+struct VL {
+    float4 proj;                    // as in GB
+    float4 map[3];                  // view space -> the shadow map (V_BOX: texture u, v and depth 0..1; else world axes at the light)
+    float4 tex[4];                  // view space -> the projected texture (rows): V_SPOT x, y, -, w; V_CUBE the direction
+    float4 light;                   // place in view space; radius of influence
+    float4 color;                   // the game's light color; w: strength
+    uint2 size, origin;             // screen; first cell of the dispatch
+    float near, far, texel; uint kind;
+    uint shadow, steps; float hands, pad;    // shadow: there is a map. hands: 1 when the light is in the player's hands
+};
+constant float BAYER[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+
+kernel void vol_clear(texture2d<float, access::write> out [[texture(0)]], uint2 g [[thread_position_in_grid]]) { out.write(float4(0.0f), g); }
+
+// the part of a ray, x + y t, on the positive side
+static void vol_clip(float x, float y, thread float &t0, thread float &t1)
+{
+    if (abs(y) < 1e-9f) { if (x < 0.0f) t1 = -1.0f; return; }
+    float t = -x / y;
+    if (y > 0.0f) t0 = max(t0, t); else t1 = min(t1, t);
+}
+
+kernel void vol_march(texture2d<uint, access::read> geo [[texture(0)]], texture2d<float, access::read_write> sum [[texture(1)]],
+                      depthcube<float> cube [[texture(2)]], depth2d<float> flat [[texture(3)]], texture2d<float> image [[texture(4)]],
+                      texturecube<float> around [[texture(5)]], texture2d<float> fall [[texture(6)]],
+                      constant VL &k [[buffer(0)]], uint2 cell [[thread_position_in_grid]])
+{
+    constexpr sampler lin(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    uint2 g = cell + k.origin, gp = geo.read(g, 2u).xy;
+    float3 d = geo_pos(float2(g * 4u), 1.0f, k);                         // t is the view depth
+    float t0 = 2.0f, t1 = gp.y == 0u ? 2.0e4f : geo_z(gp);
+    if (k.kind == V_BOX) {
+        for (uint i = 0u; i < 3u; i++) {
+            float a = k.map[i].w, b = dot(k.map[i].xyz, d);
+            vol_clip(a, b, t0, t1); vol_clip(1.0f - a, -b, t0, t1);
+        }
+    } else {
+        float a = dot(d, d), b = dot(d, k.light.xyz), c = dot(k.light.xyz, k.light.xyz) - k.light.w * k.light.w, r = b * b - a * c;
+        if (r <= 0.0f) return;
+        r = sqrt(r);
+        t0 = max(t0, (b - r) / a); t1 = min(t1, (b + r) / a);
+        if (k.kind == V_SPOT) {
+            float2 x = float2(k.tex[0].w, dot(k.tex[0].xyz, d)), y = float2(k.tex[1].w, dot(k.tex[1].xyz, d)), w = float2(k.tex[3].w, dot(k.tex[3].xyz, d));
+            vol_clip(x.x, x.y, t0, t1); vol_clip(w.x - x.x, w.y - x.y, t0, t1);
+            vol_clip(y.x, y.y, t0, t1); vol_clip(w.x - y.x, w.y - y.y, t0, t1);
+            vol_clip(w.x, w.y, t0, t1);
+        }
+    }
+    if (t1 <= t0) return;
+    const float dt = (t1 - t0) / float(k.steps), start = t0 + dt * (BAYER[(g.x & 3u) + (g.y & 3u) * 4u] + 0.5f) / 16.0f;
+    const float3 eye = normalize(d);
+    float3 light = 0.0f;
+    for (uint i = 0u; i < k.steps; i++) {
+        float3 p = d * (start + dt * float(i));
+        float4 h = float4(p, 1.0f);
+        float3 q = float3(dot(k.map[0], h), dot(k.map[1], h), dot(k.map[2], h)), c = 1.0f;
+        float w = 1.0f;
+        if (k.kind == V_BOX) {
+            if (k.shadow != 0u) w = flat.sample_compare(s_cmp, q.xy, q.z);
+            if (w <= 0.0f) continue;
+            c = image.sample(lin, q.xy, level(2.0f)).rgb * fall.sample(lin, float2(q.z, 0.5f), level(0.0f)).rgb;
+            c = decode_near(c);
+        } else {
+            float3 a = abs(q);
+            float r = length(q), m = max3(a.x, a.y, a.z), s = r / k.light.w, along = dot(q, float3(dot(k.map[0].xyz, eye), dot(k.map[1].xyz, eye), dot(k.map[2].xyz, eye))) / max(r, 1.0f);
+            if (k.shadow != 0u && m > k.near) w = cube.sample_compare(s_cmp, q, k.far / (k.far - k.near) * (m - k.near) / m);
+            if (w <= 0.0f) continue;
+            w *= (1.0f - s * s) * (1.0f - s * s);
+            // dust scatters the light mostly onward: a lamp that shines toward the player glows more than one that shines away
+            w *= 0.7f + 0.9f * pow(saturate(0.5f - 0.5f * along), 3.0f);
+            w *= k.hands > 0.0f ? smoothstep(20.0f, 260.0f, r) : smoothstep(0.0f, 300.0f, p.z);      // not a fog right in front of the eyes
+            if (k.kind == V_SPOT) {
+                float2 uv = float2(dot(k.tex[0], h), dot(k.tex[1], h)) / max(dot(k.tex[3], h), 1e-5f);
+                c = decode_near(image.sample(lin, uv, level(2.0f)).rgb);
+            } else if (k.kind == V_CUBE)
+                c = decode_near(around.sample(lin, float3(dot(k.tex[0], h), dot(k.tex[1], h), dot(k.tex[2], h)), level(2.0f)).rgb);
+        }
+        light += c * w;
+    }
+    light *= decode_near(max(k.color.rgb, 0.0f)) * k.color.w * dt * length(d);
+    sum.write(sum.read(g) + float4(min(light, 4.0f), 0.0f), g);
+}
+
+kernel void vol_blur(texture2d<uint, access::read> geo [[texture(0)]], texture2d<float, access::read> in [[texture(1)]],
+                     texture2d<float, access::write> out [[texture(2)]], uint2 g [[thread_position_in_grid]])
+{
+    int2 hi = int2(in.get_width(), in.get_height()) - 1;
+    uint2 gp = geo.read(g, 2u).xy;
+    float z = gp.y == 0u ? 2.0e4f : geo_z(gp), n = 0.0f;
+    float3 sum = 0.0f;
+    for (int y = -1; y <= 2; y++) for (int x = -1; x <= 2; x++) {
+        uint2 q = uint2(clamp(int2(g) + int2(x, y), int2(0), hi)), gq = geo.read(q, 2u).xy;
+        float w = 1.0f / (0.02f + abs((gq.y == 0u ? 2.0e4f : geo_z(gq)) - z) / z);
+        sum += in.read(q).rgb * w; n += w;
+    }
+    // A faint glow all over would only turn the dark parts of the picture gray. What is weak fades out, the beams stay.
+    sum /= n;
+    float m = max3(sum.r, sum.g, sum.b);
+    out.write(float4(sum * m / (m + 0.006f), z), g);
+}
+
+fragment float4 vol_apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> light [[texture(0)]],
+                             texture2d<uint, access::read> geo [[texture(1)]])
+{
+    uint2 p = uint2(in.pos.xy), gp = geo.read(p).xy;
+    float z = gp.y == 0u ? 2.0e4f : geo_z(gp), n = 0.0f;
+    float2 h = max((float2(p) - 2.0f) * 0.25f, 0.0f);                    // the blur moved the cells by half of one
+    int2 b = int2(h), hi = int2(light.get_width(), light.get_height()) - 1;
+    float2 f = h - float2(b);
+    float3 sum = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        int2 o = int2(i & 1, i >> 1);
+        float4 s = light.read(uint2(min(b + o, hi)));
+        float w = ((o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) + 0.01f) / (0.02f + abs(s.a - z) / z);
+        sum += s.rgb * w; n += w;
+    }
+    sum /= n;
+    if (max3(sum.r, sum.g, sum.b) < 2e-5f) return dst;
+    return float4(encode(decode(max(dst.rgb, 0.0f)) + sum), dst.a);
+}

@@ -14,6 +14,9 @@
             materials. After the ambient occlusion, rays through the depth buffer mirror the scene on those surfaces.
    Indirect light: between the two, the lit scene itself sends light to the surfaces around it. The color of the surfaces
             comes from their diffuse maps, a third target of the same draws.
+   Volumetric light: while the shadow map of a light exists, a compute pass adds up the light that the dust along each view ray
+            sends to the eye. It goes onto the scene together with the effects above.
+   Soft smoke: the game's sprites fade out in front of the surface behind them, in their own pixel shaders (gp_sm.c, soft).
    GT7, HDR the back buffer becomes a floating point texture, so that added lights exceed 1.0 instead of clipping; the
             scene is mapped to the display's range before the first HUD draw.
    Bloom    is added just before that, so that the HUD does not glow.
@@ -45,7 +48,7 @@ gaddr gp_fx_applied_texture(const char *name);
 gp_enh_options gp_enh;
 
 /* What was really drawn, for the log: a setting that is on may still find nothing to work with. */
-enum { RAN_AO, RAN_SHADOWS, RAN_GI, RAN_SSR, RAN_BLOOM, RAN_TONEMAP, RAN_SMAA, RAN_METALFX, RAN_COUNT };
+enum { RAN_AO, RAN_SHADOWS, RAN_GI, RAN_SSR, RAN_BLOOM, RAN_TONEMAP, RAN_SMAA, RAN_METALFX, RAN_VOLUME, RAN_COUNT };
 static uint32_t ran[RAN_COUNT], ran_frames;
 static CFTimeInterval ran_since;
 static void ran_report(bool scene, bool changed)
@@ -55,7 +58,7 @@ static void ran_report(bool scene, bool changed)
     if (++ran_frames == 20) ran_since = CACurrentMediaTime();               /* the first frames make textures and pipelines */
     if (ran_frames != 120) return;
     gp_log("graphics: drawn in 120 frames of the level: ambient occlusion %u, soft shadows of %u lights, indirect light %u, reflections %u, bloom %u, "
-           "tone mapping %u, SMAA %u, MetalFX %u; %.1f ms per frame", ran[RAN_AO], ran[RAN_SHADOWS], ran[RAN_GI], ran[RAN_SSR], ran[RAN_BLOOM], ran[RAN_TONEMAP], ran[RAN_SMAA], ran[RAN_METALFX], (CACurrentMediaTime() - ran_since) * 10.0);
+           "tone mapping %u, SMAA %u, MetalFX %u, light in the air of %u lights; %.1f ms per frame", ran[RAN_AO], ran[RAN_SHADOWS], ran[RAN_GI], ran[RAN_SSR], ran[RAN_BLOOM], ran[RAN_TONEMAP], ran[RAN_SMAA], ran[RAN_METALFX], ran[RAN_VOLUME], (CACurrentMediaTime() - ran_since) * 10.0);
 }
 
 /* ================================================================ settings */
@@ -72,7 +75,8 @@ static const struct { const char *variable, *name; int max, initial; int *value;
     { "MacHDRCalibration", "calibration", 1, 0, &gp_enh.calibration },
 };
 static _Atomic int wanted[OPTIONS];
-static int contact = 1;                                    /* not in the game's menu: the launcher has it */
+static int contact = 1, volumetric = 1;                    /* not in the game's menu: the launcher has them */
+static int soft = 1;                                       /* always on */
 static int forced[OPTIONS] = { [0 ... OPTIONS - 1] = -1 };
 
 const char *gp_enh_default(int index, int *value)
@@ -123,19 +127,24 @@ static void take_options(void)
     const gp_enh_options old = gp_enh;
     for (int i = 0; i < OPTIONS; i++) *option[i].value = forced[i] >= 0 ? forced[i] : wanted[i];
     if (gp_enh.metalfx && gp_enh.metalfx < 33) gp_enh.metalfx = 33;
-    gp_enh.contact = contact;
+    gp_enh.contact = contact; gp_enh.soft = soft;
+    gp_enh.volumetric = volumetric && gp_enh.pcss;         /* its shadows are those of PCSS */
     if (!memcmp(&old, &gp_enh, sizeof old)) return;
     static const char *const level[4] = { "off", "low", "medium", "high" };
     gp_log("graphics: tone mapping %s, HDR %s (peak %d, paper white %d cd/m2; 0 = automatic), PCSS shadows %s, CORTAO ambient occlusion %s",
            gp_enh.tonemap ? "GT7" : "original", gp_enh.hdr ? "on" : "off", gp_enh.peak, gp_enh.paper, level[gp_enh.pcss], level[gp_enh.ao]);
     gp_log("graphics: reflections %s, bloom %s, less color banding %s, MetalFX %d%%", level[gp_enh.ssr], level[gp_enh.bloom], gp_enh.banding ? "on" : "off", gp_enh.metalfx);
-    gp_log("graphics: indirect light %s, SMAA %s, contact shadows %s", level[gp_enh.gi], gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off",
-           !gp_enh.contact ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)");
+    gp_log("graphics: indirect light %s, SMAA %s, contact shadows %s, volumetric light %s", level[gp_enh.gi], gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off",
+           !gp_enh.contact ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)",
+           !volumetric ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)");
 }
 void gp_enh_setup(void)
 {
     contact = ![NSUserDefaults.standardUserDefaults boolForKey:@GP_CONTACT_KEY];
     if (getenv("GP_ENH_CONTACT")) contact = atoi(getenv("GP_ENH_CONTACT"));
+    volumetric = ![NSUserDefaults.standardUserDefaults boolForKey:@GP_VOLUMETRIC_KEY];
+    if (getenv("GP_ENH_VOLUMETRIC")) volumetric = atoi(getenv("GP_ENH_VOLUMETRIC"));
+    if (getenv("GP_ENH_SOFT")) soft = atoi(getenv("GP_ENH_SOFT"));
     for (int i = 0; i < OPTIONS; i++) {
         int initial;
         gp_enh_default(i, &initial);
@@ -150,6 +159,8 @@ void gp_enh_setup(void)
 void gp_enh_override(const char *name, int value)
 {
     if (!strcmp(name, "contact")) { contact = value; return; }
+    if (!strcmp(name, "volumetric")) { volumetric = value; return; }
+    if (!strcmp(name, "soft")) { soft = value; return; }
     for (int i = 0; i < OPTIONS; i++) if (!strcmp(name, option[i].name)) { forced[i] = value; return; }
     gp_log("enh: no option \"%s\"", name);
 }
@@ -160,6 +171,7 @@ static const char enhance_src[] = {
 #embed "shaders/enhance.metal" suffix(,)
 #embed "shaders/contact.metal" suffix(,)
 #embed "shaders/indirect.metal" suffix(,)
+#embed "shaders/volumetric.metal" suffix(,)
 #embed "shaders/smaa.metal" suffix(, 0)
 };
 static const char cortao_src[] = {
@@ -188,7 +200,7 @@ static id<MTLComputePipelineState> compute(id<MTLLibrary> lib, NSString *name, M
     return p;
 }
 /* a kernel of either library by name; constant: function constant 0, negative: none */
-static struct { const char *name; int constant; id<MTLComputePipelineState> p; } kernels[32];
+static struct { const char *name; int constant; id<MTLComputePipelineState> p; } kernels[40];
 static int nkernels;
 static id<MTLComputePipelineState> kernel(const char *name, int constant)
 {
@@ -196,7 +208,7 @@ static id<MTLComputePipelineState> kernel(const char *name, int constant)
     MTLFunctionConstantValues *cv = nil;
     if (constant >= 0) { const uint32_t v = (uint32_t)constant; cv = [MTLFunctionConstantValues new]; [cv setConstantValue:&v type:MTLDataTypeUInt atIndex:0]; }
     if (!strncmp(name, "ct_", 3) && !lib_cortao) lib_cortao = library(cortao_src, "cortao.metal");
-    if (nkernels == 32) gp_fatal("too many compute pipelines");
+    if (nkernels == 40) gp_fatal("too many compute pipelines");
     kernels[nkernels].name = name; kernels[nkernels].constant = constant;
     kernels[nkernels].p = compute(!strncmp(name, "ct_", 3) ? lib_cortao : lib_enhance, @(name), cv);
     return kernels[nkernels++].p;
@@ -208,7 +220,7 @@ void gp_enh_reload(void)
     const char *dir = getenv("GP_SHADERS");
     if (!dir) return;
     NSMutableString *src = [NSMutableString new];
-    for (NSString *f in @[ @"enhance", @"contact", @"indirect", @"smaa" ]) {
+    for (NSString *f in @[ @"enhance", @"contact", @"indirect", @"volumetric", @"smaa" ]) {
         NSString *s = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%s/%@.metal", dir, f] encoding:NSUTF8StringEncoding error:nil];
         if (!s) { gp_log("reload: no %s.metal", f.UTF8String); return; }
         [src appendString:s];
@@ -321,6 +333,7 @@ static struct {
     bool material;                    /* the material targets hold this view */
     bool motion;                      /* the motion of the world is known */
     bool geometry;                    /* the geometry texture holds this view */
+    bool glow;                        /* there is light in the air that is not on the scene yet */
     int ambient;                      /* opaque draws so far */
     int best, best_ambient;           /* the view with the most opaque draws in this frame */
     int main;                         /* ... in the last frame: the world */
@@ -545,6 +558,157 @@ static void contact_shadows(id<MTL4ComputeCommandEncoder> ce, const int32_t rect
     gp_gputime_mark_in(ce, "contact shadows");
 }
 
+/* ---------------------------------------------------------------- volumetric light (shaders/volumetric.metal) */
+enum { V_POINT, V_SPOT, V_CUBE, V_BOX };
+typedef struct {
+    float proj[4], map[3][4], tex[4][4], light[4], color[4];
+    uint32_t size[2], origin[2];
+    float near, far, texel; uint32_t kind;
+    uint32_t shadow, steps; float hands, pad;
+} volume_constants;                                       /* struct VL of volumetric.metal */
+_Static_assert(sizeof(volume_constants) == 208, "volume_constants differs from the shader's struct");
+static id<MTLTexture> glow_sum, glow_map;                 /* the light in the air, a quarter of the screen each way */
+static struct { float at[4]; int kind; } glowing[64];     /* the lights of this frame that are in it */
+static int nglowing;
+
+/* object-to-X matrix (rows) of the drawn object, taken through its camera: view space -> X */
+static void from_view(const float *o2x, int rows, int cols, const camera *c, float out[][4])
+{
+    const double s2 = c->r[2][0] * c->r[2][0] + c->r[2][1] * c->r[2][1] + c->r[2][2] * c->r[2][2];
+    for (int i = 0; i < rows; i++) {
+        double t = cols > 3 ? o2x[cols * i + 3] : 0;
+        for (int j = 0; j < 3; j++) {
+            const double x = (o2x[cols * i] * c->r[j][0] + o2x[cols * i + 1] * c->r[j][1] + o2x[cols * i + 2] * c->r[j][2]) / s2;
+            out[i][j] = (float)x; t -= x * c->t[j];
+        }
+        out[i][3] = (float)t;
+    }
+}
+static id<MTLTexture> light_image(const char *name, MTLTextureType type)
+{
+    const gaddr a = gp_fx_applied_texture(name);
+    gp_res *r = a ? gp_res_at(rd32(a + 8)) : NULL;
+    return r && r->tex && r->tex.textureType == type ? r->tex : nil;
+}
+/* The light whose first surface is about to be drawn. map: its shadow map, NULL: it has none; rect: the pixels it may reach.
+   Call it with the scene's depth in `geometry`. */
+static void volumetric_light(id<MTL4ComputeCommandEncoder> ce, const int32_t rect[4], id<MTLTexture> map, const mask_constants *m)
+{
+    static const char *const names[4] = { "Point", "SpotProjector", "CubeProjector", "Directional" };
+    static const float strength[4] = { 0.000044f, 0.000066f, 0.000044f, 0.00009f }, in_hands = 0.00005f;
+    volume_constants k = { .steps = 20 };
+    float o2c[16], o2x[16], p[3], inv, color[3];
+    camera c;
+    while (k.kind < 4 && strcmp(gp_fx_last_technique, names[k.kind])) k.kind++;
+    if (k.kind == 4 || !gp_fx_applied_param("mObjectToClip", 4, 4, o2c) || !camera_of(o2c, &c) || !gp_fx_applied_param("vObjectLightColor", 1, 3, color)) return;
+    id<MTLTexture> image = nil, around = nil, fall = nil;
+    if (k.kind == V_BOX) {
+        if (!map || !(image = light_image("tDirectional_Projection", MTLTextureType2D)) || !(fall = light_image("tDirectional_Attenuation", MTLTextureType2D))) return;
+        k.light[3] = 1;
+    } else {
+        if (!gp_fx_applied_param("vObjectSpaceLightPos", 1, 3, p) || !gp_fx_applied_param("fInvLightRadius", 1, 1, &inv) || !(inv > 0)) return;
+        for (int i = 0; i < 3; i++) k.light[i] = (float)(c.r[i][0] * p[0] + c.r[i][1] * p[1] + c.r[i][2] * p[2] + c.t[i]);
+        k.light[3] = 1.0f / inv;
+        k.hands = k.light[0] * k.light[0] + k.light[1] * k.light[1] + k.light[2] * k.light[2] < 60 * 60;
+    }
+    if (k.kind == V_SPOT) {
+        if (!(image = light_image("tSpotProjector_LightMap", MTLTextureType2D)) || !gp_fx_applied_param("mSpotProjector_LightTransform", 4, 4, o2x)) return;
+        from_view(o2x, 4, 4, &c, k.tex);
+    } else if (k.kind == V_CUBE) {
+        if (!(around = light_image("tCubeProjector_LightMap", MTLTextureTypeCube)) || !gp_fx_applied_param("mCubeProjector_LightTransform", 3, 4, o2x)) return;
+        from_view(o2x, 3, 4, &c, k.tex);
+    }
+    if (gp_debug_tracing()) gp_log("T volumetric %s%s at %.0f %.0f %.0f radius %.0f color %.2f %.2f %.2f rect %d,%d %d,%d w %.4g %.4g %.4g %.4g x %.4g %.4g %.4g %.4g", names[k.kind], map ? " with shadows" : "", k.light[0], k.light[1], k.light[2], k.light[3],
+                                   color[0], color[1], color[2], rect[0], rect[1], rect[2], rect[3], k.tex[3][0], k.tex[3][1], k.tex[3][2], k.tex[3][3], k.tex[0][0], k.tex[0][1], k.tex[0][2], k.tex[0][3]);
+    if (nglowing < 64) { memcpy(glowing[nglowing].at, k.light, sizeof k.light); glowing[nglowing++].kind = (int)k.kind; }
+    if (m) { memcpy(k.map, m->m, sizeof k.map); k.near = m->near; k.far = m->far; k.texel = m->texel; }
+    else for (int i = 0; i < 3; i++) { k.map[i][i] = 1; k.map[i][3] = -k.light[i]; }
+    k.shadow = map != nil;
+    for (int i = 0; i < 3; i++) k.color[i] = color[i];
+    k.color[3] = k.hands > 0 ? in_hands : strength[k.kind];
+    k.proj[0] = (float)c.px; k.proj[1] = (float)c.py; k.proj[2] = (float)c.a; k.proj[3] = (float)c.b;
+    gp_res *bb = gp_res_at(D.backbuffer);
+    k.size[0] = (uint32_t)bb->tex.width; k.size[1] = (uint32_t)bb->tex.height;
+    const NSUInteger w = (k.size[0] + 3) / 4, h = (k.size[1] + 3) / 4;
+    if (glow_sum && (glow_sum.width != w || glow_sum.height != h)) { drop(&glow_sum); drop(&glow_map); }
+    if (!glow_sum) {
+        glow_sum = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, w, h, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+        glow_map = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, w, h, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+    }
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    [ce setArgumentTable:ctable];
+    if (!view.glow) {
+        view.glow = true;
+        [ctable setTexture:glow_sum.gpuResourceID atIndex:0];
+        [ce setComputePipelineState:kernel("vol_clear", -1)];
+        [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:group];
+    }
+    between_dispatches(ce);
+    static id<MTLTexture> none_2d, none_cube, no_map, no_cube_map;        /* every slot holds a texture of its type */
+    if (!none_2d) {
+        none_2d = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, 1, 1, 1, MTLTextureUsageShaderRead);
+        none_cube = texture(MTLTextureTypeCube, MTLPixelFormatR8Unorm, 1, 1, 1, MTLTextureUsageShaderRead);
+        no_map = texture(MTLTextureType2D, GP_ENH_MAP_FORMAT, 1, 1, 1, MTLTextureUsageShaderRead);
+        no_cube_map = texture(MTLTextureTypeCube, GP_ENH_MAP_FORMAT, 1, 1, 1, MTLTextureUsageShaderRead);
+    }
+    const uint32_t x0 = (uint32_t)rect[0] / 4, y0 = (uint32_t)rect[1] / 4;
+    k.origin[0] = x0; k.origin[1] = y0;
+    [ctable setAddress:gp_transient(&k, sizeof k, 256, NULL) atIndex:0];
+    id<MTLTexture> const t[7] = { geometry, glow_sum, map && k.kind != V_BOX ? map : no_cube_map, map && k.kind == V_BOX ? map : no_map, image ? image : none_2d, around ? around : none_cube, fall ? fall : none_2d };
+    for (NSUInteger i = 0; i < 7; i++) [ctable setTexture:t[i].gpuResourceID atIndex:i];
+    [ce setComputePipelineState:kernel("vol_march", -1)];
+    [ce dispatchThreads:MTLSizeMake(MIN(((uint32_t)rect[2] + 3) / 4, w) - x0, MIN(((uint32_t)rect[3] + 3) / 4, h) - y0, 1) threadsPerThreadgroup:group];
+    gp_gputime_mark_in(ce, "vol_march");
+    ran[RAN_VOLUME]++;
+}
+/* a light without shadows; most of them are lamps of other rooms whose light the walls do not stop, so only beams count */
+static void plain_light(void)
+{
+    float m[16], p[3], inv;
+    camera c;
+    if (view.index != view.main || strcmp(gp_fx_last_technique, "SpotProjector") || !on_backbuffer() || !gp_fx_applied_param("mObjectToClip", 4, 4, m) || !camera_of(m, &c) ||
+        !gp_fx_applied_param("vObjectSpaceLightPos", 1, 3, p) || !gp_fx_applied_param("fInvLightRadius", 1, 1, &inv) || !(inv > 0)) return;
+    float at[3];
+    for (int i = 0; i < 3; i++) at[i] = (float)(c.r[i][0] * p[0] + c.r[i][1] * p[1] + c.r[i][2] * p[2] + c.t[i]);
+    for (int i = 0; i < nglowing; i++)
+        if (glowing[i].kind != V_BOX && fabsf(glowing[i].at[0] - at[0]) + fabsf(glowing[i].at[1] - at[1]) + fabsf(glowing[i].at[2] - at[2]) < 2 && fabsf(glowing[i].at[3] * inv - 1) < 0.02f) return;
+    if (nglowing == 64) return;
+    gp_res *bb = gp_res_at(D.backbuffer);
+    int32_t rect[4] = { 0, 0, (int32_t)bb->tex.width, (int32_t)bb->tex.height };
+    if (D.rs[174]) {
+        const d3d_rect s = gp_d3d9_target_rect(D.scissor);
+        rect[0] = MAX(rect[0], s.l); rect[1] = MAX(rect[1], s.t); rect[2] = MIN(rect[2], s.r); rect[3] = MIN(rect[3], s.b);
+    }
+    if (rect[2] <= rect[0] || rect[3] <= rect[1]) return;
+    need_geometry(&c);
+    gp_d3d9_begin_frame();
+    gp_d3d9_end_pass();
+    id<MTL4ComputeCommandEncoder> ce = [D.cmd computeCommandEncoder];
+    GP_SYNC_BARRIER(ce);
+    volumetric_light(ce, rect, nil, NULL);
+    [ce endEncoding];
+    D.pass_invalid = true;
+}
+/* before the first translucent surface: the light in the air onto the scene */
+static void apply_volumetric(void)
+{
+    if (!view.glow) return;
+    view.glow = false;
+    gp_d3d9_begin_frame();
+    gp_d3d9_end_pass();
+    id<MTL4ComputeCommandEncoder> ce = [D.cmd computeCommandEncoder];
+    GP_SYNC_BARRIER(ce);
+    id<MTLTexture> const t[3] = { geometry, glow_sum, glow_map };
+    for (NSUInteger i = 0; i < 3; i++) [ctable setTexture:t[i].gpuResourceID atIndex:i];
+    [ce setArgumentTable:ctable];
+    [ce setComputePipelineState:kernel("vol_blur", -1)];
+    [ce dispatchThreads:MTLSizeMake(glow_sum.width, glow_sum.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [ce endEncoding];
+    gp_gputime_mark("vol_blur");
+    bind_extra(1, geometry);
+    full_screen(@"vol_apply_fs", glow_map, gp_res_at(D.backbuffer)->tex, OVER, NULL, 0);
+}
+
 /* draws the casters around the light and makes the mask; false when the light cannot be handled */
 static bool light_resolve(void)
 {
@@ -688,6 +852,7 @@ static bool light_resolve(void)
     [ctable setTexture:mask.gpuResourceID atIndex:2];
     [ce setComputePipelineState:kernel(light.directional ? "pcss_directional" : "pcss_point", -1)];
     [ce dispatchThreads:MTLSizeMake((NSUInteger)(r - l), (NSUInteger)(b - t), 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    if (gp_enh.volumetric && view.index == view.main) { gp_gputime_mark_in(ce, "pcss_point"); volumetric_light(ce, rect, *map, &k); }
     [ce endEncoding];
     gp_gputime_mark("pcss_point");
     D.pass_invalid = true;
@@ -1230,11 +1395,8 @@ static void calibration_image(void)
 }
 
 /* ================================================================ hooks */
-static void opaque_done(void)
+static void surface_effects(void)
 {
-    if (view.opaque_done || !(gp_enh.ao || gp_enh.ssr || gp_enh.gi) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
-    view.opaque_done = true;
-    if (!world_update()) return;
     uint32_t on = (gp_enh.ao ? ON_AO : 0) | (gp_enh.gi && view.material ? ON_GI : 0) | (gp_enh.ssr && view.material ? ON_SSR : 0);
     if (!on) return;
     need_geometry(&world.c);
@@ -1264,6 +1426,17 @@ static void opaque_done(void)
     full_screen(@"apply_fs", on & ON_AO ? visibility : none, bb->tex, OVER, &onto, sizeof onto);
 }
 
+/* the opaque scene of the world is finished */
+static void opaque_done(void)
+{
+    if (view.opaque_done || !(gp_enh.ao || gp_enh.ssr || gp_enh.gi || gp_enh.soft || view.glow) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
+    view.opaque_done = true;
+    if (!world_update()) return;
+    if (gp_enh.soft) need_geometry(&world.c);
+    surface_effects();
+    apply_volumetric();
+}
+
 int gp_enh_draw_begin(void)
 {
     D.gbuffer = nil; D.material_map = D.color_map = 0;
@@ -1291,7 +1464,7 @@ int gp_enh_draw_begin(void)
         view.scene = true;
         view.ambient++;
         view.geometry = false;
-        if (gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.smaa) vote_for();
+        if (gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.smaa || gp_enh.soft) vote_for();
         if ((gp_enh.ssr || gp_enh.gi) && view.index == view.main) take_material();
         return GP_ENH_PLAIN;
     }
@@ -1308,9 +1481,23 @@ int gp_enh_draw_begin(void)
             if (!light.ready && (light.ready = light_resolve())) ran[RAN_SHADOWS]++;
             if (light.ready) { light.open = false; return GP_ENH_MASKED; }
         }
-        if (light.blurless) { light.open = false; return GP_ENH_LIT; }
-    }
+        if (light.blurless) { light.open = false; if (gp_enh.volumetric) plain_light(); return GP_ENH_LIT; }
+    } else if (gp_enh.volumetric && light_technique() && color) plain_light();
     return GP_ENH_PLAIN;
+}
+
+id<MTLTexture> gp_enh_geometry(void) { return geometry; }
+float gp_enh_soft(void)
+{
+    if (!gp_enh.soft || !view.opaque_done || !view.geometry || view.index != view.main || strcmp(gp_fx_last_technique, "Translucent") || D.rt[0] != D.backbuffer) return 0;
+    if (!D.rs[27] || D.rs[14] || !D.rs[7] || !(D.rs[168] & 7) || D.rs[171] != 1 || !D.vs) return 0;
+    /* the game writes sprites into a dynamic vertex buffer in every frame; panes and stains that belong to the level lie in a static
+       one, close to the wall, and would vanish */
+    const gp_res *vb = gp_res_at(D.streams[0].vb);
+    if (!vb || !(vb->usage & 0x200)) return 0;             /* D3DUSAGE_DYNAMIC */
+    /* sprites and beams lie on top of the scene with their alpha or add to it; glass and stains multiply */
+    if (!(D.rs[19] == 5 && (D.rs[20] == 6 || D.rs[20] == 2)) && !(D.rs[19] == 2 && D.rs[20] == 2)) return 0;
+    return D.rs[20] == 2 ? 6.0f : 12.0f;
 }
 
 void gp_enh_clear(uint32_t flags)
@@ -1323,7 +1510,7 @@ void gp_enh_clear(uint32_t flags)
     if (view.ambient > view.best_ambient) { view.best = view.index; view.best_ambient = view.ambient; }
     view.index++;
     view.ambient = view.nvotes = 0;
-    view.opaque_done = view.material = view.geometry = false;
+    view.opaque_done = view.material = view.geometry = view.glow = false;
 }
 
 void gp_enh_stretch(uint32_t src, uint32_t dst)
@@ -1358,6 +1545,7 @@ void gp_enh_frame_start(void)
     memset(&view, 0, sizeof view);
     view.main = world;
     light_reset();
+    nglowing = 0;
     last_copy = 0;
     const gp_enh_options old = gp_enh;
     read_variables();
