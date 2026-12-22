@@ -64,6 +64,17 @@ kernel void vol_march(texture2d<uint, access::read> geo [[texture(0)]], texture2
     const uint steps = clamp(uint(ceil((t1 - t0) * ray / k.stride)), 6u, k.steps);
     const float dt = (t1 - t0) / float(steps), start = t0 + dt * (BAYER[(g.x & 3u) + (g.y & 3u) * 4u] + 0.5f) / 16.0f;
     const float ahead = dot(k.light.xyz, d) / ray;                       // the light's place along the ray
+    // A beam looks best from outside. Who stands in the light of a lamp looks through its air in every direction, and all of it
+    // would turn gray: there the air near the eyes stays clear, and the rest glows less.
+    float within = 0.0f;
+    if (k.kind != V_BOX && k.hands == 0.0f) {
+        within = 1.0f - smoothstep(0.5f, 1.05f, length(k.light.xyz) / k.light.w);
+        if (k.kind == V_SPOT) {
+            float2 e = float2(k.tex[0].w, k.tex[1].w) / max(k.tex[3].w, 1e-5f), s = smoothstep(-0.3f, 0.15f, min(e, 1.0f - e));
+            within *= k.tex[3].w > 0.0f ? s.x * s.y : 0.0f;
+        }
+    }
+    const float clear = mix(300.0f, 1000.0f, within), glow = mix(1.0f, 0.5f, within);
     float3 light = 0.0f;
     for (uint i = 0u; i < steps; i++) {
         float3 p = d * (start + dt * float(i));
@@ -83,7 +94,7 @@ kernel void vol_march(texture2d<uint, access::read> geo [[texture(0)]], texture2
             w *= (1.0f - s * s) * (1.0f - s * s);
             // dust scatters the light mostly onward: a lamp that shines toward the player glows more than one that shines away
             w *= 0.7f + 0.9f * on * on * on;
-            w *= k.hands > 0.0f ? smoothstep(20.0f, 260.0f, r) : smoothstep(0.0f, 300.0f, p.z);      // not a fog right in front of the eyes
+            w *= k.hands > 0.0f ? smoothstep(20.0f, 260.0f, r) : smoothstep(0.0f, clear, p.z);       // not a fog right in front of the eyes
             if (k.kind == V_SPOT) {
                 float2 uv = float2(dot(k.tex[0], h), dot(k.tex[1], h)) / max(dot(k.tex[3], h), 1e-5f);
                 c = decode_near(image.sample(lin, uv, level(2.0f)).rgb);
@@ -92,7 +103,7 @@ kernel void vol_march(texture2d<uint, access::read> geo [[texture(0)]], texture2
         }
         light += c * w;
     }
-    light *= decode_near(max(k.color.rgb, 0.0f)) * k.color.w * dt * ray;
+    light *= decode_near(max(k.color.rgb, 0.0f)) * k.color.w * glow * dt * ray;
     sum.write(sum.read(g) + float4(min(light, 4.0f), 0.0f), g);
 }
 

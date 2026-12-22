@@ -1,7 +1,8 @@
 /* Mac graphics enhancements: GT7 tone mapping, HDR (EDR) output and its calibration, PCSS soft shadows, CORTAO ambient
-   occlusion, screen-space reflections, indirect light, volumetric light, soft smoke, SMAA, bloom, less color banding, MetalFX
+   occlusion, screen-space reflections, indirect light, volumetric light, soft smoke, motion blur, SMAA, bloom, less color banding, MetalFX
    upscaling. Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's
-   profile keeps; the launcher has the switches for contact shadows, volumetric light and flashlight shadows. */
+   profile keeps; the launcher has the switches for contact shadows, volumetric light, flashlight shadows and
+   motion blur. */
 #ifndef GP_ENHANCE_H
 #define GP_ENHANCE_H
 #include "gp.h"
@@ -27,11 +28,14 @@ typedef struct {
     int volumetric;                   /* 1: volumetric light, with the shadow maps of PCSS (launcher) */
     int soft;                         /* 1: soft smoke; always on, developers can switch it off */
     int smoke;                        /* 1: smoke is lit by the lamps around it, together with volumetric light */
+    int blur;                         /* motion blur: 0 off, 1 what moves by itself, 2 also what the camera moves (launcher) */
+    int calm;                         /* 1: highlights narrower than a pixel do not sparkle; always on, developers can switch it off */
     int torch;                        /* 1: the flashlight throws shadows, with the shadow maps of PCSS (launcher) */
 } gp_enh_options;
 #define GP_CONTACT_KEY "NoContactShadows"   /* user defaults of the launcher */
 #define GP_VOLUMETRIC_KEY "NoVolumetricLight"
 #define GP_TORCH_KEY "FlashlightShadows"
+#define GP_BLUR_KEY "MotionBlur"             /* gp_enh_options.blur */
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 
 /* settings */
@@ -61,6 +65,7 @@ typedef struct {
     MTLPrimitiveType prim; bool indexed;
     uint32_t count, first; int32_t base;
     MTLIndexType index_type; uint64_t indices; uint64_t index_bytes;
+    float bias, slope;                /* depth bias; only for gp_enh_mover() */
     /* only for surfaces with holes (alpha test): what their pixel shader reads */
     uint16_t samplers; uint64_t ps_constants, ps_misc, ps_ints; MTLResourceID texture[16], sampler[16];
 } gp_enh_draw;
@@ -68,6 +73,13 @@ void gp_enh_caster(const gp_enh_draw *d);
 /* true when the surface about to be drawn also throws a shadow in the light of the flashlight: hand it to gp_enh_torch_caster() */
 bool gp_enh_torch_casts(void);
 void gp_enh_torch_caster(const gp_enh_draw *d);
+/* The motion blur has to know how the surface about to be drawn moves: hand it to gp_enh_mover() with the returned slot. -1: not. */
+int gp_enh_moves(void);
+/* slot: of gp_d3d9_mover_pipeline(); model: its vertices follow bones; constants: 256 float4 of the vertex shader */
+void gp_enh_mover(const gp_enh_draw *d, uint32_t slot, bool model, const void *constants);
+#define GP_ENH_MOVERS 2048                            /* most of them in one frame */
+#define GP_ENH_MOTION_FORMAT MTLPixelFormatRGBA16Float
+id<MTLRenderPipelineState> gp_d3d9_mover_pipeline(uint32_t slot, MTLPixelFormat depth);   /* gp_d3d9_draw.m; nil: its shader is gone */
 id<MTLTexture> gp_enh_smoke_light(void);              /* the light that the smoke about to be drawn is in; nil: draw it as it is */
 #define GP_ENH_MAP_FORMAT MTLPixelFormatDepth32Float
 void gp_enh_clear(uint32_t flags);                    /* IDirect3DDevice9::Clear, before it is encoded */

@@ -248,7 +248,7 @@ static void current_resolution(int *w, int *h)
 
 /* ------------------------------------------------------------ window */
 #define WIN_W 880.0
-#define WIN_H 652.0
+#define WIN_H 688.0
 #define PANEL_W 380.0
 #define PAD 22.0
 #define TEXT_W (PANEL_W - 2 * PAD)
@@ -344,7 +344,7 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, FAILED, READY 
 @property (strong) NSStackView *content;
 @property (strong) LauncherBar *bar;
 @property (strong) NSTextField *status;
-@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch;
+@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *blur;
 @property (copy) NSString *game, *problem, *details;
 @property (strong) NSTask *task;
 @property (strong) id<NSObject> awake;
@@ -490,6 +490,11 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.torch.toolTip = @"What stands in the light of the flashlight throws long shadows. The original game has none. They need Contact-Hardening Shadows (PCSS), which is on by default in the game's options.";
         [self.torch addItemsWithTitles:@[@"On", @"Off"]];
         [self.torch selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_TORCH_KEY] ? 0 : 1];
+        self.blur = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+        self.blur.accessibilityLabel = @"Motion Blur";
+        self.blur.toolTip = @"Moving Objects blurs people and things that move quickly. Objects and Camera also blurs the picture when you turn. Your weapon stays sharp while you turn.";
+        [self.blur addItemsWithTitles:@[@"Off", @"Moving Objects", @"Objects and Camera"]];
+        [self.blur selectItemAtIndex:MAX(0, MIN(2, [NSUserDefaults.standardUserDefaults integerForKey:@GP_BLUR_KEY]))];
         NSButton *play = [self button:@"Play" action:@selector(play:) main:YES];
         [play.widthAnchor constraintEqualToConstant:TEXT_W].active = YES;
         [body addObject:[self row:@[text(@"Resolution", 13, NSFontWeightRegular, C_TEXT), self.resolution]]];
@@ -497,6 +502,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [body addObject:[self row:@[text(@"Contact Shadows", 13, NSFontWeightRegular, C_TEXT), self.contact]]];
         [body addObject:[self row:@[text(@"Volumetric Light", 13, NSFontWeightRegular, C_TEXT), self.volumetric]]];
         [body addObject:[self row:@[text(@"Flashlight Shadows", 13, NSFontWeightRegular, C_TEXT), self.torch]]];
+        [body addObject:[self row:@[text(@"Motion Blur", 13, NSFontWeightRegular, C_TEXT), self.blur]]];
         [body addObject:play];
         if (self.untested) [body addObject:text(@"This version of F.E.A.R. hasn't been tested with this app. If something doesn't work, please report it on GitHub.", 12, NSFontWeightRegular, C_WARN)];
         [body addObject:text(@"More graphics options are in the game: Options > Performance > Advanced video card options > Mac. Connect a controller before you press Play.", 12, NSFontWeightRegular, C_HINT)];
@@ -548,7 +554,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     w.contentView = root;
 
     /* the picture: 4:3 like the game's screens, moved to the right so its middle is beside the panel */
-    CGRect whole = NSRectToCGRect(frame), art = CGRectMake(150, -24, 920, 690);    /* without the light strip at the top */
+    CGRect whole = NSRectToCGRect(frame), art = CGRectMake(126, -23, 968, 726);    /* without the light strip at the top */
     self.drawn = [CALayer layer];
     self.drawn.frame = whole;
     CGImageRef img = gp_art_drawn_background((size_t)WIN_W * 2, (size_t)WIN_H * 2);
@@ -853,6 +859,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     [NSUserDefaults.standardUserDefaults setBool:self.contact.indexOfSelectedItem == 1 forKey:@GP_CONTACT_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.volumetric.indexOfSelectedItem == 1 forKey:@GP_VOLUMETRIC_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.torch.indexOfSelectedItem == 0 forKey:@GP_TORCH_KEY];
+    [NSUserDefaults.standardUserDefaults setInteger:self.blur.indexOfSelectedItem forKey:@GP_BLUR_KEY];
     self.play = YES;
     [self wake];
 }

@@ -131,6 +131,7 @@ typedef struct {
     uint32_t stride_mask;                     /* streams used */
     MTLVertexFormat attr_fmt[16]; uint8_t attr_stream[16]; uint16_t attr_offset[16]; uint16_t attr_mask;
     uint32_t stream_step[16];                 /* instancing: 0 per-vertex, else per-instance rate */
+    uint32_t motion;                          /* the motion of a surface (gp_enhance.h) */
     uint32_t shadow_map;                      /* a shadow map caster (gp_enhance.h): depth only, no pixel shader */
     uintptr_t vs, ps;
 } pso_key;
@@ -382,6 +383,27 @@ static void trace_draw(const gp_vdecl *decl, const stream_bind *streams)
 /* set by prepare() when the draw is a shadow map caster: the caller adds the vertices to `caster` and hands it over */
 static bool is_caster;
 static bool also_caster;                      /* the draw goes to the screen, and `caster` to the shadow map of the flashlight */
+static bool also_mover;                       /* ... and `mover` to the motion blur */
+static gp_enh_draw mover;
+/* what the pipelines of the movers of this frame are made from; most of them are never needed, as they stand still */
+static struct { uint32_t vs; sm_key vk; pso_key pk; } *mover_key;
+static int mover_slot;
+id<MTLRenderPipelineState> gp_d3d9_mover_pipeline(uint32_t slot, MTLPixelFormat depth)
+{
+    static id<MTLFunction> ps;
+    if (!ps) ps = compile("#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct min_ { float4 pos [[position]]; float4 now [[user(t0)]]; float4 was [[user(t1)]]; };\n"
+        "fragment float4 gp_main(min_ in [[stage_in]]) {\n"           /* as motion_fs of smaa.metal */
+        "    if (!(in.was.w > 1e-6f)) return float4(0.0f, 0.0f, min(in.now.w, 6.0e4f), 0.0f);\n"
+        "    float2 v = (in.now.xy / in.now.w - in.was.xy / in.was.w) * float2(0.5f, -0.5f);\n"
+        "    return float4(v, min(in.now.w, 6.0e4f), min(in.was.w, 6.0e4f)); }\n", "motion of a surface");
+    typeof(*mover_key) *k = &mover_key[slot];
+    if (!gp_res_at(k->vs) || !gp_res_at(k->vs)->priv) return nil;
+    id<MTLFunction> vs = shader_variant(k->vs, &k->vk, NULL);
+    k->pk.depth = depth;
+    k->pk.vs = (uintptr_t)(__bridge void *)vs; k->pk.ps = (uintptr_t)(__bridge void *)ps;
+    return pipeline(&k->pk, vs, ps);
+}
 
 static uint32_t vertex_inputs(const gp_vdecl *decl, sm_key *vk, pso_key *pk)
 {
@@ -446,7 +468,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     make_tables();
     gp_d3d9_update_mips();
     int enh = gp_enh_draw_begin();
-    is_caster = also_caster = false;
+    is_caster = also_caster = also_mover = false;
     if (enh == GP_ENH_SKIP) return false;
     if (!D.vs) enh = GP_ENH_PLAIN;
     is_caster = enh == GP_ENH_CASTER;
@@ -479,6 +501,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         gp_res *target = gp_res_at(D.rt[0]);
         pkk.float_target = target && target->tex.pixelFormat == MTLPixelFormatRGBA16Float;
         pkk.shadow_mask = enh == GP_ENH_MASKED;
+        pkk.calm = gp_enh.calm;
         pkk.material = !D.pass_gbuffer || D.rs[27] ? 0 : D.material_map ? 2 : 1;
         pkk.material_color = pkk.material && D.color_map;
         soft = gp_enh_soft();
@@ -522,7 +545,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     [D.enc setTriangleFillMode:D.rs[8] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
     float bias, slope;
     memcpy(&bias, &D.rs[195], 4); memcpy(&slope, &D.rs[175], 4);
-    [D.enc setDepthBias:bias * (dsr && dsr->format == D3DFMT_D16 ? 65535.0f : 16777215.0f) slopeScale:slope clamp:0];
+    mover.bias = bias * (dsr && dsr->format == D3DFMT_D16 ? 65535.0f : 16777215.0f); mover.slope = slope;
+    [D.enc setDepthBias:mover.bias slopeScale:slope clamp:0];
     d3d_viewport vp = D.viewport;
     const bool scaled = gp_d3d9_scaled();
     const float kx = scaled ? D.scale_x : 1.0f, ky = scaled ? D.scale_y : 1.0f;
@@ -549,9 +573,12 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         vm.pos_fixup[1] = -1.0f / ((float)vp.h * ky);                        /* +0.5 px down */
         if (D.jitter != 0 && D.rt[0] == D.backbuffer && dsr && D.rs[7]) { vm.pos_fixup[0] *= 1.0f + 2.0f * D.jitter; vm.pos_fixup[1] *= 1.0f + 2.0f * D.jitter; }
         for (int i = 0; i < 6; i++) memcpy(vm.clip_planes[i], D.clip_planes[i], 16);
-        [vtable setAddress:gp_transient(D.vs_const, sizeof D.vs_const, 256, NULL) atIndex:16];
-        [vtable setAddress:gp_transient(&vm, sizeof vm, 256, NULL) atIndex:17];
-        [vtable setAddress:vertex_ints() atIndex:18];
+        mover.constants = gp_transient(D.vs_const, sizeof D.vs_const, 256, NULL);
+        mover.misc = gp_transient(&vm, sizeof vm, 256, NULL);
+        mover.ints = vertex_ints();
+        [vtable setAddress:mover.constants atIndex:16];
+        [vtable setAddress:mover.misc atIndex:17];
+        [vtable setAddress:mover.ints atIndex:18];
     } else gp_ff_bind_vertex(vtable, (float)vp.x, (float)vp.y, (float)vp.w, (float)vp.h);
     [D.enc setArgumentTable:vtable atStages:MTLRenderStageVertex];
 
@@ -620,6 +647,20 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
             }
         }
         also_caster = true;
+    }
+    if (vsr && !(D.streams[0].freq & 0x80000000u) && (mover_slot = gp_enh_moves()) >= 0) {
+        if (!mover_key) mover_key = calloc(GP_ENH_MOVERS, sizeof *mover_key);
+        typeof(*mover_key) *k = &mover_key[mover_slot];
+        k->vs = D.vs; k->vk = vk; k->vk.motion = true; k->vk.clip_planes = 0;
+        memset(&k->pk, 0, sizeof k->pk);                                 /* the padding is hashed too */
+        k->pk.color[0] = GP_ENH_MOTION_FORMAT; k->pk.write[0] = 0xf; k->pk.motion = 1;
+        k->pk.stride_mask = stream_used; k->pk.attr_mask = pk.attr_mask;
+        memcpy(k->pk.attr_fmt, pk.attr_fmt, sizeof pk.attr_fmt);
+        memcpy(k->pk.attr_stream, pk.attr_stream, sizeof pk.attr_stream);
+        memcpy(k->pk.attr_offset, pk.attr_offset, sizeof pk.attr_offset);
+        mover.streams = stream_used;
+        for (int s = 0; s < 16; s++) if (stream_used & (1u << s)) { mover.addr[s] = streams[s].addr; mover.stride[s] = streams[s].stride; }
+        also_mover = true;
     }
     trace_draw(decl, streams);
     gp_debug_trace("draw");
@@ -737,6 +778,26 @@ static uint32_t traced_draw(uint32_t (*impl)(gp_thread *), const char *name, gp_
     return r;
 }
 
+/* the surface just drawn: its vertices */
+static void hand_over(MTLPrimitiveType pt, uint32_t type, bool indexed, uint32_t count, uint32_t first, int32_t base, MTLIndexType it, uint64_t indices, uint64_t bytes)
+{
+    if (type != 4 && type != 5) return;
+    gp_enh_draw *const to[2] = { also_caster ? &caster : NULL, also_mover ? &mover : NULL };
+    for (int i = 0; i < 2; i++) {
+        gp_enh_draw *d = to[i];
+        if (!d) continue;
+        d->prim = pt; d->indexed = indexed; d->count = count; d->first = first; d->base = base;
+        d->index_type = it; d->indices = indices; d->index_bytes = bytes;
+    }
+    if (also_caster) gp_enh_torch_caster(&caster);
+    if (also_mover) {
+        const gp_vdecl *decl = current_decl();
+        bool model = false;
+        for (uint32_t i = 0; i < decl->n; i++) if (decl->e[i].usage == 1 || decl->e[i].usage == 2) model = true;       /* D3DDECLUSAGE_BLENDWEIGHT, _BLENDINDICES */
+        gp_enh_mover(&mover, (uint32_t)mover_slot, model, D.vs_const);
+    }
+}
+
 static uint32_t DrawPrimitive_impl(gp_thread *t)
 {
     /* (this, type, StartVertex, PrimitiveCount) */
@@ -752,7 +813,7 @@ static uint32_t DrawPrimitive_impl(gp_thread *t)
         gp_enh_caster(&caster);
         return D3D_OK;
     }
-    if (also_caster && (type == 4 || type == 5)) { caster.prim = pt; caster.first = start; caster.count = nv; gp_enh_torch_caster(&caster); }
+    hand_over(pt, type, false, nv, start, 0, MTLIndexTypeUInt16, 0, 0);
     if (type == 6) {
         uint32_t n;
         uint64_t ib = fan_indices(count, start, &n);
@@ -782,11 +843,7 @@ static uint32_t DrawIndexedPrimitive_impl(gp_thread *t)
         gp_enh_caster(&caster);
         return D3D_OK;
     }
-    if (also_caster && (type == 4 || type == 5)) {
-        caster.prim = pt; caster.indexed = true; caster.count = nv; caster.base = base;
-        caster.index_type = isize == 4 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16; caster.indices = addr; caster.index_bytes = ib->size - start * isize;
-        gp_enh_torch_caster(&caster);
-    }
+    hand_over(pt, type, true, nv, 0, base, isize == 4 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16, addr, ib->size - start * isize);
     if (type == 6) {
         /* indexed fan: expand the fan through the index buffer contents */
         uint32_t *ix; uint32_t n = count * 3;

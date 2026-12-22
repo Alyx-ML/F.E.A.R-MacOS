@@ -209,6 +209,11 @@ typedef struct {
     int pad_src[3];                   /* texm3x2pad / texm3x3pad source registers pending */
     int pad_stage[3];
     int npad;
+    /* sm_key.calm: what the temporary registers of a lit pixel shader hold */
+    struct { uint8_t map;             /* xyz comes out of a texture: 1 as it is, 2 moved by a constant, 3 scaled and moved */
+             int normal;              /* xyz is the normalized vector n<number> of a normal map */
+             int dot; } reg[32];      /* x is the dot product <number>, one side of which is a normal of a normal map */
+    int calm;                         /* the last number */
 } gen;
 
 static const char comp_ch[4] = { 'x', 'y', 'z', 'w' };
@@ -335,6 +340,43 @@ static void sample(gen *g, int s, const char *coord, char *out, size_t cap, cons
     g->info->sampler_mask |= (uint16_t)(1u << s);
 }
 
+/* Highlights (sm_key.calm). The game's lit shaders take a normal from a normal map, normalize it and raise its cosine to the half
+   vector to the power of the gloss. Follows these three steps; `calm` receives the power, "" where the pattern does not hold. */
+static void follow_highlight(gen *g, const ins *in, const char *a, const char *b, char *calm, size_t cap)
+{
+    *calm = 0;
+    if (!in->has_dst || (in->dst.type != R_TEMP && in->dst.type != R_TEMPF16) || in->dst.num >= 32) return;
+    typeof(g->reg[0]) to = {0}, from[2] = {{0}};
+    for (int i = 0; i < 2 && i < in->nsrc; i++)
+        if ((in->src[i].type == R_TEMP || in->src[i].type == R_TEMPF16) && in->src[i].num < 32 &&
+            in->src[i].swz[0] == 0 && (in->src[i].swz[1] == 1 || in->op == OP_POW)) from[i] = g->reg[in->src[i].num];
+    switch (in->op) {
+    case OP_TEX: to.map = g->p->major >= 2 && sampler_type(g, in->src[1].num) == SM_TEX_2D; break;
+    case OP_ADD: case OP_SUB: to.map = from[0].map == 1 || from[1].map == 1 ? 2 : 0; break;
+    case OP_MAD: to.map = from[0].map == 1 || from[1].map == 1 ? 3 : 0; break;
+    case OP_NRM:
+        if (!from[0].map) break;
+        to.normal = ++g->calm;                                           /* how much shorter than 1 the mean of the map's normals is */
+        put(&g->b, "    float n%d = %s;\n", to.normal, from[0].map == 2 ? "2.0f" : "1.0f");
+        put(&g->b, "    n%d *= length((%s).xyz);\n", to.normal, a);
+        break;
+    case OP_DP3: {
+        const int n = from[0].normal ? from[0].normal : from[1].normal;
+        if (!n) break;
+        to.dot = n;
+        put(&g->b, "    float3 na%d = (%s).xyz - (%s).xyz;\n", ++g->calm, a, b);
+        put(&g->b, "    float nl%d = n%d;\n", g->calm, n);
+        to.dot = g->calm;
+        break; }
+    case OP_POW:
+        if (from[0].dot) snprintf(calm, cap, "float4(sm_calm_pow(abs((%s).x), (%s).x, na%d, nl%d))", a, b, from[0].dot, from[0].dot);
+        break;
+    default: break;
+    }
+    const uint8_t mask = in->dst.mask ? in->dst.mask : 0xf;
+    if (mask & 1) g->reg[in->dst.num] = to;                              /* else x stays as it was */
+}
+
 /* ------------------------------------------------------------- instructions */
 static void emit(gen *g, ins *in, ins *next)
 {
@@ -344,6 +386,8 @@ static void emit(gen *g, ins *in, ins *next)
     if (in->nsrc > 1 && in->src[1].type != R_SAMPLER) src(g, &in->src[1], b, sizeof b);
     if (in->nsrc > 2) src(g, &in->src[2], c, sizeof c);
     (void)next;
+    char calm[2200] = "";
+    if (g->key->calm && p->pixel) follow_highlight(g, in, a, b, calm, sizeof calm);
     switch (in->op) {
     case OP_NOP: case OP_PHASE: case OP_DCL: case OP_DEF: case OP_DEFI: case OP_DEFB: return;
     case OP_MOV: case OP_MOVA: dst_write(g, &in->dst, a); return;
@@ -373,7 +417,9 @@ static void emit(gen *g, ins *in, ins *next)
     case OP_DP2ADD: snprintf(e, sizeof e, "float4(dot((%s).xy, (%s).xy) + (%s).x)", a, b, c); break;
     case OP_LIT: snprintf(e, sizeof e, "sm_lit(%s)", a); break;
     case OP_DST: snprintf(e, sizeof e, "float4(1.0f, (%s).y * (%s).y, (%s).z, (%s).w)", a, b, a, b); break;
-    case OP_POW: snprintf(e, sizeof e, "float4(pow(abs((%s).x), (%s).x))", a, b); break;
+    case OP_POW:
+        if (*calm) { snprintf(e, sizeof e, "%s", calm); break; }
+        snprintf(e, sizeof e, "float4(pow(abs((%s).x), (%s).x))", a, b); break;
     case OP_CRS: snprintf(e, sizeof e, "float4(cross((%s).xyz, (%s).xyz), 0.0f)", a, b); break;
     case OP_NRM: snprintf(e, sizeof e, "((%s) * rsqrt(max(dot((%s).xyz, (%s).xyz), 1e-30f)))", a, a, a); break;
     case OP_SINCOS: snprintf(e, sizeof e, "float4(cos((%s).x), sin((%s).x), 0.0f, 0.0f)", a, a); break;
@@ -498,6 +544,13 @@ static const char *prelude =
     "static inline bool sm_alpha_ok(float a, float ref, uint f) {\n"
     "  switch (f) { case 1: return false; case 2: return a < ref; case 3: return a == ref; case 4: return a <= ref;\n"
     "  case 5: return a > ref; case 6: return a != ref; case 7: return a >= ref; default: return true; } }\n"
+    /* A highlight that is narrower than what one pixel sees of the surface sparkles as the camera moves. The spread of the angle
+       inside the pixel, and that of the normals that the map's mip level has averaged (Toksvig 2005), widen it (Kaplanyan et al.
+       2016, Tokuyoshi and Kaplanyan 2019); it gets darker by as much, so that the light of the whole stays the same. */
+    "static inline float sm_calm_pow(float x, float p, float3 a, float len) {\n"
+    "  float3 dx = dfdx(a), dy = dfdy(a); float s = clamp(len, 0.4f, 0.99f);\n"
+    "  float wide = min(0.32f * (dot(dx, dx) + dot(dy, dy)), 0.18f) + 2.0f * (0.99f - s) / s, q = max(2.0f / (2.0f / (p + 2.0f) + wide) - 2.0f, 0.5f);\n"
+    "  return pow(x, min(p, q)) * (min(p, q) + 2.0f) / (p + 2.0f); }\n"
     "struct sm_varyings { float4 pos [[position]]; float4 d0 [[user(d0)]]; float4 d1 [[user(d1)]];"
     " float4 t0 [[user(t0)]]; float4 t1 [[user(t1)]]; float4 t2 [[user(t2)]]; float4 t3 [[user(t3)]];"
     " float4 t4 [[user(t4)]]; float4 t5 [[user(t5)]]; float4 t6 [[user(t6)]]; float4 t7 [[user(t7)]];"
@@ -550,7 +603,8 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                " float4 t4 [[user(t4)]]; float4 t5 [[user(t5)]]; float4 t6 [[user(t6)]]; float4 t7 [[user(t7)]];"
                " float fog [[user(fog)]]; float psize [[point_size]]; float clip [[clip_distance]] [%d]; };\n",
                key->clip_planes ? 6 : 1);
-        put(b, "vertex vout gp_main(%sconstant float4 *c [[buffer(16)]], constant sm_vs_misc *m [[buffer(17)]],"
+        if (key->motion) put(b, "static vout sm_run(%sconstant float4 *c, constant sm_ints *ints) {\n", any ? "vin vi, " : "");
+        else put(b, "vertex vout gp_main(%sconstant float4 *c [[buffer(16)]], constant sm_vs_misc *m [[buffer(17)]],"
                " constant sm_ints *ints [[buffer(18)]]%s) {\n", any ? "vin vi [[stage_in]], " : "",
                key->shadow ? ", constant sm_shadow *sh [[buffer(19)]], uint instance [[instance_id]]" : "");
         put(b, "    vout o = {};\n    o.d0 = float4(0.0f); o.d1 = float4(0.0f);\n    float ofog = 1.0f; float opts = 1.0f;\n    int4 a0 = int4(0);\n");
@@ -655,6 +709,16 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                    "    o.layer = face;\n");
         else put(b, "    o.pos = float4(q.x * 2.0f - 1.0f, 1.0f - q.y * 2.0f, q.z, 1.0f);\n");
         put(b, "    return o;\n}\n");
+    } else if (!p.pixel && key->motion) {
+        bool any = false;
+        for (int r = 0; r < 16; r++) if ((info->input_mask & (1u << r)) && key->input_class[r]) any = true;
+        put(b, "    return o;\n}\n"
+               "struct mout { float4 pos [[position]]; float4 now [[user(t0)]]; float4 was [[user(t1)]]; };\n"
+               "vertex mout gp_main(%sconstant float4 *c [[buffer(16)]], constant sm_vs_misc *m [[buffer(17)]], constant sm_ints *ints [[buffer(18)]],"
+               " constant float4 *last [[buffer(19)]]) {\n"
+               "    mout o; o.now = sm_run(%sc, ints).pos; o.was = sm_run(%slast, ints).pos;\n"
+               "    o.pos = o.now; o.pos.xy += m->pos_fixup.xy * o.pos.w;\n    return o;\n}\n",
+               any ? "vin vi [[stage_in]], " : "", any ? "vi, " : "", any ? "vi, " : "");
     } else if (!p.pixel) {
         put(b, "    o.pos.xy += m->pos_fixup.xy * o.pos.w;\n");
         put(b, "    o.d0 = saturate(o.d0); o.d1 = saturate(o.d1);\n");
@@ -715,7 +779,7 @@ int main(int argc, char **argv)
         uint32_t *w = malloc((size_t)n);
         if (fread(w, 1, (size_t)n, f) != (size_t)n) return 2;
         fclose(f);
-        sm_key k = {0};
+        sm_key k = { .calm = getenv("SM_CALM") != NULL, .motion = getenv("SM_MOTION") != NULL };
         for (int r = 0; r < 16; r++) k.input_class[r] = 1;
         sm_info info;
         char err[256];

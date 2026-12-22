@@ -32,6 +32,8 @@ typedef struct {
     uint8_t soft;                     /* pixel: fades out in front of the scene behind it, whose depth is in texture(19) (gp_enhance.m, geometry);
                                          1: the alpha, 2: the color */
     bool lit;                         /* pixel, with soft: smoke takes the light of the place it is in from texture(20) (gp_enhance.m, smoke) */
+    bool calm;                        /* pixel: highlights narrower than a pixel become wider and darker instead of sparkling */
+    bool motion;                      /* vertex: where the vertex is and where it was in the last frame, whose constants are in buffer(19) */
     bool float_target;                /* pixel: the render target is floating point: keep alpha in 0..1 as an 8-bit target does */
 } sm_key;
 

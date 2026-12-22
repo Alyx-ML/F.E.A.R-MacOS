@@ -99,6 +99,12 @@ under a lamp and dark in the shadow. It needs Contact-Hardening Shadows (PCSS) t
 **Flashlight Shadows** are off by default, because the original game has none. Switch them on in the launcher, and people,
 walls and objects throw moving shadows in the light of your flashlight. They need Contact-Hardening Shadows (PCSS) too.
 
+**Motion Blur** is off by default as well. In the launcher, *Moving Objects* blurs people and things that move quickly, and
+*Objects and Camera* also blurs the picture when you turn. Your weapon stays sharp while you turn, and the blur is equally
+long at any frame rate.
+
+Highlights on wet floors, metal and tiles are always calmed, so that they sparkle less while you move.
+
 Smoke, dust and sparks always fade out where they meet a wall or the floor, instead of being cut off in a straight line.
 
 16x anisotropic texture filtering is always on, whatever the game's own texture filtering option says. The game's own
@@ -113,6 +119,7 @@ on Medium, 85 on Maximum and 155 on Maximum with MetalFX Quality, contact shadow
 Volumetric Light was added later and takes about a quarter of a millisecond more per frame (measured in Bishop Rescue). It is
 left out for lights as large as a landscape, such as the sun. Flashlight Shadows take about half a millisecond while the
 flashlight is on, and the light on smoke about a tenth or less while there is smoke (both measured in Docks).
+Motion Blur takes about 0.4 milliseconds for moving objects and 0.6 with the camera (Docks, all on Medium).
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
 **Auto-detect** on the Performance page therefore changes nothing.
