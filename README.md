@@ -127,11 +127,19 @@ redraw those of the walls, floors, objects and people at twice their size, with 
 their compression. They run on your Mac's Neural Engine while you play, in two rounds: the first time you visit a place, its textures
 get sharper within a minute or two, about one per second. Then a larger network draws finer detail and more contrast into the walls, floors,
 objects, uniforms and gear, one texture every 3 to 50 seconds; faces and other skin stay as the first network drew them, because
-the larger one makes skin blotchy. Both rounds begin with what fills most of the screen. Both rounds are kept in `~/Library/Caches/FEAR Native`, and what is left when you quit
-goes on the next time you are there. macOS first prepares the larger network, once, which takes two to three minutes in the background. You notice the difference most up close.
+the larger one makes skin blotchy. Both rounds begin with what fills most of the screen. The results are kept in `~/Library/Caches/FEAR Native`, and what is left when you quit
+goes on the next time you are there. Only the best version of each texture stays on the disk. macOS first prepares the larger network, once, which takes two to three minutes in the background. You notice the difference most up close.
 Your weapon, sleeves and gloves go through the larger network a second time and end up at four times their size. That takes about
 a minute for each weapon, once, after you first hold it.
-Effects, menus and the HUD stay as they are.
+
+To have the whole game done in advance, press **Do All Now** next to Sharper Textures and leave the launcher open. It goes
+through all 2,338 pictures that the original game shows on surfaces: colors, glowing signs and screens, bullet holes, blood, and
+the paintings of the menus. On an M4 Pro the first network takes about half an hour for all of them, and the larger one several
+hours more. You can stop at any time and go on later. It mostly uses the Neural Engine; the GPU helps while nobody has touched
+the Mac for two minutes. It waits while you play, on battery power, and when the Mac gets hot. The finished textures should take
+about 550 megabytes on the disk. Smoke, fire and flashes stay as they are, because they are soft on purpose, and so do the HUD,
+skies that are cube maps, pictures smaller than 16 pixels, and the maps that hold numbers instead of colors, such as shininess;
+Realistic Materials takes care of the relief.
 
 **Weapon and Hands** appears in the launcher once you have made finer models of the pistol, the gloves and the sleeves: rounder
 shapes, stitching, folds and worn edges, on the game's own animations. A script makes them from your copy of the game in less than

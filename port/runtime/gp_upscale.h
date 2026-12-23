@@ -12,4 +12,5 @@ void gp_upscale_drawn(uint32_t index);
 void gp_upscale_frame(void);                               /* before each frame */
 uint8_t *gp_upscale_finer(uint64_t hash, uint32_t w, uint32_t h);      /* any thread: the redrawn picture of twice the size, if there is one; the caller frees it */
 void gp_upscale_forget(gp_res *r);                         /* the game releases or changes the texture */
+int gp_upscale_all(bool only_count);                       /* no game: makes a sharper version of every texture in gp_game_dir. Writes how far it is as the converter does; 0: all done */
 #endif

@@ -14,6 +14,7 @@
 #include "gp_surface.h"
 #include "gp_upscale.h"
 #include "gp_d3d9_state.h"
+#include <ctype.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <math.h>
@@ -173,7 +174,7 @@ static int by_color(const void *a, const void *b)
 }
 /* bytes of a mip level in a format with blocks of `block` bytes for 4x4 pixels, or 4 bytes per pixel (block 0) */
 static size_t level_bytes(uint32_t w, uint32_t h, uint32_t block) { return block ? (size_t)((w + 3) / 4) * ((h + 3) / 4) * block : (size_t)w * h * 4; }
-/* the hash of the first level of at most 16 pixels in a .dds file; 0: none */
+/* the hash of the first level of at most 16 pixels in a .dds file, or of its last one if all are larger; 0: none */
 static uint64_t dds_hash(int fd, uint64_t at, uint64_t size)
 {
     uint32_t d[32];
@@ -183,18 +184,23 @@ static uint64_t dds_hash(int fd, uint64_t at, uint64_t size)
     if (!w || !h || w > 8192 || h > 8192 || ((d[20] & 4) ? memcmp(&d[21], "DXT", 3) != 0 : d[22] != 32)) return 0;
     uint64_t o = 128;
     for (; (w > 16 || h > 16) && --levels; w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1) o += level_bytes(w, h, block);
-    uint8_t px[1024];
     const size_t n = level_bytes(w, h, block);
-    return w > 16 || h > 16 || o + n > size || pread(fd, px, n, (off_t)(at + o)) != (ssize_t)n ? 0 : gp_surface_hash(px, n, w, h);
+    uint8_t *px = o + n <= size ? malloc(n) : NULL;
+    const uint64_t x = px && pread(fd, px, n, (off_t)(at + o)) == (ssize_t)n ? gp_surface_hash(px, n, w, h) : 0;
+    free(px);
+    return x;
 }
-/* the color texture and the type a material file names */
-static NSString *read_material(const uint8_t *d, size_t n, int *type)
+/* the color texture and the type a material file names. glow: the texture of what shines by itself, such as signs and screens;
+   solid: a surface, which takes light, and no smoke, fire or flash */
+static NSString *read_material(const uint8_t *d, size_t n, int *type, NSString **glow, bool *solid)
 {
     NSString *color = nil;
     size_t o = 8;
 #define NEED(k) if (n - o < (size_t)(k)) return nil
     uint16_t len; uint32_t count, kind;
-    NEED(2); memcpy(&len, d + o, 2); o += 2; NEED(len + 4u); o += len;
+    NEED(2); memcpy(&len, d + o, 2); o += 2; NEED(len + 4u);
+    *solid = memmem(d + o, len, "\\solid\\", 7) || memmem(d + o, len, "\\Solid\\", 7);
+    o += len;
     memcpy(&count, d + o, 4); o += 4;
     for (uint32_t i = 0; i < count; i++) {
         NEED(6); memcpy(&kind, d + o, 4); memcpy(&len, d + o + 4, 2); o += 6; NEED(len);
@@ -206,6 +212,8 @@ static NSString *read_material(const uint8_t *d, size_t n, int *type)
         if (kind == 1) { memcpy(&len, d + o, 2); o += 2; value = len; NEED(value); }
         if (kind == 1 && nl == 11 && !memcmp(name, "tDiffuseMap", 11))
             color = [[[NSString alloc] initWithBytes:d + o length:value encoding:NSISOLatin1StringEncoding] lowercaseString];
+        if (kind == 1 && nl == 12 && !memcmp(name, "tEmissiveMap", 12))
+            *glow = [[[NSString alloc] initWithBytes:d + o length:value encoding:NSISOLatin1StringEncoding] lowercaseString];
         if (kind == 4 && nl == 12 && !memcmp(name, "SurfaceFlags", 12)) memcpy(type, d + o, 4);
         o += value;
     }
@@ -215,6 +223,13 @@ static NSString *read_material(const uint8_t *d, size_t n, int *type)
 typedef struct { uint32_t name; uint32_t at[2], packed[2], size[2]; uint32_t compression; } arch_file;       /* of a .Arch00 archive */
 typedef struct { uint32_t name, sub, next, files; } arch_dir;
 _Static_assert(sizeof(arch_file) == 32 && sizeof(arch_dir) == 16, "differs from the archive's layout");
+/* Which pictures are worth a sharper version. Of the effects: what lies on surfaces, such as bullet holes and blood, and cracked glass;
+   smoke, fire and flashes are meant to be soft. Of the menus: the paintings, but not the one to set the brightness with. */
+static bool effect_of_use(NSString *c, bool solid) { return solid || [c hasPrefix:@"fx\\blood\\"] || [c containsString:@"glass_shatter"]; }
+static bool painting(NSString *n) { return [n hasPrefix:@"interface\\menu\\art\\"] && ![n hasSuffix:@"calibration.dds"]; }
+static NSMutableSet<NSString *> *glows;                     /* textures of what shines */
+static NSMutableDictionary<NSString *, GPTextureFile *> *places;       /* where each texture's file is; only for gp_surface_library() */
+@implementation GPTextureFile @end
 static void read_archive(NSString *path, NSMutableDictionary<NSString *, NSNumber *> *materials, NSMutableDictionary<NSString *, NSNumber *> *textures, NSMutableSet<NSString *> *named)
 {
     const int fd = open(path.fileSystemRepresentation, O_RDONLY);
@@ -243,13 +258,21 @@ static void read_archive(NSString *path, NSMutableDictionary<NSString *, NSNumbe
                         NSString *n = [[NSString stringWithFormat:@"%s%s%s", names + d.name, names[d.name] ? "\\" : "", names + f.name] lowercaseString];
                         const uint64_t x = dds_hash(fd, at, size);
                         if (x) textures[n] = @(x);
+                        if (x && painting(n)) [named addObject:n];
+                        if (x && places) {
+                            GPTextureFile *g = [GPTextureFile new];
+                            g->name = n; g->archive = path; g->at = at; g->size = size;
+                            places[n] = g;
+                        }
                         continue;
                     }
                     if (size < 14 || size > 65536) continue;
                     uint8_t b[65536];
                     int type = 0;
-                    NSString *color = pread(fd, b, size, (off_t)at) == (ssize_t)size && !memcmp(b, "LTMI", 4) ? read_material(b, size, &type) : nil;
-                    if (color && ![color hasPrefix:@"fx\\"]) [named addObject:color];
+                    bool solid = false;
+                    NSString *glow = nil, *color = pread(fd, b, size, (off_t)at) == (ssize_t)size && !memcmp(b, "LTMI", 4) ? read_material(b, size, &type, &glow, &solid) : nil;
+                    if (color && (![color hasPrefix:@"fx\\"] || effect_of_use(color, solid))) [named addObject:color];
+                    if (glow && ![glow hasPrefix:@"fx\\"]) [glows addObject:glow];
                     if (!color || !type) continue;
                     NSNumber *before = materials[color];
                     materials[color] = before && before.intValue != type ? @(-1) : @(type);       /* -1: materials disagree */
@@ -280,14 +303,23 @@ static void read_types(void)
     done = true;
     NSMutableDictionary *materials = [NSMutableDictionary new], *textures = [NSMutableDictionary new];
     NSMutableSet<NSString *> *named = [NSMutableSet new];
+    glows = [NSMutableSet new];
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *root = [fm stringWithFileSystemRepresentation:gp_game_dir length:strlen(gp_game_dir)];
-    /* an expansion lies in a folder of the game's and uses the game's archives as well */
-    for (NSString *dir in @[root.stringByDeletingLastPathComponent, root, [root stringByAppendingPathComponent:@"FEARXP"], [root stringByAppendingPathComponent:@"FEARXP2"]])
+    /* An expansion lies in a folder of the game's and uses the game's archives as well. The game itself does not read those of the
+       expansions, which have other textures under the same names. */
+    const bool expansion = [root.lastPathComponent.uppercaseString hasPrefix:@"FEARXP"];
+    for (NSString *dir in expansion ? @[root.stringByDeletingLastPathComponent, root] : @[root])
         for (NSString *f in [[fm contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)])
             if ([f.pathExtension caseInsensitiveCompare:@"Arch00"] == NSOrderedSame) read_archive([dir stringByAppendingPathComponent:f], materials, textures, named);
-    colors = calloc(named.count + 1, sizeof *colors);
+    [glows minusSet:named];
+    colors = calloc(named.count + glows.count + 1, sizeof *colors);
     for (NSString *c in named) if (textures[c]) colors[ncolors++] = (struct color_of){ [textures[c] unsignedLongLongValue], kind_of(c) };
+    for (NSString *c in glows) if (textures[c]) colors[ncolors++] = (struct color_of){ [textures[c] unsignedLongLongValue], SURFACE_THING };
+    if (places) {
+        for (NSString *c in places) places[c]->kind = [named containsObject:c] ? kind_of(c) : [glows containsObject:c] ? SURFACE_THING : SURFACE_OTHER;
+        for (NSMutableSet *all in @[named, glows]) for (NSString *c in all) if (!textures[c] && [c hasSuffix:@".dds"]) gp_log("textures: %s is not in the archives, or not of a known kind", c.UTF8String);
+    }
     qsort(colors, ncolors, sizeof *colors, by_color);
     size_t kept = 0;                                       /* the same picture twice: once, of a person if one of them is */
     for (size_t i = 0; i < ncolors; i++) if (!kept || colors[kept - 1].hash != colors[i].hash) colors[kept++] = colors[i];
@@ -310,7 +342,6 @@ static uint64_t small_hash(id<MTLTexture> t)
     if (!block && f != MTLPixelFormatBGRA8Unorm) return 0;
     uint32_t w = (uint32_t)t.width, h = (uint32_t)t.height, level = 0;
     for (; (w > 16 || h > 16) && level + 1 < t.mipmapLevelCount; level++) { w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; }
-    if (w > 16 || h > 16) return 0;
     const size_t n = level_bytes(w, h, block);
     __attribute__((objc_precise_lifetime)) id<MTLBuffer> b = [gp_mtl newBufferWithLength:n options:MTLResourceStorageModeShared];
     id<MTLCommandBuffer> c = [queue commandBuffer];
@@ -335,6 +366,51 @@ int gp_surface_colors(id<MTLTexture> t)
     const uint64_t x = small_hash(t);
     const struct color_of *found = x && ncolors ? bsearch(&x, colors, ncolors, sizeof *colors, by_value) : NULL;
     return found ? found->kind : SURFACE_OTHER;
+}
+
+NSArray<GPTextureFile *> *gp_surface_library(void)
+{
+    if (!make_reader()) return nil;
+    places = [NSMutableDictionary new];
+    read_types();
+    NSMutableArray<GPTextureFile *> *all = [NSMutableArray new];
+    for (NSString *c in [places.allKeys sortedArrayUsingSelector:@selector(compare:)]) if (places[c]->kind != SURFACE_OTHER) [all addObject:places[c]];
+    places = nil;
+    return all;
+}
+/* The engine leaves out the largest level of the textures of what shines, even at its best setting (TextureGroupOffsetE). It goes by the
+   last letter in the name that stands alone behind an underscore, as in light_e.dds or tower_e2.dds */
+static bool shines(NSString *name)
+{
+    const char *n = name.UTF8String;
+    char last = 0;
+    for (; *n; n++) if (*n == '_' && strchr("dnse", n[1]) && n[1] && !isalpha((unsigned char)n[2])) last = n[1];
+    return last == 'e';
+}
+/* the first level of a texture that the renderer gets, as it makes it (gp_d3d9_res.m) */
+id<MTLTexture> gp_surface_load(GPTextureFile *f)
+{
+    NSFileHandle *in = [NSFileHandle fileHandleForReadingAtPath:f->archive];
+    if (![in seekToOffset:f->at error:nil]) return nil;
+    NSData *data = [in readDataUpToLength:f->size error:nil];
+    const uint8_t *b = data.bytes;
+    uint32_t d[32];
+    if (data.length < 128 || memcmp(b, "DDS ", 4)) return nil;
+    memcpy(d, b, 128);
+    uint32_t h = d[3], w = d[4];
+    const uint32_t dxt = d[20] & 4 ? d[21] >> 24 : 0, block = !dxt ? 0 : dxt == '1' ? 8 : 16;
+    if (!w || !h || w > 8192 || h > 8192 || (d[28] & 0x200) || ((d[20] & 4) ? memcmp(&d[21], "DXT", 3) != 0 : d[22] != 32 || d[23] != 0xff0000)) return nil;
+    b += 128;
+    size_t left = data.length - 128;
+    if (shines(f->name) && d[7] > 1 && level_bytes(w, h, block) < left) { const size_t n = level_bytes(w, h, block); b += n; left -= n; w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; }
+    if (level_bytes(w, h, block) > left) return nil;
+    MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:!block ? MTLPixelFormatBGRA8Unorm : dxt == '1' ? MTLPixelFormatBC1_RGBA : dxt <= '3' ? MTLPixelFormatBC2_RGBA : MTLPixelFormatBC3_RGBA
+        width:w height:h mipmapped:NO];
+    t.storageMode = MTLStorageModeShared; t.usage = MTLTextureUsageShaderRead;
+    if (!block && !(d[20] & 1)) t.swizzle = MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue, MTLTextureSwizzleOne);
+    id<MTLTexture> r = [gp_mtl newTextureWithDescriptor:t];
+    [r replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:b bytesPerRow:level_bytes(w, 1, block)];
+    return r;
 }
 
 /* ------------------------------------------------------------- the finished normal map (worker thread) */

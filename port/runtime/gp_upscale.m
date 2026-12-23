@@ -4,13 +4,17 @@
    the textures one after the other while the game is played, but not skin, which it makes blotchy. Both begin with what fills most
    of the screen: about once a second the GPU counts the pixels of each surface. Half of the new size is kept, because a texture of four times the size takes sixteen times the memory;
    only the weapon and the arms before the camera go through version 4 a second time and keep all of it. In memory they are ASTC (gp_astc.m).
-   Only the color textures of materials are redrawn: no effects, menus, or pictures of the HUD. A texture is drawn as it is until its
-   sharper version is ready. The results are kept as JPEG files in the caches folder, under a hash of the texture's pixels; the
-   transparency comes from the game's texture each time. */
+   All pictures on surfaces are redrawn, with what shines by itself, such as signs and screens, and the paintings of the menus (gp_surface.m
+   finds them): no smoke, fire or flashes, which are soft on purpose, no HUD, and no maps that hold numbers instead of colors.
+   A texture is drawn as it is until its sharper version is ready. The best result of each is kept as a HEIC file in the caches folder,
+   under a hash of the texture's pixels; the transparency comes from the game's texture each time.
+   gp_upscale_all() does the same for every texture of the game at once, without the game: the launcher starts it. */
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreML/CoreML.h>
 #import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <QuartzCore/QuartzCore.h>
 #include <os/lock.h>
 #include "gp_upscale.h"
@@ -18,9 +22,12 @@
 #include "gp_surface.h"
 #include "gp_d3d9_state.h"
 #include "gp_enhance.h"
+#include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #pragma clang diagnostic ignored "-Wc23-extensions"          /* #embed */
@@ -38,22 +45,26 @@ static const uint8_t manifest3[] = {
 #embed "../third_party/PBRify/upscaler_v4.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
 };
 enum { GROUPS = 4, INNER = 128, EDGE = 16, FADE = 8, TILE = INNER + 2 * EDGE,       /* neighbors overlap by 2 * FADE and are blended there */
-       LARGEST = 1024, SMALLEST = 64 };
+       LARGEST = 2048, SMALLEST = 16, LATER = 1 << 21 };                /* more pixels than this take too much memory while the game runs: only gp_upscale_all() */
 
-/* ------------------------------------------------------------- the networks (each on its own thread) */
+/* ------------------------------------------------------------- the networks */
 /* They run on the Neural Engine, which the game leaves idle; on the GPU it would take the time of the game's frames. Core ML prepares
    them for this Mac once and keeps the result in the caches folder. */
 typedef struct {
     int version;                                           /* of PBRify; the files of the results end with 1 for version 3, and 2 for version 4 */
     const uint8_t *manifest, *layers, *weights;
     size_t manifest_size, layers_size, weights_size;
+    MLComputeUnits units;
+    bool (*go_on)(uint64_t hash);                          /* asked before each tile; NULL: always */
+    pthread_mutex_t busy;                                  /* one tile at a time */
     bool tried;
     __unsafe_unretained MLModel *model;                    /* both are kept for good */
     __unsafe_unretained MLMultiArray *tile;                /* the input */
     float *y, *at, *out;
 } network;
-#define NETWORK(v) { .version = v, .manifest = manifest##v, .layers = layers##v, .weights = weights##v, .manifest_size = sizeof manifest##v, .layers_size = sizeof layers##v, .weights_size = sizeof weights##v }
-static network quick = NETWORK(3), detailed = NETWORK(4);
+#define NETWORK(v, on, ask) { .version = v, .units = on, .go_on = ask, .busy = PTHREAD_MUTEX_INITIALIZER, .manifest = manifest##v, .layers = layers##v, .weights = weights##v, .manifest_size = sizeof manifest##v, .layers_size = sizeof layers##v, .weights_size = sizeof weights##v }
+static bool may_go_on(uint64_t hash);
+static network quick = NETWORK(3, MLComputeUnitsCPUAndNeuralEngine, NULL), detailed = NETWORK(4, MLComputeUnitsCPUAndNeuralEngine, may_go_on);
 static bool make_network(network *net)
 {
     if (net->tried) return net->model != nil;
@@ -64,7 +75,7 @@ static bool make_network(network *net)
     NSURL *ready = [NSURL fileURLWithPath:[gp_surface_folder(@"Upscaler") stringByAppendingPathComponent:
         [NSString stringWithFormat:@"v%d-%016llx.mlmodelc", net->version, gp_surface_hash(net->layers, net->layers_size, 0, 0) ^ gp_surface_hash(net->weights, net->weights_size, 0, 0)]]];
     MLModelConfiguration *c = [MLModelConfiguration new];
-    c.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
+    c.computeUnits = net->units;
     NSError *e = nil;
     model = [fm fileExistsAtPath:ready.path] ? [MLModel modelWithContentsOfURL:ready configuration:c error:&e] : nil;
     if (!model) {
@@ -222,17 +233,19 @@ static bool add_contrast(float *px, uint32_t w, uint32_t h, float much)
     return true;
 }
 /* RGBA8, 2w x 2h, opaque; the caller frees it. NULL: failed, or nobody wants it any more */
-static bool may_go_on(uint64_t hash);
 static uint8_t *redraw(network *net, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t hash, float contrast)
 {
     enum { N = 2 * (INNER + 2 * FADE), SKIP = 2 * (EDGE - FADE), OUT = 2 * TILE };
     const size_t n = (size_t)w * h * 4;
     float *px = calloc(n * 4, sizeof *px), ramp[N];        /* red, green, blue, weight */
     uint8_t *result = malloc(n * 4);
-    bool ok = px && result && make_network(net);
+    pthread_mutex_lock(&net->busy);
+    bool ok = make_network(net) && px && result;
+    pthread_mutex_unlock(&net->busy);
     for (int i = 0; i < N; i++) ramp[i] = fminf(1.0f, (fminf((float)i, (float)(N - 1 - i)) + 0.5f) / (4 * FADE));
     for (uint32_t ty = 0; ok && ty < h; ty += INNER) for (uint32_t tx = 0; ok && tx < w; tx += INNER) @autoreleasepool {
-        if (net->version != 3 && !may_go_on(hash)) { ok = false; break; }
+        if (net->go_on && !net->go_on(hash)) { ok = false; break; }
+        pthread_mutex_lock(&net->busy);
         [net->tile getMutableBytesWithHandler:^(void *bytes, NSInteger size, NSArray<NSNumber *> *strides) {
             const NSInteger plane = strides[1].integerValue, row = strides[2].integerValue;
             for (uint32_t y = 0; y < TILE; y++) for (uint32_t x = 0; x < TILE; x++) {
@@ -240,14 +253,15 @@ static uint8_t *redraw(network *net, const uint8_t *rgba, uint32_t w, uint32_t h
                 for (NSInteger k = 0; k < 3; k++) ((__fp16 *)bytes)[k * plane + (NSInteger)y * row + x] = p[k] / 255.0f;
             }
         }];
-        if (!(ok = run_tile(net))) break;
-        for (uint32_t y = 0; y < N; y++) for (uint32_t x = 0; x < N; x++) {
+        ok = run_tile(net);
+        for (uint32_t y = 0; ok && y < N; y++) for (uint32_t x = 0; x < N; x++) {
             float *q = px + 4 * ((size_t)((2 * ty + y + 2 * h * FADE - 2 * FADE) % (2 * h)) * 2 * w + (2 * tx + x + 2 * w * FADE - 2 * FADE) % (2 * w));
             const float f = ramp[x] * ramp[y];
             const float *o = net->out + 3 * ((y + SKIP) * OUT + x + SKIP);
             for (uint32_t k = 0; k < 3; k++) q[k] += f * o[k];
             q[3] += f;
         }
+        pthread_mutex_unlock(&net->busy);
     }
     for (size_t i = 0; ok && i < n; i++) for (int k = 0; k < 3; k++) px[4 * i + (size_t)k] /= px[4 * i + 3];
     if (ok) ok = put_back_colors(px, rgba, w, h) && (contrast <= 0 || add_contrast(px, 2 * w, 2 * h, contrast));
@@ -295,19 +309,48 @@ static uint8_t *read_file(NSURL *file, uint32_t w, uint32_t h)
     if (s) CFRelease(s);
     return p;
 }
-static void write_file(NSURL *file, uint8_t *p, uint32_t w, uint32_t h)
+/* round: 1 for version 3, 2 for version 4, 3 for its second time. Files of earlier versions of the app are JPEG */
+static NSString *folder(void)
 {
-    CGContextRef c = drawing(p, w, h);
+    static NSString *f;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ f = gp_surface_folder(@"Sharper Textures"); });
+    return f;
+}
+static NSURL *file_of(uint64_t hash, uint32_t w, uint32_t h, int round, NSString *type)
+{
+    return [NSURL fileURLWithPath:[folder() stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx-%ux%u-%d.%@", hash, w, h, round, type]]];
+}
+/* a file's picture: the third round's is four times the size of the game's texture, the others twice */
+static uint8_t *made_before(uint64_t hash, uint32_t w, uint32_t h, int round)
+{
+    const uint32_t s = round == 3 ? 4 : 2;
+    uint8_t *p = read_file(file_of(hash, w, h, round, @"heic"), s * w, s * h);
+    return p ? p : read_file(file_of(hash, w, h, round, @"jpg"), s * w, s * h);
+}
+static bool there(uint64_t hash, uint32_t w, uint32_t h, int round, NSString *type) { return access(file_of(hash, w, h, round, type).fileSystemRepresentation, R_OK) == 0; }
+/* The worse version goes once the better one is there; but the third round is made of the second, and gp_surface.m needs that too. HEIC
+   takes about half the space of JPEG, and what it loses is far below what ASTC loses afterwards. */
+static bool keep_file(uint64_t hash, uint32_t w, uint32_t h, int round, uint8_t *p)
+{
+    const uint32_t s = round == 3 ? 4 : 2;
+    CGContextRef c = drawing(p, s * w, s * h);
     CGImageRef i = c ? CGBitmapContextCreateImage(c) : NULL;
     NSMutableData *d = [NSMutableData new];
-    CGImageDestinationRef o = i ? CGImageDestinationCreateWithData((__bridge CFMutableDataRef)d, CFSTR("public.jpeg"), 1, NULL) : NULL;
+    CGImageDestinationRef o = i ? CGImageDestinationCreateWithData((__bridge CFMutableDataRef)d, CFSTR("public.heic"), 1, NULL) : NULL;
+    bool ok = false;
     if (o) {
-        CGImageDestinationAddImage(o, i, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.95 });
-        if (CGImageDestinationFinalize(o)) [d writeToURL:file atomically:YES];
+        CGImageDestinationAddImage(o, i, (__bridge CFDictionaryRef)@{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @0.85 });
+        ok = CGImageDestinationFinalize(o) && [d writeToURL:file_of(hash, w, h, round, @"heic") atomically:YES];
         CFRelease(o);
     }
     if (i) CGImageRelease(i);
     if (c) CGContextRelease(c);
+    if (ok) {
+        unlink(file_of(hash, w, h, round, @"jpg").fileSystemRepresentation);
+        if (round == 2) for (NSString *type in @[@"heic", @"jpg"]) unlink(file_of(hash, w, h, 1, type).fileSystemRepresentation);
+    }
+    return ok;
 }
 
 /* ------------------------------------------------------------- the finished texture */
@@ -434,22 +477,27 @@ static bool may_go_on(uint64_t hash)
         usleep(50000);
     }
 }
-static NSURL *file_of(uint64_t hash, uint32_t w, uint32_t h, int round)
-{
-    static NSString *folder;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ folder = gp_surface_folder(@"Sharper Textures"); });
-    return [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx-%ux%u-%d.jpg", hash, w, h, round]]];
-}
-/* a file's picture: the third round's is four times the size of the game's texture, the others twice */
-static uint8_t *made_before(uint64_t hash, uint32_t w, uint32_t h, int round)
-{
-    const uint32_t s = round == 3 ? 4 : 2;
-    return read_file(file_of(hash, w, h, round), s * w, s * h);
-}
 uint8_t *gp_upscale_finer(uint64_t hash, uint32_t w, uint32_t h) { return made_before(hash ? hash : 1, w, h, 2); }
 static bool held(int kind) { return kind == SURFACE_GUN || kind == SURFACE_ARMS; }
 static void improve(id<MTLTexture> t, uint32_t w, uint32_t h, uint64_t hash, int kind, float seen, int round);
+/* the second or third round of a texture from its pixels; the caller frees it. The faint skin of clothes is made again if its file is gone */
+static uint8_t *redraw_finer(network *first, network *net, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t hash, int kind, int round)
+{
+    uint8_t *q = NULL;
+    if (round == 3) {
+        uint8_t *half = made_before(hash, w, h, 2);
+        q = half ? redraw(net, half, 2 * w, 2 * h, hash, 0.35f) : NULL;
+        free(half);
+    } else {
+        uint8_t *soft = kind == SURFACE_CLOTHED ? made_before(hash, w, h, 1) : NULL;
+        if (kind == SURFACE_CLOTHED && !soft) soft = redraw(first, rgba, w, h, hash, 0);
+        if (kind != SURFACE_CLOTHED || soft) q = redraw(net, rgba, w, h, hash, 1);
+        if (q && soft && !keep_skin(q, soft, rgba, w, h)) { free(q); q = NULL; }
+        free(soft);
+    }
+    if (q) keep_file(hash, w, h, round, q);
+    return q;
+}
 /* one of the second round, on the improver thread */
 static void improve_next(void)
 {
@@ -468,18 +516,7 @@ static void improve_next(void)
         const bool same = pixels && (now ? now : 1) == hash;
         const uint32_t s = x->round == 3 ? 4 : 2;
         uint8_t *q = same ? made_before(hash, w, h, x->round) : NULL;       /* made since, if the picture left the game and came back */
-        if (same && !q && x->round == 3) {
-            uint8_t *half = made_before(hash, w, h, 2);
-            q = half ? redraw(&detailed, half, 2 * w, 2 * h, hash, 0.35f) : NULL;
-            free(half);
-            if (q) write_file(file_of(hash, w, h, 3), q, 4 * w, 4 * h);
-        } else if (same && !q) {
-            uint8_t *soft = x->kind == SURFACE_CLOTHED ? read_file(file_of(hash, w, h, 1), 2 * w, 2 * h) : NULL;
-            if (x->kind != SURFACE_CLOTHED || soft) q = redraw(&detailed, pixels.contents, w, h, hash, 1);
-            if (q && soft && !keep_skin(q, soft, pixels.contents, w, h)) { free(q); q = NULL; }
-            free(soft);
-            if (q) write_file(file_of(hash, w, h, 2), q, 2 * w, 2 * h);
-        }
+        if (same && !q) q = redraw_finer(&quick, &detailed, pixels.contents, w, h, hash, x->kind, x->round);
         id<MTLTexture> n = q ? texture_from(q, s, x->t, pixels.contents) : nil;
         free(q);
         os_unfair_lock_lock(&lock);
@@ -514,7 +551,7 @@ static void redraw_next(void)
     const uint32_t w = x->w, h = x->h;
     uint8_t *q = redraw(&quick, pixels.contents, w, h, x->hash, 0);
     id<MTLTexture> n = nil;
-    if (q) { write_file(file_of(x->hash, w, h, 1), q, 2 * w, 2 * h); n = texture_from(q, 2, x->t, pixels.contents); free(q); made++; }
+    if (q) { keep_file(x->hash, w, h, 1, q); n = texture_from(q, 2, x->t, pixels.contents); free(q); made++; }
     answer_with(x->index, x->since, n ? x->hash : 0, n);
     if (n && x->kind != SURFACE_PERSON) improve(x->t, w, h, x->hash, x->kind, x->seen, 2);
 }
@@ -526,7 +563,8 @@ static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
     dispatch_async(gp_surface_worker(), ^{ @autoreleasepool {
         const uint32_t w = (uint32_t)t.width, h = (uint32_t)t.height;
         const int kind = gp_surface_colors(t);
-        id<MTLBuffer> px = kind != SURFACE_OTHER ? gp_surface_pixels(t, 0) : nil;
+        const bool drawn = held(kind) && w > 1024;             /* the player's own finer texture (port/blender) is sharp already */
+        id<MTLBuffer> px = kind != SURFACE_OTHER && !drawn ? gp_surface_pixels(t, 0) : nil;
         if (!px) { answer_with(index, since, 0, nil); return; }
         const uint64_t x = gp_surface_hash(px.contents, (size_t)w * h * 4, w, h), hash = x ? x : 1;
         if (settled(t, index, since, hash)) return;
@@ -542,6 +580,7 @@ static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
             if (n && round < most) improve(t, w, h, hash, kind, 0, round + 1);
             return;
         }
+        if (w * h > LATER) { answer_with(index, since, 0, nil); return; }
         GPRedraw *r = [GPRedraw new];                        /* takes seconds: not in the way of what only has to be read */
         r->t = t; r->pixels = px; r->index = index; r->since = since; r->w = w; r->h = h; r->hash = hash; r->kind = kind;
         os_unfair_lock_lock(&lock);
@@ -651,6 +690,7 @@ void gp_upscale_forget(gp_res *r)
     }
     r->fine = FRESH;
 }
+static const char *playing_file(void) { return [folder() stringByAppendingPathComponent:@".playing"].fileSystemRepresentation; }
 id<MTLTexture> gp_upscaled(gp_res *r, uint32_t index)
 {
     if (atomic_exchange(&news, false)) take_answers();
@@ -658,7 +698,7 @@ id<MTLTexture> gp_upscaled(gp_res *r, uint32_t index)
     if (r->fine == PLAIN || r->fine == ASKED) return r->tex;
     if (r->fine == FRESH) {
         const MTLPixelFormat f = r->tex.pixelFormat;
-        const bool fits = r->kind == R_TEXTURE && r->levels > 1 && r->width >= SMALLEST && r->height >= SMALLEST && r->width <= LARGEST && r->height <= LARGEST &&
+        const bool fits = r->kind == R_TEXTURE && r->width >= SMALLEST && r->height >= SMALLEST && r->width <= LARGEST && r->height <= LARGEST &&
             !(r->width & (r->width - 1)) && !(r->height & (r->height - 1)) &&
             (f == MTLPixelFormatBC1_RGBA || f == MTLPixelFormatBC2_RGBA || f == MTLPixelFormatBC3_RGBA || f == MTLPixelFormatBGRA8Unorm) && !(r->tex.usage & MTLTextureUsageRenderTarget);
         r->fine = fits ? SEEN : PLAIN;
@@ -671,9 +711,186 @@ id<MTLTexture> gp_upscaled(gp_res *r, uint32_t index)
             upscaler = dispatch_queue_create("upscaler", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
             improver = dispatch_queue_create("improver", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         }
+        if (!number) { const int fd = open(playing_file(), O_RDWR | O_CREAT | O_CLOEXEC, 0644); if (fd >= 0) flock(fd, LOCK_SH); }       /* held until the game ends */
         r->fine = ASKED;
         r->fine_since = ++number;
         ask(r->tex, index, number);
     }
     return r->tex;
+}
+
+/* ------------------------------------------------------------- all textures of the game at once */
+/* This runs without the game, in a process of its own, for as long as it takes, and can be stopped at any time: what is finished is kept.
+   The Neural Engine works all the time. The GPU, which is three times as fast for version 4, helps only while nobody uses the Mac: it
+   would make everything else jerk. Both wait while the game is played, on battery, and when the Mac gets hot. */
+enum { WAIT_NOT, WAIT_GAME, WAIT_POWER, WAIT_HEAT };
+static os_unfair_lock asking = OS_UNFAIR_LOCK_INIT;
+static double waited, reached;                             /* seconds spent waiting; the part of all work that is done, 0 to 1 */
+static int must_wait(void)
+{
+    static double next, since;
+    static int why, playing = -1;
+    os_unfair_lock_lock(&asking);
+    if (CACurrentMediaTime() >= next) {
+        next = CACurrentMediaTime() + 1;
+        if (playing < 0) playing = open(playing_file(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        const bool game = playing >= 0 && flock(playing, LOCK_EX | LOCK_NB);
+        if (!game && playing >= 0) flock(playing, LOCK_UN);
+        CFTypeRef power = IOPSCopyPowerSourcesInfo();
+        CFStringRef from = power ? IOPSGetProvidingPowerSourceType(power) : NULL;
+        const bool battery = from && !CFEqual(from, CFSTR(kIOPMACPowerKey));
+        if (power) CFRelease(power);
+        const int before = why;
+        why = game ? WAIT_GAME : battery ? WAIT_POWER : NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious ? WAIT_HEAT : WAIT_NOT;
+        if (why && !before) since = CACurrentMediaTime();
+        if (!why && before) waited += CACurrentMediaTime() - since;
+        if (why && why != before) printf("PROGRESS %.4f %s\n", reached, why == WAIT_GAME ? "Waiting until you have played" : why == WAIT_POWER ? "Waiting for the power adapter" : "Waiting until your Mac has cooled down");
+    }
+    const int r = why;
+    os_unfair_lock_unlock(&asking);
+    return r;
+}
+static bool nobody_there(void)                             /* and nothing that keeps the screen on, such as a film or another game */
+{
+    static double next;                                    /* only the thread for the GPU */
+    static bool away;
+    if (CACurrentMediaTime() < next) return away;
+    next = CACurrentMediaTime() + 1;
+    CFDictionaryRef all = NULL;
+    int awake = 0;
+    if (IOPMCopyAssertionsStatus(&all) == kIOReturnSuccess && all) {
+        for (NSString *k in @[(__bridge NSString *)kIOPMAssertionTypePreventUserIdleDisplaySleep, (__bridge NSString *)kIOPMAssertionTypeNoDisplaySleep]) awake += [((__bridge NSDictionary *)all)[k] intValue];
+        CFRelease(all);
+    }
+    return away = !awake && CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType) > 120;
+}
+static bool engine_may(uint64_t hash) { (void)hash; while (must_wait()) sleep(1); return true; }
+static bool gpu_may(uint64_t hash) { (void)hash; return !must_wait() && nobody_there(); }        /* false: the texture goes back into the queue */
+static network engine3[3] = { NETWORK(3, MLComputeUnitsCPUAndNeuralEngine, engine_may), NETWORK(3, MLComputeUnitsCPUAndNeuralEngine, engine_may), NETWORK(3, MLComputeUnitsCPUAndNeuralEngine, engine_may) },
+    engine4 = NETWORK(4, MLComputeUnitsCPUAndNeuralEngine, engine_may), gpu3 = NETWORK(3, MLComputeUnitsCPUAndGPU, gpu_may), gpu4 = NETWORK(4, MLComputeUnitsCPUAndGPU, gpu_may);
+
+@interface GPWork : NSObject { @public GPTextureFile *file; uint32_t w, h; uint64_t hash; int kind; } @end
+@implementation GPWork @end
+static uint32_t tiles_of(const GPWork *x, int round) { const uint32_t k = round == 3 ? 2 : 1; return ((k * x->w + INNER - 1) / INNER) * ((k * x->h + INNER - 1) / INNER); }
+static int most_of(int kind) { return kind == SURFACE_PERSON ? 1 : held(kind) ? 3 : 2; }
+static uint32_t failed;
+static bool do_work(GPWork *x, int round, network *first, network *second)
+{
+    __attribute__((objc_precise_lifetime)) id<MTLBuffer> px = gp_surface_pixels(gp_surface_load(x->file), 0);
+    if (!px) return false;
+    uint8_t *q = round == 1 ? redraw(first, px.contents, x->w, x->h, x->hash, 0) : redraw_finer(first, second, px.contents, x->w, x->h, x->hash, x->kind, round);
+    if (q && round == 1) keep_file(x->hash, x->w, x->h, 1, q);
+    free(q);
+    return q && there(x->hash, x->w, x->h, round, @"heic");
+}
+/* the textures of one round; done and all: of the whole library, for the words */
+static void do_round(NSMutableArray<GPWork *> *todo, int round, NSString *words, uint32_t done, uint32_t all, double from, double to)
+{
+    __block uint32_t busy = 0, finished = done;
+    __block uint64_t tiles = 0, total = 0;
+    os_unfair_lock_lock(&asking);
+    const double begun = CACurrentMediaTime() - waited;
+    os_unfair_lock_unlock(&asking);
+    for (GPWork *x in todo) total += tiles_of(x, round);
+    if (!total) return;
+    const size_t engines = round == 1 ? 3 : 1;             /* three share the Neural Engine well, as the processor has work in between; version 4 has none */
+    dispatch_apply(engines + 1, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t k) {
+        const bool gpu = k == engines;
+        for (;;) @autoreleasepool {
+            const int wait = must_wait();
+            if (wait || (gpu && !gpu_may(0))) {
+                os_unfair_lock_lock(&lock);
+                const bool over = !todo.count && !busy;
+                os_unfair_lock_unlock(&lock);
+                if (over) return;
+                sleep(1);
+                continue;
+            }
+            os_unfair_lock_lock(&lock);
+            GPWork *x = todo.firstObject;
+            if (x) { [todo removeObjectAtIndex:0]; busy++; }
+            const bool over = !x && !busy;
+            os_unfair_lock_unlock(&lock);
+            if (over) return;
+            if (!x) { usleep(200000); continue; }           /* the GPU may have to give one back */
+            const bool ok = do_work(x, round, gpu ? &gpu3 : &engine3[k], gpu ? &gpu4 : &engine4), again = !ok && gpu && !gpu_may(0);
+            os_unfair_lock_lock(&lock);
+            busy--;
+            if (again) [todo insertObject:x atIndex:0];
+            else { tiles += tiles_of(x, round); if (ok) finished++; else failed++; }
+            const double part = (double)tiles / (double)total;
+            const uint32_t n = finished;
+            os_unfair_lock_unlock(&lock);
+            if (again) continue;
+            if (!ok) gp_log("sharper textures: %s failed", x->file->name.UTF8String);
+            os_unfair_lock_lock(&asking);
+            const double left = (CACurrentMediaTime() - waited - begun) / part * (1 - part) / 60;
+            reached = from + (to - from) * part;
+            os_unfair_lock_unlock(&asking);
+            char time[64] = "";
+            if (part > 0.01 && left >= 1) { if (left < 90) snprintf(time, sizeof time, " · about %.0f minutes left", ceil(left)); else snprintf(time, sizeof time, " · about %.0f hours left", left / 60); }
+            printf("PROGRESS %.4f %s: %u of %u%s\n", from + (to - from) * part, words.UTF8String, n, all, time);
+        }
+    });
+}
+int gp_upscale_all(bool only_count)
+{
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    const int fd = open([folder() stringByAppendingPathComponent:@".working"].fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB)) { printf("The textures are being sharpened already.\n"); return 2; }
+    gp_mtl = MTLCreateSystemDefaultDevice();
+    printf("PROGRESS 0 Reading the game's textures\n");
+    NSArray<GPTextureFile *> *files = gp_surface_library();
+    if (!files.count) { printf("There are no textures in the game folder.\n"); return 1; }
+    id<NSObject> awake = only_count ? nil : [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityIdleSystemSleepDisabled reason:@"Sharpening the game's textures"];
+    /* the same picture under several names counts once. Files of earlier versions of the app get smaller on the way */
+    NSMutableDictionary<NSNumber *, GPWork *> *pictures_of = [NSMutableDictionary new];
+    uint32_t other = 0;
+    for (GPTextureFile *f in files) @autoreleasepool {
+        id<MTLTexture> t = gp_surface_load(f);
+        const uint32_t w = (uint32_t)t.width, h = (uint32_t)t.height;
+        const bool fits = t && w >= SMALLEST && h >= SMALLEST && w <= LARGEST && h <= LARGEST && !(w & (w - 1)) && !(h & (h - 1));
+        __attribute__((objc_precise_lifetime)) id<MTLBuffer> px = fits ? gp_surface_pixels(t, 0) : nil;
+        if (!px) { other++; printf("LEFT %s %ux%u\n", f->name.UTF8String, w, h); continue; }
+        const uint64_t hash = gp_surface_hash(px.contents, (size_t)w * h * 4, w, h);
+        GPWork *x = pictures_of[@(hash ? hash : 1)];
+        if (x) { x->kind = MAX(x->kind, f->kind); continue; }
+        x = [GPWork new];
+        x->file = f; x->w = w; x->h = h; x->hash = hash ? hash : 1; x->kind = f->kind;
+        pictures_of[@(x->hash)] = x;
+    }
+    /* small ones first: most textures in the least time */
+    NSArray<GPWork *> *all = [pictures_of.allValues sortedArrayUsingComparator:^NSComparisonResult(GPWork *a, GPWork *b) {
+        const uint32_t x = a->w * a->h, y = b->w * b->h;
+        return x < y ? NSOrderedAscending : x > y ? NSOrderedDescending : [a->file->name compare:b->file->name];
+    }];
+    if (!only_count) dispatch_apply(all.count, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t i) { @autoreleasepool {
+        GPWork *x = all[i];
+        for (int r = 3; r; r--) if (there(x->hash, x->w, x->h, r, @"jpg") && !there(x->hash, x->w, x->h, r, @"heic") && (r > 1 || !there(x->hash, x->w, x->h, 2, @"heic"))) {
+            uint8_t *p = made_before(x->hash, x->w, x->h, r);
+            if (p) keep_file(x->hash, x->w, x->h, r, p);
+            free(p);
+        }
+    } });
+    NSMutableArray<GPWork *> *todo[4] = { nil, [NSMutableArray new], [NSMutableArray new], [NSMutableArray new] };
+    uint32_t could[4] = {0};
+    for (GPWork *x in all) {
+        bool has[4];
+        for (int r = 1; r < 4; r++) has[r] = there(x->hash, x->w, x->h, r, @"heic") || there(x->hash, x->w, x->h, r, @"jpg");
+        if (only_count) printf("TEXTURE %016llx %ux%u kind %d best %d of %d %s\n", x->hash, x->w, x->h, x->kind, has[3] ? 3 : has[2] ? 2 : has[1], most_of(x->kind), x->file->name.UTF8String);
+        could[1]++;
+        if (!has[1] && !has[2]) [todo[1] addObject:x];
+        for (int r = 2; r <= most_of(x->kind); r++) { could[r]++; if (!has[r]) [todo[r] addObject:x]; }
+    }
+    printf("TOTAL %u textures: %lu sharper; %u can get the finer detail: %lu have it; %u at four times the size: %lu are; %u left as they are\n", could[1], could[1] - todo[1].count, could[2], could[2] - todo[2].count, could[3], could[3] - todo[3].count, other);
+    if (only_count) return 0;
+    double cost[4] = {0}, sum = 0, at = 0;
+    for (int r = 1; r < 4; r++) { for (GPWork *x in todo[r]) cost[r] += tiles_of(x, r) * (r == 1 ? 1 : 10); sum += cost[r]; }
+    for (int r = 1; r < 4; r++) if (cost[r] > 0) {
+        do_round(todo[r], r, r == 1 ? @"Sharpening textures" : r == 2 ? @"Adding fine detail" : @"Weapons and gloves", could[r] - (uint32_t)todo[r].count, could[r], at / sum, (at + cost[r]) / sum);
+        at += cost[r];
+    }
+    printf("PROGRESS 1 %u textures are sharp\n", could[1] - failed);
+    if (awake) [NSProcessInfo.processInfo endActivity:awake];
+    return failed != 0;
 }

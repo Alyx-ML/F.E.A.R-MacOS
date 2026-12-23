@@ -18,4 +18,8 @@ int gp_surface_colors(id<MTLTexture> t);                               /* worker
 id<MTLBuffer> gp_surface_pixels(id<MTLTexture> t, uint32_t level);     /* RGBA8; waits for the GPU */
 uint64_t gp_surface_hash(const void *data, size_t n, uint32_t w, uint32_t h);
 NSString *gp_surface_folder(NSString *name);                           /* in the caches folder; made if missing */
+/* every color texture that gets a sharper version, for gp_upscale_all(); before anything else here, and only once */
+@interface GPTextureFile : NSObject { @public NSString *name, *archive; uint64_t at, size; int kind; } @end
+NSArray<GPTextureFile *> *gp_surface_library(void);
+id<MTLTexture> gp_surface_load(GPTextureFile *f);                       /* its first level; nil: not one the renderer would redraw */
 #endif

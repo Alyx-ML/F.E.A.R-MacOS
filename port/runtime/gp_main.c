@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 char gp_game_dir[1024];
+int gp_upscale_all(bool only_count);                          /* gp_upscale.m */
 void gp_seed_default_settings(void);
 void gp_files_add_options_archive(const char *cache);
 void gp_launcher_prepare(char *game_out, size_t game_cap, char *cache_out, size_t cache_cap);
@@ -35,6 +36,10 @@ static void keep_log(void)
 int main(int argc, char **argv)
 {
     char cache[1024];
+    if (argc == 3 && (!strcmp(argv[1], "--sharpen") || !strcmp(argv[1], "--count-textures"))) {       /* --sharpen <game dir>: the launcher's, without the game */
+        if (!realpath(argv[2], gp_game_dir)) gp_fatal("game folder %s not found", argv[2]);
+        return gp_upscale_all(argv[1][2] == 'c');
+    }
     if (argc < 3) {
         /* opened as an app: pick the game folder and convert on first launch */
         char game[1024];
