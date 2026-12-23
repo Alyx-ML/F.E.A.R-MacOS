@@ -295,7 +295,13 @@ static bool keep_skin(uint8_t *p, const uint8_t *soft, const uint8_t *rgba, uint
 }
 
 /* ------------------------------------------------------------- files */
-static CGColorSpaceRef colors(void) { static CGColorSpaceRef c; if (!c) c = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); return c; }
+static CGColorSpaceRef colors(void)
+{
+    static CGColorSpaceRef c;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ c = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); });
+    return c;
+}
 static CGContextRef drawing(uint8_t *p, uint32_t w, uint32_t h) { return CGBitmapContextCreate(p, w, h, 8, 4 * (size_t)w, colors(), (CGBitmapInfo)kCGImageAlphaNoneSkipLast); }
 static uint8_t *read_file(NSURL *file, uint32_t w, uint32_t h)
 {
@@ -391,7 +397,10 @@ static void bolder(uint8_t *p, uint32_t w, uint32_t h)
         const uint32_t x0 = x / 2 % hw, y0 = y / 2 % hh, x1 = (x & 1 ? x0 + 1 : x0 + hw - 1) % hw, y1 = (y & 1 ? y0 + 1 : y0 + hh - 1) % hh;
         const float around = 0.5625f * far[(size_t)y0 * hw + x0] + 0.1875f * (far[(size_t)y0 * hw + x1] + far[(size_t)y1 * hw + x0]) + 0.0625f * far[(size_t)y1 * hw + x1];
         const size_t i = (size_t)y * w + x;
-        const float d = 0.4f * (l[i] - near[i]) + 0.3f * (l[i] - around), add = d / (1 + fabsf(d) / 24);
+        /* cracks, stains and edges; what differs less than grain does stays as it is, or it would look like noise. Dark textures have less
+           of everything: there the same difference counts for more */
+        const float e = l[i] - near[i], f = l[i] - around, grain = 1.0f + around / 50;
+        const float d = 0.8f * e * (e * e / (e * e + grain * grain)) + 0.6f * f * (f * f / (f * f + grain * grain)), add = d / (1 + fabsf(d) / 34);
         for (size_t k = 0; k < 3; k++) { const float v = (float)p[4 * i + k] + add + 0.5f; p[4 * i + k] = v > 0 ? v < 255 ? (uint8_t)v : 255 : 0; }
     }
     free(l);
@@ -453,10 +462,11 @@ static uint32_t npictures;
 static answer *answers;
 static uint32_t nanswers;
 static size_t memory;
-static uint32_t waiting, made, kept, refused, improving, improved;
+static atomic_uint kept;
+static uint32_t waiting, made, refused, improving, improved;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static atomic_bool news;
-static dispatch_queue_t upscaler, improver;
+static dispatch_queue_t upscaler, improver, loader[4];    /* loader: what only has to be read, or a level would keep the game's textures for half a minute */
 /* A texture that waits for a network. seen: the pixels of the screen that it covered lately */
 @interface GPRedraw : NSObject { @public id<MTLTexture> t; id<MTLBuffer> pixels; uint32_t index, since, w, h; uint64_t hash; int kind, round; float seen; } @end      /* round: the number its file will have */
 @implementation GPRedraw @end
@@ -500,7 +510,7 @@ static void answer_with(uint32_t index, uint32_t since, uint64_t hash, id<MTLTex
     const size_t bytes = memory;
     os_unfair_lock_unlock(&lock);
     atomic_store(&news, true);
-    if (last) gp_log("sharper textures: %u made, %u from the cache; %u in memory (%zu of at most %zu MB), %u left as they are for lack of memory", made, kept, held, bytes >> 20, allowed() >> 20, refused);
+    if (last) gp_log("sharper textures: %u made, %u from the cache; %u in memory (%zu of at most %zu MB), %u left as they are for lack of memory", made, atomic_load(&kept), held, bytes >> 20, allowed() >> 20, refused);
 }
 /* true: the picture is there already, or there is no room for it */
 static bool settled(id<MTLTexture> t, uint32_t index, uint32_t since, uint64_t hash)
@@ -606,7 +616,7 @@ static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
     os_unfair_lock_lock(&lock);
     waiting++;
     os_unfair_lock_unlock(&lock);
-    dispatch_async(gp_surface_worker(), ^{ @autoreleasepool {
+    dispatch_async(loader[since % 4], ^{ @autoreleasepool {
         const uint32_t w = (uint32_t)t.width, h = (uint32_t)t.height;
         const int kind = gp_surface_colors(t);
         const bool drawn = held(kind) && w > 1024;             /* the player's own finer texture (port/blender) is sharp already */
@@ -755,6 +765,7 @@ id<MTLTexture> gp_upscaled(gp_res *r, uint32_t index)
             pictures = (picture *)calloc(PICTURES, sizeof *pictures); answers = calloc(ANSWERS, sizeof *answers);
             first_round = [NSMutableArray new]; second_round = [NSMutableArray new];
             upscaler = dispatch_queue_create("upscaler", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+            for (int i = 0; i < 4; i++) loader[i] = dispatch_queue_create("textures", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
             improver = dispatch_queue_create("improver", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         }
         if (!number) { const int fd = open(playing_file(), O_RDWR | O_CREAT | O_CLOEXEC, 0644); if (fd >= 0) flock(fd, LOCK_SH); }       /* held until the game ends */

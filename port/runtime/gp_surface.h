@@ -11,7 +11,6 @@ enum { RELIEF_NONE, RELIEF, RELIEF_HELD, RELIEF_SKIN };                   /* det
 void gp_surface_finer(uint64_t hash);                                     /* any thread: there is a sharper version of a weapon's color texture */
 
 /* shared with gp_upscale.m */
-dispatch_queue_t gp_surface_worker(void);                              /* serial, low priority; from the renderer thread */
 enum { SURFACE_OTHER, SURFACE_THING, SURFACE_CLOTHED, SURFACE_PERSON,        /* clothed: uniforms and gear, with some skin; person: faces and hands */
        SURFACE_ARMS, SURFACE_GUN };                                       /* what the player holds before the camera: sleeves and gloves; weapons */
 int gp_surface_colors(id<MTLTexture> t);                               /* worker: whose color texture it is; other: an effect, or none */

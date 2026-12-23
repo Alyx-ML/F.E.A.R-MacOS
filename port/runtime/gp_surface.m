@@ -57,11 +57,8 @@ static MPSGraphTensor *silu(MPSGraphTensor *x)
 {
     return [graph multiplicationWithPrimaryTensor:x secondaryTensor:[graph sigmoidWithTensor:x name:nil] name:nil];
 }
-static bool make_reader(void)
+static void make_reader_once(void)
 {
-    static bool tried;
-    if (tried) return reader && queue;
-    tried = true;
     NSError *e = nil;
     id<MTLLibrary> lib = [gp_mtl newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void rd(texture2d<float> t [[texture(0)]], device uchar4 *o [[buffer(0)]], constant uint &l [[buffer(1)]], uint2 p [[thread_position_in_grid]])\n"
@@ -69,6 +66,11 @@ static bool make_reader(void)
     reader = lib ? [gp_mtl newComputePipelineStateWithFunction:[lib newFunctionWithName:@"rd"] error:&e] : nil;
     queue = [gp_mtl newCommandQueue];
     if (!reader || !queue) gp_log("surfaces: not available: %s", e.localizedDescription.UTF8String);
+}
+static bool make_reader(void)                              /* several threads load textures */
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ make_reader_once(); });
     return reader && queue;
 }
 static bool make_network(void)
@@ -296,11 +298,8 @@ static int kind_of(NSString *c)
     for (NSString *skin in @[@"head", @"face", @"hand", @"hair", @"alma", @"driver", @"jackowski", @"scientist_d", @"spectral"]) if ([name containsString:skin]) return SURFACE_PERSON;
     return SURFACE_CLOTHED;
 }
-static void read_types(void)
+static void read_types_once(void)
 {
-    static bool done;
-    if (done) return;
-    done = true;
     NSMutableDictionary *materials = [NSMutableDictionary new], *textures = [NSMutableDictionary new];
     NSMutableSet<NSString *> *named = [NSMutableSet new];
     glows = [NSMutableSet new];
@@ -334,6 +333,11 @@ static void read_types(void)
         else types[n++] = types[i];
     ntypes = n;
     gp_log("surfaces: the types of %zu color textures are known", ntypes);
+}
+static void read_types(void)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ read_types_once(); });
 }
 /* what dds_hash() says about a texture of the game; 0: none */
 static uint64_t small_hash(id<MTLTexture> t)
@@ -527,7 +531,7 @@ static entry *entries;                                     /* renderer thread; .
 static uint32_t nentries;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static dispatch_queue_t worker;
-dispatch_queue_t gp_surface_worker(void)
+static dispatch_queue_t make_worker(void)                  /* serial, low priority; from the renderer thread */
 {
     if (!worker) worker = dispatch_queue_create("surfaces", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
     return worker;
@@ -582,7 +586,7 @@ void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, int detail, int *
     if (!entries) {
         entries = (entry *)calloc(ENTRIES, sizeof *entries);
         maps = [NSMutableDictionary new];
-        gp_surface_worker();
+        make_worker();
     }
     const void *key = (__bridge const void *)color, *bk = (__bridge const void *)bumps;
     os_unfair_lock_lock(&lock);

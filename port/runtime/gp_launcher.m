@@ -358,7 +358,7 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, WEAPONS, FAILE
 @property (strong) NSStackView *content;
 @property (strong) LauncherBar *bar;
 @property (strong) NSTextField *status;
-@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *pbr, *sound;
+@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *flash, *pbr, *sound;
 @property (copy) NSString *game, *problem, *details, *weapons_problem;
 @property (strong) NSTask *task;
 @property (strong) NSTextField *hint;
@@ -510,11 +510,6 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.volumetric.toolTip = @"Lamps and the flashlight cast visible beams, with shadows through them, and light up smoke. It needs Contact-Hardening Shadows (PCSS), which is on by default in the game's options.";
         [self.volumetric addItemsWithTitles:@[@"On", @"Off"]];
         [self.volumetric selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_VOLUMETRIC_KEY] ? 1 : 0];
-        self.torch = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-        self.torch.accessibilityLabel = @"Flashlight Shadows";
-        self.torch.toolTip = @"What stands in the light of the flashlight throws long shadows. The original game has none. They need Contact-Hardening Shadows (PCSS), which is on by default in the game's options.";
-        [self.torch addItemsWithTitles:@[@"On", @"Off"]];
-        [self.torch selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_TORCH_KEY] ? 0 : 1];
         self.flash = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         self.flash.accessibilityLabel = @"Gunfire Light";
         self.flash.toolTip = @"Shots and explosions light up the whole room, and what stands in it throws moving shadows. In the original game their light reaches a few meters. It needs Contact-Hardening Shadows (PCSS), which is on by default in the game's options.";
@@ -536,7 +531,6 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [body addObject:[self row:@[text(@"Display", 13, NSFontWeightRegular, C_TEXT), self.display]]];
         [body addObject:[self row:@[text(@"Contact Shadows", 13, NSFontWeightRegular, C_TEXT), self.contact]]];
         [body addObject:[self row:@[text(@"Volumetric Light", 13, NSFontWeightRegular, C_TEXT), self.volumetric]]];
-        [body addObject:[self row:@[text(@"Flashlight Shadows", 13, NSFontWeightRegular, C_TEXT), self.torch]]];
         [body addObject:[self row:@[text(@"Gunfire Light", 13, NSFontWeightRegular, C_TEXT), self.flash]]];
         [body addObject:[self row:@[text(@"Realistic Materials", 13, NSFontWeightRegular, C_TEXT), self.pbr]]];
         [body addObject:[self row:@[text(@"3D Sound", 13, NSFontWeightRegular, C_TEXT), self.sound]]];
@@ -939,7 +933,6 @@ static bool has_space(void)
     [NSUserDefaults.standardUserDefaults setBool:self.display.indexOfSelectedItem == 1 forKey:@GP_WINDOW_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.contact.indexOfSelectedItem == 1 forKey:@GP_CONTACT_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.volumetric.indexOfSelectedItem == 1 forKey:@GP_VOLUMETRIC_KEY];
-    [NSUserDefaults.standardUserDefaults setBool:self.torch.indexOfSelectedItem == 0 forKey:@GP_TORCH_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.flash.indexOfSelectedItem == 0 forKey:@GP_FLASH_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.pbr.indexOfSelectedItem == 0 forKey:@GP_PBR_KEY];
     [NSUserDefaults.standardUserDefaults setInteger:self.sound.indexOfSelectedItem forKey:@GP_SOUND_KEY];

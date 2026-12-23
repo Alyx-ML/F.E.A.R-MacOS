@@ -106,7 +106,7 @@ static float fill_dark = 0.2f;                           /* what a shadow leaves
    at 17 they were five times as bright as in the original, and what a lamp shines on no brighter */
 static float bounce_most = 4.5f, probes_most = 0.4f, fill_left = 1.0f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
 static int stays = 1;                                      /* bounce light that stays: goes with indirect light; developers can switch it off */
-static int torch_shadows;                                  /* the launcher has it; off, as in the original */
+static int torch_shadows = 1;                              /* always on, whatever the menu says; developers can switch it off */
 static int gunfire;                                        /* the launcher has it; off, as in the original */
 static int temporal_when = -1;                             /* developers: 0 or 1 whatever the menu says */
 static int forced[OPTIONS] = { [0 ... OPTIONS - 1] = -1 };
@@ -179,7 +179,7 @@ static void take_options(void)
     gp_enh.contact = contact; gp_enh.soft = soft;
     gp_enh.volumetric = volumetric && gp_enh.pcss;         /* its shadows are those of PCSS */
     gp_enh.smoke = smoke && gp_enh.volumetric;
-    gp_enh.torch = torch_shadows && gp_enh.pcss;
+    gp_enh.torch = torch_shadows;
     gp_enh.flash = gunfire && gp_enh.pcss;
     /* the third kind of anti-aliasing in the menu; where the Mac cannot do it, SMAA 2x stands in */
     gp_enh.temporal = gp_present_can_combine() && (temporal_when >= 0 ? temporal_when == 1 : gp_enh.smaa == 3);
@@ -193,7 +193,7 @@ static void take_options(void)
     gp_log("graphics: indirect light %s, SMAA %s, contact shadows %s, volumetric light %s, flashlight shadows %s, motion blur %s, physically based light %s, sharper textures %s", level[gp_enh.gi], gp_enh.temporal ? "off (temporal MetalFX)" : gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off",
            !gp_enh.contact ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)",
            !volumetric ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)",
-           !torch_shadows ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off", gp_enh.pbr ? "on" : "off", gp_enh.textures ? "on" : "off");
+           gp_enh.torch ? "on" : "off", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off", gp_enh.pbr ? "on" : "off", gp_enh.textures ? "on" : "off");
     gp_log("graphics: light of gunfire %s, temporal MetalFX %s", !gunfire ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)", gp_enh.temporal ? "on" : "off");
 }
 void gp_enh_setup(void)
@@ -202,7 +202,6 @@ void gp_enh_setup(void)
     if (getenv("GP_ENH_CONTACT")) contact = atoi(getenv("GP_ENH_CONTACT"));
     volumetric = ![NSUserDefaults.standardUserDefaults boolForKey:@GP_VOLUMETRIC_KEY];
     if (getenv("GP_ENH_VOLUMETRIC")) volumetric = atoi(getenv("GP_ENH_VOLUMETRIC"));
-    torch_shadows = [NSUserDefaults.standardUserDefaults boolForKey:@GP_TORCH_KEY];
     if (getenv("GP_ENH_TORCH")) torch_shadows = atoi(getenv("GP_ENH_TORCH"));
     gunfire = [NSUserDefaults.standardUserDefaults boolForKey:@GP_FLASH_KEY];
     if (getenv("GP_ENH_FLASH")) gunfire = atoi(getenv("GP_ENH_FLASH"));
@@ -1082,8 +1081,9 @@ static bool light_resolve(void)
 {
     static const struct { uint32_t cube, flat, blockers, taps; } quality[4] = { { 0, 0, 0, 0 }, { 512, 1024, 12, 16 }, { 768, 2048, 16, 32 }, { 1024, 2048, 24, 64 } };
     static const float softness[4] = { 0, 1.0f, 1.1f, 1.2f };                  /* the size of the lights: with larger ones little is left of a shadow */
-    const uint32_t blockers = quality[gp_enh.pcss].blockers, taps = quality[gp_enh.pcss].taps;
-    const uint32_t res = light.torch ? 1024 : light.directional ? quality[gp_enh.pcss].flat : quality[gp_enh.pcss].cube;
+    const int level = gp_enh.pcss ? gp_enh.pcss : 2;       /* the flashlight has shadows without PCSS too */
+    const uint32_t blockers = quality[level].blockers, taps = quality[level].taps;
+    const uint32_t res = light.torch ? 1024 : light.directional ? quality[level].flat : quality[level].cube;
     need_base();
     camera world;
     if (!world_camera(&world)) world = light.cam;
@@ -1106,16 +1106,16 @@ static bool light_resolve(void)
             if (!(l > 1e-9)) return false;
             k.unit[i] = (float)(1.0 / l);
         }
-        k.near = 0; k.far = 1; k.light = 0.035f * softness[gp_enh.pcss]; k.limit = 24.0f * softness[gp_enh.pcss];
+        k.near = 0; k.far = 1; k.light = 0.035f * softness[level]; k.limit = 24.0f * softness[level];
     } else {
         for (int i = 0; i < 3; i++) {
             v2l[i][3] = 0;
             for (int j = 0; j < 3; j++) { v2l[i][j] = world.r[j][i]; v2l[i][3] -= world.r[j][i] * light.light[j]; }
         }
         k.near = 1.0f; k.far = (float)(light.range * 2.1);   /* the game extrudes to twice the light's radius */
-        k.light = lamp_size(light.range) * softness[gp_enh.pcss]; k.limit = 0.16f * softness[gp_enh.pcss]; k.range = (float)light.range;
-        if (light.flash) { k.near = 12.0f; k.far = (float)(light.range * 1.05); k.light = 3.0f * softness[gp_enh.pcss]; }
-        else if (light.torch) { k.near = TORCH_NEAR; k.far = (float)(light.range * 1.05); k.light = 1.6f * softness[gp_enh.pcss]; }
+        k.light = lamp_size(light.range) * softness[level]; k.limit = 0.16f * softness[level]; k.range = (float)light.range;
+        if (light.flash) { k.near = 12.0f; k.far = (float)(light.range * 1.05); k.light = 3.0f * softness[level]; }
+        else if (light.torch) { k.near = TORCH_NEAR; k.far = (float)(light.range * 1.05); k.light = 1.6f * softness[level]; }
     }
     for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) k.m[i][j] = (float)v2l[i][j];
 

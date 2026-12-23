@@ -97,10 +97,10 @@ shadows where objects touch a surface, and need Contact-Hardening Shadows (PCSS)
 glows a little, and what stands in the light throws its shadow through it. Gun smoke and dust are lit as well: they are bright
 under a lamp and dark in the shadow. It needs Contact-Hardening Shadows (PCSS) too.
 
-**Flashlight Shadows** are off by default, because the original game has none. Switch them on in the launcher, and people,
-walls and objects throw moving shadows in the light of your flashlight. They need Contact-Hardening Shadows (PCSS) too.
+The flashlight always throws shadows, which the original game does not have: people, walls and objects throw moving shadows in
+its light, with soft edges further from what casts them. They do not depend on any setting.
 
-**Gunfire Light** is off by default as well. In the original game the light of a shot ends after a few meters. Switch it on in the
+**Gunfire Light** is off by default. In the original game the light of a shot ends after a few meters. Switch it on in the
 launcher, and shots and other flashes light up what is around them about three times as far, with moving shadows. It needs
 Contact-Hardening Shadows (PCSS). The port tells gunfire from lamps by how the light flickers, so a flickering lamp or a passing
 vehicle can now and then light its surroundings for a moment.
@@ -164,7 +164,7 @@ nits; the port estimates it, so the nit values are approximate.
 At 1920x1080 on an M4 Pro, the lobby at the start of the Admin level runs at about 110 frames per second with every option
 on Medium, 85 on Maximum and 155 on Maximum with MetalFX Quality, contact shadows included. HDR was off.
 Volumetric Light was added later and takes about a quarter of a millisecond more per frame (measured in Bishop Rescue). It is
-left out for lights as large as a landscape, such as the sun. Flashlight Shadows take about half a millisecond while the
+left out for lights as large as a landscape, such as the sun. The shadows of the flashlight take about half a millisecond while the
 flashlight is on, and the light on smoke about a tenth or less while there is smoke (both measured in Docks).
 Motion Blur takes about 0.4 milliseconds (Docks, all on Medium).
 Gunfire Light took about 2.5 milliseconds more while firing in Docks, everything a shot adds included, such as smoke and sparks.
@@ -219,7 +219,8 @@ The game's own switches for EAX and hardware sound in Options > Audio have no ef
 - MetalFX and HDR have had little checking on real displays.
 - Gunfire Light has been checked with the submachine gun and bullet impacts, not yet with explosions or enemy fire.
 - MetalFX Temporal can leave faint trails behind things that move quickly.
-- The beam of the flashlight shows shadows only while Flashlight Shadows are on.
+- Your own weapon and arms, and what is right beside the flashlight, throw no shadow in its light.
+- With Contact-Hardening Shadows (PCSS) off, the beam of the flashlight is not visible in the air.
 - Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion,
   screen-space reflections, indirect light or volumetric light.
 - Screen-space reflections only know what is on the screen: reflections fade out towards its edges.

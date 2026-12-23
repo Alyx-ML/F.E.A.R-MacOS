@@ -32,13 +32,12 @@ typedef struct {
     int calm;                         /* 1: highlights narrower than a pixel do not sparkle; always on, developers can switch it off */
     int pbr;                          /* 1: physically based light on surfaces, normal maps for those without one (launcher) */
     int textures;                     /* 1: sharper color textures (always, gp_upscale.m) */
-    int torch;                        /* 1: the flashlight throws shadows, with the shadow maps of PCSS (launcher) */
+    int torch;                        /* 1: the flashlight throws shadows, with the shadow maps of PCSS but also when that is off */
     int flash;                        /* 1: gunfire and explosions light the room, with shadows, with the shadow maps of PCSS (launcher) */
     int temporal;                     /* 1: MetalFX combines several frames, in place of its spatial scaler and of SMAA (the menu's third anti-aliasing) */
 } gp_enh_options;
 #define GP_CONTACT_KEY "NoContactShadows"   /* user defaults of the launcher */
 #define GP_VOLUMETRIC_KEY "NoVolumetricLight"
-#define GP_TORCH_KEY "FlashlightShadows"
 #define GP_FLASH_KEY "GunfireLight"
 #define GP_PBR_KEY "PhysicallyBasedLight"
 #define GP_SOUND_KEY "Sound3D"               /* gp_dsound.m: 0 automatic, 1 headphones, 2 loudspeakers, 3 off */
