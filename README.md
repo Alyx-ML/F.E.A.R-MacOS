@@ -122,13 +122,13 @@ that shine where polymer and rubber stay matte. With Ambient Occlusion on, the g
 with Reflections on, the metal softly mirrors the room, and with Indirect Light on it takes on some of its color. What a weapon
 would mirror is mostly behind you, so this is a blurred stand-in made from the picture, not a true reflection.
 
-**Sharper Textures** are off by default. Switch them on in the launcher, and neural networks made for the textures of old games
+**Sharper Textures** are always on. Neural networks made for the textures of old games
 redraw those of the walls, floors, objects and people at twice their size, with more detail and without the stains and blocks of
 their compression. They run on your Mac's Neural Engine while you play, in two rounds: the first time you visit a place, its textures
 get sharper within a minute or two, about one per second. Then a larger network draws finer detail and more contrast into the walls, floors,
 objects, uniforms and gear, one texture every 3 to 50 seconds; faces and other skin stay as the first network drew them, because
 the larger one makes skin blotchy. Both rounds begin with what fills most of the screen. The results are kept in `~/Library/Caches/FEAR Native`, and what is left when you quit
-goes on the next time you are there. Only the best version of each texture stays on the disk. macOS first prepares the larger network, once, which takes two to three minutes in the background. You notice the difference most up close.
+goes on the next time you are there. Only the best version of each texture stays on the disk. macOS first prepares the larger network, once, which takes two to three minutes in the background. The detail of walls, floors and objects is also made to stand out from a few meters away.
 Your weapon, sleeves and gloves go through the larger network a second time and end up at four times their size. That takes about
 a minute for each weapon, once, after you first hold it.
 
@@ -151,9 +151,8 @@ None of the game's own models are in this repository or in the app. You need not
 at once, and the app goes on the next time you open it. The result takes about 435 megabytes in
 `~/Library/Application Support/FEAR Native/Models`.
 
-**Motion Blur** is set to *Moving Objects* by default: only what moves by itself is blurred, along its own path on the screen, such as
-enemies, your weapon and arms while you reload, and thrown or fired objects. The room stays sharp when you turn. In the launcher,
-*Objects and Camera* also blurs the picture when you turn, and *Off* turns it off. The blur is equally long at any frame rate.
+**Motion Blur** is always on, and only for what moves by itself, along its own path on the screen: enemies, your weapon and arms while
+you reload, and thrown or fired objects. The camera never blurs the picture. The blur is equally long at any frame rate.
 
 Highlights on wet floors, metal and tiles are always calmed, so that they sparkle less while you move.
 
@@ -171,7 +170,7 @@ on Medium, 85 on Maximum and 155 on Maximum with MetalFX Quality, contact shadow
 Volumetric Light was added later and takes about a quarter of a millisecond more per frame (measured in Bishop Rescue). It is
 left out for lights as large as a landscape, such as the sun. Flashlight Shadows take about half a millisecond while the
 flashlight is on, and the light on smoke about a tenth or less while there is smoke (both measured in Docks).
-Motion Blur takes about 0.4 milliseconds for moving objects and 0.6 with the camera (Docks, all on Medium).
+Motion Blur takes about 0.4 milliseconds (Docks, all on Medium).
 Gunfire Light took about 2.5 milliseconds more while firing in Docks, everything a shot adds included, such as smoke and sparks.
 MetalFX Temporal takes about 5 milliseconds at 1920x1080 and more on larger screens. In Bishop Rescue with everything on Maximum,
 a frame took 13.4 milliseconds at full resolution with SMAA, 9.4 with MetalFX Performance and Temporal, and 5.2 with MetalFX

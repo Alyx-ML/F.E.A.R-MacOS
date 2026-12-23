@@ -358,7 +358,7 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, WEAPONS, FAILE
 @property (strong) NSStackView *content;
 @property (strong) LauncherBar *bar;
 @property (strong) NSTextField *status;
-@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *blur, *pbr, *textures, *sound;
+@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *pbr, *sound;
 @property (copy) NSString *game, *problem, *details, *weapons_problem;
 @property (strong) NSTask *task, *sharpener;                /* sharpener: gp_upscale_all() */
 @property (strong) NSButton *sharpen_all;
@@ -521,21 +521,11 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.flash.toolTip = @"Shots and explosions light up the whole room, and what stands in it throws moving shadows. In the original game their light reaches a few meters. It needs Contact-Hardening Shadows (PCSS), which is on by default in the game's options.";
         [self.flash addItemsWithTitles:@[@"On", @"Off"]];
         [self.flash selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_FLASH_KEY] ? 0 : 1];
-        self.blur = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-        self.blur.accessibilityLabel = @"Motion Blur";
-        self.blur.toolTip = @"Moving Objects blurs only what moves by itself, along its own path: enemies, your weapon while you reload, grenades and rockets. The room stays sharp when you turn. Objects and Camera also blurs the picture when you turn.";
-        [self.blur addItemsWithTitles:@[@"Off", @"Moving Objects", @"Objects and Camera"]];
-        [self.blur selectItemAtIndex:gp_enh_blur_setting()];
         self.pbr = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         self.pbr.accessibilityLabel = @"Realistic Materials";
         self.pbr.toolTip = @"Metal, concrete, tiles and skin each catch the light in their own way (physically based rendering), and flat surfaces get fine detail. The original game looks different. The detail appears bit by bit the first time you visit a place.";
         [self.pbr addItemsWithTitles:@[@"On", @"Off"]];
         [self.pbr selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_PBR_KEY] ? 0 : 1];
-        self.textures = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-        self.textures.accessibilityLabel = @"Sharper Textures";
-        self.textures.toolTip = @"Redraws the game's textures at twice their size with neural networks on your Mac. This happens while you play: the first time you visit a place, its textures get sharper within a minute or two, and then more detailed one by one, beginning with what fills most of the screen. The results are kept. Do All Now does it for the whole game in advance.";
-        [self.textures addItemsWithTitles:@[@"On", @"Off"]];
-        [self.textures selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_TEXTURES_KEY] ? 0 : 1];
         self.sound = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         self.sound.accessibilityLabel = @"3D Sound";
         self.sound.toolTip = @"Places every sound around you, muffles it behind walls, and works out the echo of the room you are in from the shape of the level (Steam Audio). Automatic asks your Mac whether you wear headphones. Off is the plain stereo of the original game.";
@@ -551,9 +541,8 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [body addObject:[self row:@[text(@"Gunfire Light", 13, NSFontWeightRegular, C_TEXT), self.flash]]];
         [body addObject:[self row:@[text(@"Realistic Materials", 13, NSFontWeightRegular, C_TEXT), self.pbr]]];
         self.sharpen_all = [NSButton buttonWithTitle:@"Do All Now" target:self action:@selector(sharpen:)];
-        self.sharpen_all.toolTip = @"Sharpens the textures of the whole game while this window is open. It takes hours, mostly on the Neural Engine, and is faster while nobody uses the Mac. You can stop at any time and go on later; what is done is kept.";
-        [body addObject:[self row:@[text(@"Sharper Textures", 13, NSFontWeightRegular, C_TEXT), self.textures, self.sharpen_all]]];
-        [body addObject:[self row:@[text(@"Motion Blur", 13, NSFontWeightRegular, C_TEXT), self.blur]]];
+        self.sharpen_all.toolTip = @"Textures get sharper by themselves while you play. This does the whole game in advance, while this window is open. It takes hours, mostly on the Neural Engine, and is faster while nobody uses the Mac. You can stop at any time and go on later; what is done is kept.";
+        [body addObject:[self row:@[text(@"Sharper Textures", 13, NSFontWeightRegular, C_TEXT), self.sharpen_all]]];
         [body addObject:[self row:@[text(@"3D Sound", 13, NSFontWeightRegular, C_TEXT), self.sound]]];
         [body addObject:play];
         if (self.untested) [body addObject:text(@"This version of F.E.A.R. hasn't been tested with this app. If something doesn't work, please report it on GitHub.", 12, NSFontWeightRegular, C_WARN)];
@@ -829,7 +818,6 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     if (![t launchAndReturnError:nil]) { out.fileHandleForReading.readabilityHandler = nil; self.hint.stringValue = @"This app is damaged. Download it again."; return; }
     self.sharpener = t;
     self.sharpen_all.title = @"Stop";
-    [self.textures selectItemAtIndex:0];
 }
 - (void)stop_task
 {
@@ -1009,8 +997,6 @@ static bool has_space(void)
     [NSUserDefaults.standardUserDefaults setBool:self.torch.indexOfSelectedItem == 0 forKey:@GP_TORCH_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.flash.indexOfSelectedItem == 0 forKey:@GP_FLASH_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.pbr.indexOfSelectedItem == 0 forKey:@GP_PBR_KEY];
-    [NSUserDefaults.standardUserDefaults setBool:self.textures.indexOfSelectedItem == 0 forKey:@GP_TEXTURES_KEY];
-    [NSUserDefaults.standardUserDefaults setInteger:self.blur.indexOfSelectedItem forKey:@GP_BLUR_KEY];
     [NSUserDefaults.standardUserDefaults setInteger:self.sound.indexOfSelectedItem forKey:@GP_SOUND_KEY];
     self.play = YES;
     [self wake];

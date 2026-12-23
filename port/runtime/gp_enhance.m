@@ -97,9 +97,9 @@ static const struct { const char *variable, *name; int max, initial; int *value;
 static _Atomic int wanted[OPTIONS];
 static int contact = 1, volumetric = 1;                    /* not in the game's menu: the launcher has them */
 static int soft = 1, smoke = 1;                            /* always on; lit smoke goes with volumetric light */
-static int blur, calm = 1;                                 /* motion blur: the launcher has it, of what moves by itself; calm highlights: always on */
+static int blur = 1, calm = 1;                             /* always on: motion blur of what moves by itself, never of the camera; calm highlights */
 static int pbr;                                            /* the launcher has it; off, as in the original */
-static int textures;                                       /* the launcher has it; off, as in the original */
+static int textures = 1;                                   /* always */
 static int hands = 1;                                      /* 1: the weapon has effects of its own; always on, developers can switch it off */
 static float fill_dark = 0.2f;                           /* what a shadow leaves of a fill lamp */
 /* bounce: the level's lamps make its shadows and its mood. Much more than this lights the shadows as if nothing stood in front of a lamp:
@@ -196,11 +196,6 @@ static void take_options(void)
            !torch_shadows ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off", gp_enh.pbr ? "on" : "off", gp_enh.textures ? "on" : "off");
     gp_log("graphics: light of gunfire %s, temporal MetalFX %s", !gunfire ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)", gp_enh.temporal ? "on" : "off");
 }
-int gp_enh_blur_setting(void)
-{
-    const id v = [NSUserDefaults.standardUserDefaults objectForKey:@GP_BLUR_KEY];
-    return [v isKindOfClass:NSNumber.class] ? MAX(0, MIN(2, [v intValue])) : 1;
-}
 void gp_enh_setup(void)
 {
     contact = ![NSUserDefaults.standardUserDefaults boolForKey:@GP_CONTACT_KEY];
@@ -214,9 +209,7 @@ void gp_enh_setup(void)
     if (getenv("GP_ENH_TEMPORAL")) temporal_when = atoi(getenv("GP_ENH_TEMPORAL"));
     pbr = [NSUserDefaults.standardUserDefaults boolForKey:@GP_PBR_KEY];
     if (getenv("GP_ENH_PBR")) pbr = atoi(getenv("GP_ENH_PBR"));
-    textures = [NSUserDefaults.standardUserDefaults boolForKey:@GP_TEXTURES_KEY];
     if (getenv("GP_ENH_TEXTURES")) textures = atoi(getenv("GP_ENH_TEXTURES"));
-    blur = gp_enh_blur_setting();
     if (getenv("GP_ENH_BLUR")) blur = atoi(getenv("GP_ENH_BLUR"));
     if (getenv("GP_ENH_CALM")) calm = atoi(getenv("GP_ENH_CALM"));
     if (getenv("GP_ENH_SMOKE")) smoke = atoi(getenv("GP_ENH_SMOKE"));

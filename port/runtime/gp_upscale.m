@@ -370,14 +370,42 @@ static void crisper(uint8_t *p, uint32_t w, uint32_t h, float much)
     }
     free(l);
 }
+/* Walls, floors and objects are seen from some meters away, where only detail of several pixels is left. This makes it stand out: what
+   differs from the surroundings of about two pixels, and of about eight, which are taken at half the size. Strong edges get little of it. */
+static void bolder(uint8_t *p, uint32_t w, uint32_t h)
+{
+    if (w < 16 || h < 16) return;
+    const size_t n = (size_t)w * h;
+    const uint32_t hw = w / 2, hh = h / 2;
+    const size_t half = (size_t)hw * hh;
+    float *l = malloc((3 * n + 3 * half) * sizeof *l), *near = l + n, *small = l + 3 * n, *far = small + half;
+    if (!l) return;
+    for (size_t i = 0; i < n; i++) l[i] = 0.299f * p[4 * i] + 0.587f * p[4 * i + 1] + 0.114f * p[4 * i + 2];
+    for (uint32_t y = 0; y < hh; y++) for (uint32_t x = 0; x < hw; x++) {
+        const float *q = l + (size_t)2 * y * w + 2 * x;
+        small[(size_t)y * hw + x] = 0.25f * (q[0] + q[1] + q[w] + q[w + 1]);
+    }
+    soften(l, near, l + 2 * n, w, h, 2.0f);
+    soften(small, far, far + half, hw, hh, 4.0f);
+    for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
+        const uint32_t x0 = x / 2 % hw, y0 = y / 2 % hh, x1 = (x & 1 ? x0 + 1 : x0 + hw - 1) % hw, y1 = (y & 1 ? y0 + 1 : y0 + hh - 1) % hh;
+        const float around = 0.5625f * far[(size_t)y0 * hw + x0] + 0.1875f * (far[(size_t)y0 * hw + x1] + far[(size_t)y1 * hw + x0]) + 0.0625f * far[(size_t)y1 * hw + x1];
+        const size_t i = (size_t)y * w + x;
+        const float d = 0.4f * (l[i] - near[i]) + 0.3f * (l[i] - around), add = d / (1 + fabsf(d) / 24);
+        for (size_t k = 0; k < 3; k++) { const float v = (float)p[4 * i + k] + add + 0.5f; p[4 * i + k] = v > 0 ? v < 255 ? (uint8_t)v : 255 : 0; }
+    }
+    free(l);
+}
 static void put_alpha(uint8_t *p, uint32_t w, uint32_t h, const uint8_t *from)       /* from: the same size */
 {
     for (size_t i = 0; i < (size_t)w * h; i++) p[4 * i + 3] = from[4 * i + 3];
 }
 /* p: s times (2 or 4) as wide and high as the game's texture; overwritten. The transparency of the first level is that of the game's
    between its pixels, and of the levels that the game has too its own. */
-static id<MTLTexture> texture_from(uint8_t *p, uint32_t s, id<MTLTexture> game, const uint8_t *rgba)
+static id<MTLTexture> texture_from(uint8_t *p, uint32_t s, id<MTLTexture> game, const uint8_t *rgba, int kind)
 {
+    static const float back[2][4] = { { 0.55f, 0.3f, 0.3f, 0.3f }, { 0.8f, 0.5f, 0.4f, 0.3f } };
+    const bool scene = kind != SURFACE_PERSON && kind != SURFACE_CLOTHED && kind != SURFACE_GUN && kind != SURFACE_ARMS;
     const uint32_t gw = (uint32_t)game.width, gh = (uint32_t)game.height, more = s == 4 ? 2 : 1;
     uint32_t w = s * gw, h = s * gh;
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatASTC_4x4_LDR width:w height:h mipmapped:YES];
@@ -386,6 +414,7 @@ static id<MTLTexture> texture_from(uint8_t *p, uint32_t s, id<MTLTexture> game, 
     id<MTLTexture> t = [gp_mtl newTextureWithDescriptor:d];
     void *blocks = NULL;
     if (!t || posix_memalign(&blocks, 16, gp_astc_bytes(w, h))) return nil;
+    if (scene) bolder(p, w, h);
     bool holes = false;
     for (size_t i = 0; !holes && i < (size_t)gw * gh; i++) holes = rgba[4 * i + 3] != 255;
     if (holes) for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
@@ -410,7 +439,7 @@ static id<MTLTexture> texture_from(uint8_t *p, uint32_t s, id<MTLTexture> game, 
             p[4 * ((size_t)y * nw + x) + k] = (uint8_t)((sum + 2) / 4);
         }
         w = nw; h = nh;
-        if (level < 4) crisper(p, w, h, level ? 0.3f : 0.55f);
+        if (level < 4) crisper(p, w, h, back[scene][level]);
     }
 }
 
@@ -534,7 +563,7 @@ static void improve_next(void)
         const uint32_t s = x->round == 3 ? 4 : 2;
         uint8_t *q = same ? made_before(hash, w, h, x->round) : NULL;       /* made since, if the picture left the game and came back */
         if (same && !q) q = redraw_finer(&quick, &detailed, pixels.contents, w, h, hash, x->kind, x->round);
-        id<MTLTexture> n = q ? texture_from(q, s, x->t, pixels.contents) : nil;
+        id<MTLTexture> n = q ? texture_from(q, s, x->t, pixels.contents, x->kind) : nil;
         free(q);
         os_unfair_lock_lock(&lock);
         const bool again = n && x->round == 2 && held(x->kind);
@@ -568,7 +597,7 @@ static void redraw_next(void)
     const uint32_t w = x->w, h = x->h;
     uint8_t *q = redraw(&quick, pixels.contents, w, h, x->hash, 0);
     id<MTLTexture> n = nil;
-    if (q) { keep_file(x->hash, w, h, 1, q); n = texture_from(q, 2, x->t, pixels.contents); free(q); made++; }
+    if (q) { keep_file(x->hash, w, h, 1, q); n = texture_from(q, 2, x->t, pixels.contents, x->kind); free(q); made++; }
     answer_with(x->index, x->since, n ? x->hash : 0, n);
     if (n && x->kind != SURFACE_PERSON) improve(x->t, w, h, x->hash, x->kind, x->seen, 2);
 }
@@ -591,7 +620,7 @@ static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
         while (round && !(p = made_before(hash, w, h, round))) round--;
         if (p) {
             kept++;
-            id<MTLTexture> n = texture_from(p, round == 3 ? 4 : 2, t, px.contents);
+            id<MTLTexture> n = texture_from(p, round == 3 ? 4 : 2, t, px.contents, kind);
             free(p);
             answer_with(index, since, n ? hash : 0, n);
             if (n && round < most) improve(t, w, h, hash, kind, 0, round + 1);

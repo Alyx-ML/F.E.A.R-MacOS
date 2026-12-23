@@ -28,10 +28,10 @@ typedef struct {
     int volumetric;                   /* 1: volumetric light, with the shadow maps of PCSS (launcher) */
     int soft;                         /* 1: soft smoke; always on, developers can switch it off */
     int smoke;                        /* 1: smoke is lit by the lamps around it, together with volumetric light */
-    int blur;                         /* motion blur: 0 off, 1 what moves by itself, 2 also what the camera moves (launcher) */
+    int blur;                         /* motion blur: 0 off, 1 what moves by itself (always), 2 also what the camera moves (developers) */
     int calm;                         /* 1: highlights narrower than a pixel do not sparkle; always on, developers can switch it off */
     int pbr;                          /* 1: physically based light on surfaces, normal maps for those without one (launcher) */
-    int textures;                     /* 1: sharper color textures (launcher, gp_upscale.m) */
+    int textures;                     /* 1: sharper color textures (always, gp_upscale.m) */
     int torch;                        /* 1: the flashlight throws shadows, with the shadow maps of PCSS (launcher) */
     int flash;                        /* 1: gunfire and explosions light the room, with shadows, with the shadow maps of PCSS (launcher) */
     int temporal;                     /* 1: MetalFX combines several frames, in place of its spatial scaler and of SMAA (the menu's third anti-aliasing) */
@@ -41,11 +41,7 @@ typedef struct {
 #define GP_TORCH_KEY "FlashlightShadows"
 #define GP_FLASH_KEY "GunfireLight"
 #define GP_PBR_KEY "PhysicallyBasedLight"
-#define GP_TEXTURES_KEY "SharperTextures"
 #define GP_SOUND_KEY "Sound3D"               /* gp_dsound.m: 0 automatic, 1 headphones, 2 loudspeakers, 3 off */
-/* gp_enh_options.blur. A new name: up to Preview 4 the launcher wrote "MotionBlur" with every start, also for those who never chose */
-#define GP_BLUR_KEY "MotionBlurOf"
-int gp_enh_blur_setting(void);               /* 1, only what moves by itself, unless the player chose something else */
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 
 /* settings */
