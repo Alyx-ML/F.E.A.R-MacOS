@@ -384,7 +384,11 @@ static void follow_highlight(gen *g, const ins *in, const char *a, const char *b
                 put(&g->b, "    constexpr sampler pbr_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"
                            "    float pbr_m = dot(spec_map.sample(pbr_s, in.t0.xy).rgb, float3(0.3f, 0.59f, 0.11f));\n"
                            "    float2 pbr = sm_pbr(pn%d, px%d, px%d, (%s).x, nl%d, pbr_m, %s);\n"
-                           "    r%d.x *= pbr.y;\n", half, half, light, b, half, g->key->pbr == 2 ? g->key->held ? "sm_bare(1.5f * pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "sm_bare(pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "0.0f", cosine);
+                           "%s", half, half, light, b, half, g->key->pbr == 2 ? g->key->held ? "sm_bare(1.5f * pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "sm_bare(pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "0.0f", "");
+                if (g->key->pbr != 3) put(&g->b, "    r%d.x *= pbr.y;\n", cosine);
+                if (g->key->pbr == 3)
+                    put(&g->b, "    pbr = sm_skin(pbr, pn%d, px%d, px%d, (%s).x, nl%d, pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb, skin_tint);\n"
+                               "    r%d.x = pbr.y;\n", half, half, light, b, half, cosine);
                 snprintf(calm, cap, "float4(pbr.x)");
                 break;
             }
@@ -591,6 +595,27 @@ static const char *prelude =
     "  float d = 2.0f * lh * lh * sqrt(sqrt(q)) - 0.5f;\n"
     "  return float2(min(lobe * seen * fresnel, 3.0f) * mix(1.0f, clamp(0.25f / a, 1.0f, 2.5f), bare),\n"
     "                (1.0f + d * sm_p5(1.0f - nl)) * (1.0f + d * sm_p5(1.0f - nv)) * (1.0f - 0.65f * bare)); }\n"
+    /* Skin and eyes, by the color c of the surface; `plain` is what sm_pbr says. Skin is warm and neither gray like hair nor red like
+       blood; eyes and teeth are pale and shine.
+       Light goes through skin: red the farthest, so it passes the edge of the shadow and sees less of the relief (d'Eon et al. 2007,
+       with the relief per color of Penner 2011). y is the diffuse light of red, `tint` what is left of the other colors. The sheen has
+       two lobes, a wide and a narrow one, and is never as faint as many of the game's maps make it.
+       Eyes: the same light, and the small sharp glint of a wet surface. */
+    "static inline float2 sm_skin(float2 plain, float3 n, float3 h, float3 l, float p, float len, float s, float3 c, thread float3 &tint) {\n"
+    "  float top = max3(c.r, c.g, c.b), low = min3(c.r, c.g, c.b), gray = (top - low) / max(top, 0.01f);\n"
+    "  float skin = smoothstep(0.12f, 0.28f, top) * smoothstep(0.08f, 0.18f, gray) * (1.0f - smoothstep(0.55f, 0.7f, gray)) * step(c.g, c.r) * step(0.85f * c.b, c.g);\n"
+    "  float wet = (1.0f - smoothstep(0.1f, 0.2f, gray)) * smoothstep(0.45f, 0.6f, top) * smoothstep(0.15f, 0.3f, s);\n"
+    "  wet = max(wet, smoothstep(0.6f, 0.85f, s)); skin *= 1.0f - wet;\n"
+    "  float3 flat = float3(0.0f, 0.0f, 1.0f), at = float3(dot(normalize(mix(n, flat, 0.5f)), l), dot(normalize(mix(n, flat, 0.25f)), l), dot(normalize(mix(n, flat, 0.1f)), l));\n"
+    "  const float3 round = float3(0.28f, 0.13f, 0.08f);\n"
+    "  float3 lit = saturate((at + round) / (1.0f + round)); lit *= mix(float3(1.0f), lit, round);\n"
+    "  tint = mix(float3(1.0f), lit / max(lit.r, 0.001f), skin);\n"
+    "  float more = max(1.0f, 0.11f / max(s, 0.03f));\n"
+    "  float sheen = more * (0.6f * sm_pbr(n, h, l, clamp(0.5f * p, 8.0f, 16.0f), len, s * more, 0.0f).x + 0.4f * sm_pbr(n, h, l, clamp(1.5f * p, 40.0f, 80.0f), len, s * more, 0.0f).x);\n"
+    "  sheen = min(sheen, 1.3f * more);\n"          /* seen at a flat angle it would glow */
+    "  float3 e = normalize(mix(n, flat, 0.3f)); float glint = max(1.2f, 0.9f / max(s, 0.1f)) * sm_pbr(e, h, l, 150.0f, 0.99f, 0.7f, 0.0f).x;\n"
+    "  float2 r = float2(mix(plain.x, sheen, skin), mix(saturate(dot(n, l)) * plain.y, lit.r, skin));\n"
+    "  return float2(r.x + wet * glint, r.y); }\n"
     "struct sm_varyings { float4 pos [[position]]; float4 d0 [[user(d0)]]; float4 d1 [[user(d1)]];"
     " float4 t0 [[user(t0)]]; float4 t1 [[user(t1)]]; float4 t2 [[user(t2)]]; float4 t3 [[user(t3)]];"
     " float4 t4 [[user(t4)]]; float4 t5 [[user(t5)]]; float4 t6 [[user(t6)]]; float4 t7 [[user(t7)]];"
@@ -671,7 +696,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         put(b, "fragment pout gp_main(sm_varyings in [[stage_in]], constant float4 *c [[buffer(0)]], constant sm_ps_misc *m [[buffer(1)]],"
                " constant sm_ints *ints [[buffer(2)]]%s", key->shadow_mask ? ", texture2d<float, access::read> shadow [[texture(16)]]" : "");
         if ((material && key->material == 2) || key->pbr) put(b, ", texture2d<float> spec_map [[texture(17)]]");
-        if ((material && key->material_color) || key->pbr == 2) put(b, ", texture2d<float> color_map [[texture(18)]]");
+        if ((material && key->material_color) || key->pbr >= 2) put(b, ", texture2d<float> color_map [[texture(18)]]");
         if (key->soft) put(b, ", texture2d<uint, access::read> geo [[texture(19)]]");
         if (key->soft && key->lit) put(b, ", texture3d<float> smoke_light [[texture(20)]]");
         for (int s = 0; s < 16; s++) {
@@ -691,6 +716,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         }
     }
     for (int r = 0; r < maxr; r++) put(b, "    float4 r%d = float4(0.0f);\n", r);
+    if (p.pixel && key->pbr == 3) put(b, "    float3 skin_tint = float3(1.0f);\n");
     for (int k = 0; k < 256; k++) {
         if (!g.cdef[k]) continue;
         uint32_t u[4];
@@ -782,6 +808,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                "        else f = exp(-(m->fog_density * z) * (m->fog_density * z));\n"
                "        oC0.xyz = mix(m->fog_color.xyz, oC0.xyz, saturate(f));\n"
                "    }\n");
+        if (key->pbr == 3) put(b, "    oC0.xyz *= skin_tint;\n");
         if (key->float_target) put(b, "    oC0 = float4(clamp(oC0.xyz, -64.0f, 64.0f), saturate(oC0.w));\n");
         if (key->shadow_mask) put(b, "    oC0.xyz *= shadow.read(uint2(in.pos.xy)).x;\n");
         if (key->soft)                                             /* position.w is 1 / view depth; 0 in the geometry texture is the sky */

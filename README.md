@@ -83,7 +83,7 @@ your player profile.
 | HDR Paper White | Automatic, 80 to 500 nits | Automatic | Brightness of the white of menus and normal surfaces. |
 | HDR Peak Brightness | Automatic, 400 to 4000 nits | Automatic | The brightest light the picture uses. |
 | HDR Test Image | Off, On | Off | With HDR on, shows a test image for the two settings above. |
-| Indirect Light | Off, Low, Medium, Maximum | Medium | Lit surfaces softly light what is around them, in their own color. |
+| Indirect Light | Off, Low, Medium, Maximum | Medium | Lit surfaces softly light what is around them, in their own color, and go on doing so when you look away. |
 | Reduced Color Banding | Off, On | On | 16 bits per color and dithering, for smooth gradients in fog, smoke and dark rooms. |
 | MetalFX Upscaling | Off, Performance (50%), Balanced (59%), Quality (67%), Full Size | Off | Draws the 3D picture smaller and scales it up; menus and the HUD keep the full resolution. All settings also scale the finished picture to the window, and Full Size does only that. See MetalFX Temporal below. |
 | Screen-Space Reflections | Off, Low, Medium, Maximum | Medium | Polished floors, metal and glass mirror what is on the screen, using the game's own specular maps. |
@@ -113,7 +113,8 @@ lamps light every surface by the rules of physically based rendering (PBR): bare
 catch the light in their own way. How shiny a surface is comes from the game's own textures, and what it is made of from the
 game's material files. Walls, floors and objects also get finer relief, which a small neural network makes from the game's
 textures on your Mac. This happens while you play, so the relief appears bit by bit the first time you visit a place; it is
-then kept in `~/Library/Caches/FEAR Native`. Glass, screens, paper and people keep the game's own relief.
+then kept in `~/Library/Caches/FEAR Native`. Glass, screens and paper keep the game's own relief.
+Faces and hands get pores and a natural sheen, light softens as it goes through the skin, and eyes have a small wet glint.
 
 The weapon in your hands and your sleeves and gloves get more: finer relief, a weave in the cloth, and worn edges and bare steel
 that shine where polymer and rubber stay matte. With Ambient Occlusion on, the gaps between hand, weapon and sleeve are darker;
@@ -156,6 +157,7 @@ Gunfire Light took about 2.5 milliseconds more while firing in Docks, everything
 MetalFX Temporal takes about 5 milliseconds at 1920x1080 and more on larger screens. In Bishop Rescue with everything on Maximum,
 a frame took 13.4 milliseconds at full resolution with SMAA, 9.4 with MetalFX Performance and Temporal, and 5.2 with MetalFX
 Performance alone; if you need every frame, set MetalFX Temporal to Off.
+The bounce light that stays takes about 0.3 milliseconds (Bishop Rescue).
 Realistic Materials take up to about 0.3 milliseconds (Docks and Bishop Rescue), and about 180 megabytes of memory in Docks.
 The shadows and reflections on the weapon take about another 0.4 (Docks).
 Sharper Textures take about 0.2 milliseconds and 200 megabytes of memory in Docks; they are compressed to ASTC 4x4.
@@ -188,8 +190,9 @@ The game's own automatic detection is switched off: it took every Mac for a slow
 - The beam of the flashlight shows shadows only while Flashlight Shadows are on.
 - Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion,
   screen-space reflections, indirect light or volumetric light.
-- Screen-space reflections and indirect light only know what is on the screen: reflections fade out towards its edges, and
-  a lit wall stops lighting the room when you look away from it.
+- Screen-space reflections only know what is on the screen: reflections fade out towards its edges.
+  Bounce light remembers what you have seen within about 16 meters, so a room you enter needs a moment to fill with light, and
+  a lamp that goes out behind you still lights the room until you look at that place again.
 
 ## Build from source
 
@@ -207,6 +210,6 @@ This builds the SR recompiler, `llasm`, the runtime and the bundled converter to
 
 The static recompiler is SR/SRW by Roman Pauer (MIT), kept in `port/third_party/SR` with the changes this port needed.
 Controller support is based on EchoPatch by Wemino (github.com/Wemino/EchoPatch, GPL-3.0): the byte signatures used to find the game's input functions, and the default button layout, come from it. Ambient occlusion is CORTAO, which builds on Intel's XeGTAO (both MIT). The PCSS shadows are ported from vwa-code by Andrey Proskurin and
-UnityPCSS by TheMasonX (both MIT). The contact shadows are ported from Bend Studio's Screen Space Shadows (Apache-2.0, Copyright 2023 Sony Interactive Entertainment). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The finer relief of Realistic Materials is made by the normal map model of PBRify_Remix by Kim2091, and Sharper Textures by its upscalers 4x-PBRify_RPLKSRd_V3 and 4x-PBRify_UpscalerV4 (all CC0). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
+UnityPCSS by TheMasonX (both MIT). The contact shadows are ported from Bend Studio's Screen Space Shadows (Apache-2.0, Copyright 2023 Sony Interactive Entertainment). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The bounce light that stays uses the light probes of Dynamic Diffuse Global Illumination, which Majercik, Guertin, Nowrouzezahrai and McGuire published in 2019. The finer relief of Realistic Materials is made by the normal map model of PBRify_Remix by Kim2091, and Sharper Textures by its upscalers 4x-PBRify_RPLKSRd_V3 and 4x-PBRify_UpscalerV4 (all CC0). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
 capstone and pefile; their licences are in the app under `Contents/Resources/licenses`. See `LICENSE.md`.
 "F.E.A.R." is a trademark of its owners; this project is not affiliated with them.

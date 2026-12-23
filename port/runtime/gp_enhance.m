@@ -97,6 +97,7 @@ static int blur, calm = 1;                                 /* motion blur: the l
 static int pbr;                                            /* the launcher has it; off, as in the original */
 static int textures;                                       /* the launcher has it; off, as in the original */
 static int hands = 1;                                      /* 1: the weapon has effects of its own; always on, developers can switch it off */
+static int stays = 1;                                      /* bounce light that stays: goes with indirect light; developers can switch it off */
 static int torch_shadows;                                  /* the launcher has it; off, as in the original */
 static int gunfire;                                        /* the launcher has it; off, as in the original */
 static int temporal_when;                                  /* the launcher has it: GP_TEMPORAL_KEY */
@@ -208,6 +209,7 @@ void gp_enh_override(const char *name, int value)
     if (!strcmp(name, "hands")) { hands = value; return; }
     if (!strcmp(name, "flash")) { gunfire = value; return; }
     if (!strcmp(name, "temporal")) { temporal_when = value; return; }
+    if (!strcmp(name, "stays")) { stays = value; return; }
     if (!strcmp(name, "pbr")) { pbr = value; return; }
     if (!strcmp(name, "textures")) { textures = value; return; }
     if (!strcmp(name, "blur")) { blur = value; return; }
@@ -223,6 +225,7 @@ void gp_enh_override(const char *name, int value)
 static const char enhance_src[] = {
 #embed "shaders/enhance.metal" suffix(,)
 #embed "shaders/contact.metal" suffix(,)
+#embed "shaders/probes.metal" suffix(,)
 #embed "shaders/indirect.metal" suffix(,)
 #embed "shaders/volumetric.metal" suffix(,)
 #embed "shaders/smaa.metal" suffix(,)
@@ -254,7 +257,7 @@ static id<MTLComputePipelineState> compute(id<MTLLibrary> lib, NSString *name, M
     return p;
 }
 /* a kernel of either library by name; constant: function constant 0, negative: none */
-static struct { const char *name; int constant; id<MTLComputePipelineState> p; } kernels[48];
+static struct { const char *name; int constant; id<MTLComputePipelineState> p; } kernels[64];
 static int nkernels;
 static id<MTLComputePipelineState> kernel(const char *name, int constant)
 {
@@ -262,7 +265,7 @@ static id<MTLComputePipelineState> kernel(const char *name, int constant)
     MTLFunctionConstantValues *cv = nil;
     if (constant >= 0) { const uint32_t v = (uint32_t)constant; cv = [MTLFunctionConstantValues new]; [cv setConstantValue:&v type:MTLDataTypeUInt atIndex:0]; }
     if (!strncmp(name, "ct_", 3) && !lib_cortao) lib_cortao = library(cortao_src, "cortao.metal");
-    if (nkernels == 48) gp_fatal("too many compute pipelines");
+    if (nkernels == 64) gp_fatal("too many compute pipelines");
     kernels[nkernels].name = name; kernels[nkernels].constant = constant;
     kernels[nkernels].p = compute(!strncmp(name, "ct_", 3) ? lib_cortao : lib_enhance, @(name), cv);
     return kernels[nkernels++].p;
@@ -274,7 +277,7 @@ void gp_enh_reload(void)
     const char *dir = getenv("GP_SHADERS");
     if (!dir) return;
     NSMutableString *src = [NSMutableString new];
-    for (NSString *f in @[ @"enhance", @"contact", @"indirect", @"volumetric", @"smaa", @"blur" ]) {
+    for (NSString *f in @[ @"enhance", @"contact", @"probes", @"indirect", @"volumetric", @"smaa", @"blur" ]) {
         NSString *s = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%s/%@.metal", dir, f] encoding:NSUTF8StringEncoding error:nil];
         if (!s) { gp_log("reload: no %s.metal", f.UTF8String); return; }
         [src appendString:s];
@@ -1327,7 +1330,7 @@ static void take_material(void)
 
 /* Ambient occlusion, indirect light and reflections: what they need from each other and the pass that puts them onto the scene
    (enhance.metal, half_scene and apply_fs) */
-enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MATERIAL = 128, ON_GLOW = 256 };
+enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MATERIAL = 128, ON_GLOW = 256, ON_FAR = 512 };
 typedef struct {
     float proj[4], prev[4][4];
     uint32_t size[2], half_size[2], traced[2], div, on;
@@ -1438,6 +1441,114 @@ static id<MTLTexture> reflections(id<MTL4ComputeCommandEncoder> ce, uint32_t bef
     return hist[cur];
 }
 
+/* ================================================================ bounce light that stays (shaders/probes.metal) */
+typedef struct {
+    float proj[4], to_world[3][4], to_view[3][4], turn[3][4];
+    int32_t cell0[4], probe0[4];
+    uint32_t size[2], half_size[2];
+    float cell, probe;
+    uint32_t frame, count, rays; float strength; uint32_t pad[2];
+} probe_constants;                                        /* struct DD of probes.metal */
+_Static_assert(sizeof(probe_constants) == 240, "probe_constants differs from the shader's struct");
+enum { CELLS_X = 128, CELLS_Y = 64, PROBES_X = 32, PROBES_Y = 16, PROBES = PROBES_X * PROBES_Y * PROBES_X, PROBE_RAYS = 64, PROBES_NOW = 768 };
+#define CELL 25.0
+#define PROBE (4 * CELL)
+static struct { id<MTLBuffer> cells, probes, rays; id<MTLTexture> light, depth; uint64_t constants; } far;
+static uint32_t probe_slot(const int32_t p[3]) { return (uint32_t)((p[0] & (PROBES_X - 1)) + PROBES_X * ((p[2] & (PROBES_X - 1)) + PROBES_X * (p[1] & (PROBES_Y - 1)))); }
+/* The surfaces on the screen go into the grid, and some of the probes learn what light arrives at them. `scene` holds this frame. */
+static void probes(id<MTL4ComputeCommandEncoder> ce)
+{
+    static const uint32_t updates[4] = { 0, 256, 512, PROBES_NOW };
+    static uint32_t picked[PROBES], next;
+    static int32_t level;
+    static double seen, was[3];
+    const camera *c = &world.c;
+    const double s2 = c->r[2][0] * c->r[2][0] + c->r[2][1] * c->r[2][1] + c->r[2][2] * c->r[2][2];
+    if (!far.cells) {
+        far.cells = [gp_mtl newBufferWithLength:CELLS_X * CELLS_Y * CELLS_X * 16 options:MTLResourceStorageModePrivate];
+        far.probes = [gp_mtl newBufferWithLength:PROBES * 16 options:MTLResourceStorageModePrivate];
+        far.rays = [gp_mtl newBufferWithLength:PROBES_NOW * PROBE_RAYS * 8 options:MTLResourceStorageModePrivate];
+        if (!far.cells || !far.probes || !far.rays) gp_fatal("Metal: no memory for the light probes");
+        gp_residency_add(far.cells); gp_residency_add(far.probes); gp_residency_add(far.rays);
+        far.light = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, 1024, 1024, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+        far.depth = texture(MTLTextureType2D, MTLPixelFormatRG16Float, 1280, 1280, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+        [ce fillBuffer:far.cells range:NSMakeRange(0, far.cells.length) value:0];
+        [ce fillBuffer:far.probes range:NSMakeRange(0, far.probes.length) value:0];
+        [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+    }
+    probe_constants k = { .proj = { (float)c->px, (float)c->py, (float)c->a, (float)c->b }, .size = { onto.size[0], onto.size[1] }, .half_size = { onto.half_size[0], onto.half_size[1] },
+                          .cell = (float)CELL, .probe = (float)PROBE, .frame = frame_number, .rays = PROBE_RAYS, .strength = 0.12f };
+    double at[3], ahead[3], moved = 0;
+    for (int i = 0; i < 3; i++) {
+        double t = 0;
+        for (int j = 0; j < 3; j++) { k.to_view[i][j] = (float)c->r[i][j]; k.to_world[i][j] = (float)(c->r[j][i] / s2); t -= c->r[j][i] * c->t[j] / s2; }
+        k.to_view[i][3] = (float)c->t[i]; k.to_world[i][3] = (float)t;
+        at[i] = t; ahead[i] = c->r[2][i] / sqrt(s2); moved = fmax(moved, fabs(t - was[i])); was[i] = t;
+    }
+    /* another level uses the same places again: after a pause as long as loading takes, or a jump, nothing is known */
+    const double time = CACurrentMediaTime();
+    if (!level || time - seen > 1.5 || moved > 1000) level++;
+    seen = time;
+    int32_t centre[3];
+    static const int32_t half[3] = { PROBES_X / 2, PROBES_Y / 2, PROBES_X / 2 };
+    for (int i = 0; i < 3; i++) { centre[i] = (int32_t)floor(at[i] / PROBE); k.probe0[i] = centre[i] - half[i]; k.cell0[i] = 4 * k.probe0[i]; }
+    k.cell0[3] = level;
+    /* a random rotation (Shoemake 1992) */
+    const double u = drand48(), v = 2 * M_PI * drand48(), w = 2 * M_PI * drand48(), q[4] = { sqrt(1 - u) * sin(v), sqrt(1 - u) * cos(v), sqrt(u) * sin(w), sqrt(u) * cos(w) };
+    const double turn[3][3] = { { 1 - 2 * (q[1] * q[1] + q[2] * q[2]), 2 * (q[0] * q[1] - q[2] * q[3]), 2 * (q[0] * q[2] + q[1] * q[3]) },
+                                { 2 * (q[0] * q[1] + q[2] * q[3]), 1 - 2 * (q[0] * q[0] + q[2] * q[2]), 2 * (q[1] * q[2] - q[0] * q[3]) },
+                                { 2 * (q[0] * q[2] - q[1] * q[3]), 2 * (q[1] * q[2] + q[0] * q[3]), 1 - 2 * (q[0] * q[0] + q[1] * q[1]) } };
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) k.turn[i][j] = (float)turn[i][j];
+    /* three quarters of the updates are for probes around the player and in front, the others for all in turn */
+    int32_t list[PROBES_NOW][4];
+    const uint32_t many = updates[gp_enh.gi];
+    for (uint32_t tries = 0; k.count < many * 3 / 4 && tries < 4 * many; tries++) {
+        int32_t p[3];
+        for (int i = 0; i < 3; i++) p[i] = (int32_t)floor(at[i] / PROBE + 3 * ahead[i] + (i == 1 ? 6 : 12) * (drand48() - 0.5));
+        const uint32_t s = probe_slot(p);
+        if (picked[s] == frame_number) continue;
+        picked[s] = frame_number;
+        for (int i = 0; i < 3; i++) list[k.count][i] = p[i];
+        list[k.count++][3] = 0;
+    }
+    for (uint32_t tries = 0; k.count < many && tries < many; tries++, next = (next + 5) % PROBES) {
+        const int32_t s[3] = { (int32_t)next % PROBES_X, (int32_t)next / (PROBES_X * PROBES_X), (int32_t)next / PROBES_X % PROBES_X };
+        if (picked[next] == frame_number) continue;
+        picked[next] = frame_number;
+        for (int i = 0; i < 3; i++) list[k.count][i] = k.probe0[i] + ((s[i] - k.probe0[i]) & (i == 1 ? PROBES_Y - 1 : PROBES_X - 1));
+        list[k.count++][3] = 0;
+    }
+    if (!stays) k.count = 0;
+    far.constants = gp_transient(&k, sizeof k, 256, NULL);
+    [ctable setAddress:far.constants atIndex:0];
+    [ctable setAddress:far.cells.gpuAddress atIndex:1];
+    [ctable setAddress:gp_transient(list, 16 * many, 256, NULL) atIndex:2];
+    [ctable setAddress:far.rays.gpuAddress atIndex:3];
+    [ctable setAddress:far.probes.gpuAddress atIndex:4];
+    [ce setArgumentTable:ctable];
+#define STEP(p, tx, ty, tz, gx, gy, gz) do { [ce setComputePipelineState:kernel(p, -1)]; [ce dispatchThreads:MTLSizeMake(tx, ty, tz) threadsPerThreadgroup:MTLSizeMake(gx, gy, gz)]; } while (0)
+    [ctable setTexture:geometry.gpuResourceID atIndex:0];
+    [ctable setTexture:scene.gpuResourceID atIndex:1];
+    if (!k.count) return;
+    STEP("dd_forget", CELLS_X, CELLS_Y / 8, CELLS_X, 8, 8, 1);
+    between_dispatches(ce);
+    STEP("dd_remember", (k.half_size[0] + 1) / 2, (k.half_size[1] + 1) / 2, 1, 8, 8, 1);
+    between_dispatches(ce);
+    gp_gputime_mark_in(ce, "dd_remember");
+    STEP("dd_trace", PROBE_RAYS, k.count, 1, 32, 1, 1);
+    between_dispatches(ce);
+    gp_gputime_mark_in(ce, "dd_trace");
+    [ctable setTexture:far.light.gpuResourceID atIndex:0];
+    [ctable setTexture:far.depth.gpuResourceID atIndex:1];
+    STEP("dd_light", 8, 8, k.count, 8, 8, 1);
+    STEP("dd_depth", 10, 10, k.count, 10, 10, 1);
+    between_dispatches(ce);
+    STEP("dd_done", k.count, 1, 1, 32, 1, 1);
+    between_dispatches(ce);
+    gp_gputime_mark_in(ce, "dd_light");
+#undef STEP
+}
+
 /* ================================================================ indirect light */
 typedef struct {
     float proj[4], prev[4][4];
@@ -1468,13 +1579,16 @@ static id<MTLTexture> indirect_light(id<MTL4ComputeCommandEncoder> ce, uint32_t 
     memcpy(k.prev, world.prev, sizeof k.prev);
     last_frame = frame_number;
     onto.light = strength[gp_enh.gi];
-    half_scene(ce, before | (k.valid ? ON_BOUNCE : 0), hist[cur]);
+    half_scene(ce, before | (stays ? ON_FAR : 0) | (k.valid ? ON_BOUNCE : 0), hist[cur]);
+    probes(ce);
     const MTLSize grid = MTLSizeMake(tw, th, 1), group = MTLSizeMake(8, 8, 1);
     [ctable setAddress:gp_transient(&k, sizeof k, 256, NULL) atIndex:0];
+    [ctable setAddress:far.constants atIndex:1];
+    [ctable setAddress:far.probes.gpuAddress atIndex:2];
     [ce setArgumentTable:ctable];
 #define PASS(p, ...) do { id<MTLTexture> const t_[] = { __VA_ARGS__ }; for (NSUInteger i_ = 0; i_ < sizeof t_ / sizeof *t_; i_++) [ctable setTexture:t_[i_].gpuResourceID atIndex:i_]; \
         [ce setComputePipelineState:kernel(p, -1)]; [ce dispatchThreads:grid threadsPerThreadgroup:group]; between_dispatches(ce); gp_gputime_mark_in(ce, p); } while (0)
-    PASS("gi_trace", geometry, scene, now);
+    PASS("gi_trace", geometry, scene, now, far.light, far.depth);
     PASS("gi_accum", now, hist[cur], hist[cur ^ 1]);
     cur ^= 1;
     id<MTLTexture> from = hist[cur];
@@ -2202,9 +2316,10 @@ int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bu
         *bumps = lit ? applied_map("tNormalMap") : 0;
         id<MTLTexture> b = *bumps ? gp_res_at(*bumps)->tex : nil;
         if (b.width <= 16 && b.height <= 16) b = nil;      /* the engine's blank one */
-        gp_surface_of(gp_res_at(*color)->tex, b, !*bumps ? RELIEF_NONE : mine ? RELIEF_HELD : !model ? RELIEF : RELIEF_NONE, &type, normal);
+        gp_surface_of(gp_res_at(*color)->tex, b, !*bumps ? RELIEF_NONE : mine ? RELIEF_HELD : !model ? RELIEF : RELIEF_SKIN, &type, normal);
         surface_held = mine && type & SURFACE_HELD;
         if (type == (SURFACE_HELD | 20) && !surface_held) type = 0;       /* the gun of a soldier, or one that lies about */
+        if (lit && type & SURFACE_SKIN) { ran[RAN_PBR]++; return 3; }
         type &= SURFACE_HELD - 1;
         if (surface_held && D.material_map) view.held = true;
     }

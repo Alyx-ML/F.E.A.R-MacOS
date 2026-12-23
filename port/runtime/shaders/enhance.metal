@@ -452,7 +452,7 @@ kernel void ssr_accum(texture2d<float, access::read> now [[texture(0)]], texture
 // ------------------------------------------------------------------------------------------------ onto the scene
 // Ambient occlusion, indirect light and reflections go onto the scene in one pass. What the light and the rays read is the
 // scene at half size in linear light, to which half_scene has already added the effects before them.
-enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MAT = 128, SHOW = 240, ON_GLOW = 256 };
+enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MAT = 128, SHOW = 240, ON_GLOW = 256, ON_FAR = 512 };
 struct AP {
     float4 proj;                    // as in GB
     float4 prev[4];                 // as in SR
@@ -497,7 +497,11 @@ kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, a
         float2 at = float2(r.x / r.z * 0.5f + 0.5f, 0.5f - r.y / r.z * 0.5f) + 0.5f / float2(k.half_size);
         if (r.z > 0.0f && all(at > 0.0f) && all(at < 1.0f)) {
             float4 b = light.sample(lin, at);
-            if (abs(b.a - r.z) < 1.0f + 0.03f * r.z) c += 1.5f * min(b.rgb, 2.0f) * decode(albedo.sample(lin, uv).rgb);
+            if (abs(b.a - r.z) < 1.0f + 0.03f * r.z) {
+                // with the light probes the light goes round the whole room: it has to get weaker with each bounce
+                float3 a = 1.5f * decode(albedo.sample(lin, uv).rgb);
+                c += min(b.rgb, 2.0f) * (k.on & ON_FAR ? min(a, 0.55f) : a);
+            }
         }
     }
     out.write(float4(c, 1.0f), g);

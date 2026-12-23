@@ -6,8 +6,8 @@
    made of, 0: unknown. detail: *normal receives a normal map with more detail; nil: there is none, or not yet. Renderer thread, for
    each draw. */
 void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, int detail, int *type, id<MTLTexture> *normal);
-enum { SURFACE_HELD = 256 };                                              /* added to the type of what the player holds */
-enum { RELIEF_NONE, RELIEF, RELIEF_HELD };                                /* detail; held: only for what the player holds */
+enum { SURFACE_HELD = 256, SURFACE_SKIN = 512 };                          /* added to the type of what the player holds; of faces and hands */
+enum { RELIEF_NONE, RELIEF, RELIEF_HELD, RELIEF_SKIN };                   /* detail; held: only for what the player holds; skin: only for faces and hands */
 void gp_surface_finer(uint64_t hash);                                     /* any thread: there is a sharper version of a weapon's color texture */
 
 /* shared with gp_upscale.m */

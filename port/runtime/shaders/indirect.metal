@@ -22,7 +22,8 @@ static float2 gi_acos(float2 c)                                          // with
 }
 
 kernel void gi_trace(texture2d<uint, access::read> geo [[texture(0)]], texture2d<float> scene [[texture(1)]],
-                     texture2d<float, access::write> out [[texture(2)]], constant GI &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+                     texture2d<float, access::write> out [[texture(2)]], texture2d<float> far_l [[texture(3)]], texture2d<float> far_d [[texture(4)]],
+                     constant GI &k [[buffer(0)]], constant DD &dd [[buffer(1)]], device const Probe *probes [[buffer(2)]], uint2 g [[thread_position_in_grid]])
 {
     constexpr sampler tri(filter::linear, mip_filter::linear, address::clamp_to_edge);
     uint2 cg = geo.read(g, 1u).xy;
@@ -40,6 +41,7 @@ kernel void gi_trace(texture2d<uint, access::read> geo [[texture(0)]], texture2d
     float thick = k.thickness + 0.01f * c.w;
     float3 sum = 0.0f;
     float weight = 0.0f;
+    uint open = 0u;                                                      // parts of the view above the surface where the screen shows nothing
     for (uint s = 0; s < k.slices; s++) {
         float phi = (float(s) + turn) * M_PI_F / float(k.slices);
         float2 dir = float2(cos(phi), sin(phi));                         // on the screen, y down
@@ -77,12 +79,15 @@ kernel void gi_trace(texture2d<uint, access::read> geo [[texture(0)]], texture2d
             sum += L * w / (1.0f + dot(L, float3(0.2126f, 0.7152f, 0.0722f)));
             weight += w;
         }
+        open += popcount(~covered);
     }
     if (weight > 0.0f) {
         sum /= weight;
         sum *= weight / max(1.0f - dot(sum, float3(0.2126f, 0.7152f, 0.0722f)), 0.1f);
     }
-    out.write(float4(sum * (0.5f * M_PI_F) / float(k.slices), c.w), g);
+    sum *= (0.5f * M_PI_F) / float(k.slices);
+    if (dd.count != 0u && open != 0u) sum += far_light(gi_pos(int2(g), c.w, k), N, dd, probes, far_l, far_d) * float(open) / float(32u * k.slices);
+    out.write(float4(sum, c.w), g);
 }
 
 kernel void gi_accum(texture2d<float, access::read> now [[texture(0)]], texture2d<float> hist [[texture(1)]],

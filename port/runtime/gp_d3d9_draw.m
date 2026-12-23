@@ -624,7 +624,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         [ftable setSamplerState:sampler(s, ty == SM_TEX_SHADOW2D, ty == SM_TEX_2D && t && t->tex && (t->levels > 1 || made)).gpuResourceID atIndex:(NSUInteger)s];
     }
     if (pkk.pbr) [ftable setTexture:gp_res_at(specular)->tex.gpuResourceID atIndex:17];
-    if (pkk.pbr == 2) [ftable setTexture:gp_res_at(diffuse)->tex.gpuResourceID atIndex:18];
+    if (pkk.pbr >= 2) [ftable setTexture:gp_res_at(diffuse)->tex.gpuResourceID atIndex:18];
     if (enh == GP_ENH_MASKED) [ftable setTexture:gp_enh_mask().gpuResourceID atIndex:16];
     if (pkk.material == 2) [ftable setTexture:gp_res_at(D.material_map)->tex.gpuResourceID atIndex:17];
     if (pkk.soft) [ftable setTexture:gp_enh_geometry().gpuResourceID atIndex:19];
