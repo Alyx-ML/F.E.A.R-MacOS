@@ -585,7 +585,10 @@ constexpr sampler s_bloom(filter::linear, address::clamp_to_edge);
 static float3 bright(texture2d<float> t, float2 uv)
 {
     float3 c = t.sample(s_bloom, uv).rgb;
-    return decode_near(select(float3(0.0f), clamp(c, 0.0f, 4.0f), isfinite(c)));
+    // For GT7 and HDR the scene has no upper limit. A lamp would feed the glow many times the light of a white surface, and disappear
+    // in a white ball: white is the most that anything gives, as in the original's range.
+    c = decode_near(select(float3(0.0f), clamp(c, 0.0f, 4.0f), isfinite(c)));
+    return c / max(max3(c.r, c.g, c.b), 1.0f);
 }
 fragment float4 bloom_pre_fs(FV in [[stage_in]], texture2d<float> t [[texture(0)]], constant BP &k [[buffer(0)]])
 {
@@ -708,6 +711,7 @@ static float3 gt7(float3 rgb, float target, float target_i)     // GT7ToneMappin
     return min(mix(sk, sc, 0.6f), float3(target));
 }
 
+constant float GT7_GAIN = 1.3f;
 struct TM { uint gt7, hdr; float headroom, white; BP bloom; };           // white: see gt7(); bloom.scale 0: none
 // The scene (gamma encoded, lights added without a limit) to the displayable range: 0..1, or 0..headroom for HDR.
 // 1.0 stays the display's SDR white, on which the game draws its HUD afterwards.
@@ -716,7 +720,13 @@ fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t 
     float3 c = t.read(uint2(in.pos.xy)).rgb;
     c = select(float3(0.0f), clamp(c, 0.0f, 32.0f), isfinite(c));
     c = decode(c);
-    if (k.bloom.scale > 0.0f) c += bloom_up8(glow, in.pos.xy * k.bloom.texel, k.bloom.step) * k.bloom.scale;
+    if (k.bloom.scale > 0.0f) {
+        float3 g = bloom_up8(glow, in.pos.xy * k.bloom.texel, k.bloom.step) * k.bloom.scale;
+        // GT7 is given a brighter image (below), the glow is not to grow with it. Where it is strongest it is held back: one sees what
+        // is in front of a lamp, such as the wires of its cage.
+        if (k.gt7 != 0u) { g /= GT7_GAIN; g /= 1.0f + 0.5f * max3(g.r, g.g, g.b); }
+        c += g;
+    }
     float peak = k.hdr != 0u ? k.headroom : 1.0f;
     if (peak > 1.01f) {
         // The game was made for 0..1 and hardly draws anything above it. Its bright parts (lamps, windows, sparks, highlights)
@@ -729,7 +739,7 @@ fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t 
                                          float3(0.0433136f, 0.0113612f, 0.8955950f));
         const float3x3 to709 = float3x3(float3(1.6604910f, -0.1245505f, -0.0181508f), float3(-0.5876411f, 1.1328999f, -0.1005789f),
                                         float3(-0.0728499f, -0.0083494f, 1.1187297f));
-        c = to709 * gt7(to2020 * c * 1.3f * 2.5f, 2.5f * peak, k.white) / 2.5f;     // brighter middle tones, into the shoulder
+        c = to709 * gt7(to2020 * c * GT7_GAIN * 2.5f, 2.5f * peak, k.white) / 2.5f;     // brighter middle tones, into the shoulder
     } else if (peak > 1.01f) {
         float m = max3(c.r, c.g, c.b);          // up to SDR white the game's own image; above it a shoulder to the peak
         if (m > 1.0f) c *= (1.0f + (peak - 1.0f) * (1.0f - exp(-(m - 1.0f) / (peak - 1.0f)))) / m;
