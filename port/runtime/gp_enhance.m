@@ -102,7 +102,7 @@ static int pbr;                                            /* the launcher has i
 static int textures;                                       /* the launcher has it; off, as in the original */
 static int hands = 1;                                      /* 1: the weapon has effects of its own; always on, developers can switch it off */
 static float fill_dark = 0.2f;                           /* what a shadow leaves of a fill lamp */
-static float bounce_most = 9, probes_most = 0.14f, fill_left = 1.0f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
+static float bounce_most = 17, probes_most = 0.4f, fill_left = 1.0f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
 static int stays = 1;                                      /* bounce light that stays: goes with indirect light; developers can switch it off */
 static int torch_shadows;                                  /* the launcher has it; off, as in the original */
 static int gunfire;                                        /* the launcher has it; off, as in the original */
@@ -434,6 +434,7 @@ static struct {
     bool glow_clear;                  /* glow_sum is of this frame */
     bool glow;                        /* there is light in the air that is not on the scene yet */
     int ambient;                      /* opaque draws so far */
+    bool based;                       /* scene_base is of this image */
     bool ambient_done;                /* all of them are there: the lamps come next */
     int vote;                         /* of the last opaque draw, or -1 */
     int best, best_ambient;           /* the view with the most opaque draws in this frame */
@@ -1376,6 +1377,7 @@ typedef struct {
 } cortao_constants;                                       /* struct CTC of cortao.metal */
 
 static id<MTLTexture> visibility;                         /* the mean of the last frames */
+static id<MTLTexture> scene_base;                         /* the scene before its lamps: ambient light, and what shines itself */
 static id<MTLTexture> material, relief, surface_color;    /* of the opaque surfaces: specular color, gloss; normal with the detail of the normal map; diffuse color */
 static void ambient_occlusion(id<MTL4ComputeCommandEncoder> ce, const camera *cam)
 {
@@ -2566,12 +2568,12 @@ static void surface_effects(void)
 /* The scene with all of its lamps: holds back what is far brighter than white, and shades corners and gaps (enhance.metal, settle_fs) */
 static void settle_light(void)
 {
-    if (!view.material) return;
+    if (!view.material || !view.based) return;
     gp_res *bb = gp_res_at(D.backbuffer);
-    struct { float shade; uint32_t on; float pad[2]; } k = { 0.6f, (gp_enh.ao ? 1 : 0) | (bb->tex.pixelFormat == MTLPixelFormatRGBA16Float ? 2 : 0), { 0 } };
+    struct { float shade; uint32_t on; float pad[2]; } k = { 0.4f, (gp_enh.ao ? 1 : 0) | (bb->tex.pixelFormat == MTLPixelFormatRGBA16Float ? 2 : 0), { 0 } };
     if (!k.on) return;
     need_geometry(&world.c);
-    bind_extra(1, geometry); bind_extra(2, surface_color);
+    bind_extra(1, geometry); bind_extra(2, surface_color); bind_extra(3, scene_base);
     full_screen(@"settle_fs", gp_enh.ao ? visibility : geometry_level[3], bb->tex, OVER, &k, sizeof k);
 }
 
@@ -2582,7 +2584,7 @@ _Static_assert(sizeof(held_constants) == 48, "held_constants differs from the sh
 static void held_effects(void)
 {
     static id<MTLTexture> shade;
-    static const float mirror[4] = { 0, 0.4f, 0.55f, 0.7f }, light[4] = { 0, 0.3f, 0.45f, 0.6f };
+    static const float mirror[4] = { 0, 0.6f, 0.8f, 1.0f }, light[4] = { 0, 0.5f, 0.75f, 1.0f };
     if (!view.held || !view.material || !view.geometry || !(gp_enh.ao || gp_enh.ssr || gp_enh.gi)) return;
     gp_res *bb = gp_res_at(D.backbuffer);
     const camera c = world.c;
@@ -2616,7 +2618,7 @@ static void held_effects(void)
 /* The surfaces have their ambient light, and the depth is complete; the lamps come next. */
 static void ambient_done(void)
 {
-    if (view.ambient_done || !(gp_enh.ao || gp_enh.pcss) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
+    if (view.ambient_done || !(gp_enh.ao || gp_enh.pcss || gp_enh.tonemap || gp_enh.hdr) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
     view.ambient_done = true;
     if (!world_update() || !view.material) return;
     need_geometry(&world.c);
@@ -2631,6 +2633,11 @@ static void ambient_done(void)
         bind_extra(1, geometry); bind_extra(2, surface_color);
         full_screen(@"ao_fs", visibility, gp_res_at(D.backbuffer)->tex, MULTIPLY, NULL, 0);
     }
+    gp_res *bb = gp_res_at(D.backbuffer);
+    if (scene_base && (scene_base.width != bb->tex.width || scene_base.height != bb->tex.height)) drop(&scene_base);
+    if (!scene_base) scene_base = texture(MTLTextureType2D, MTLPixelFormatRG11B10Float, bb->tex.width, bb->tex.height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    full_screen(@"base_fs", bb->tex, scene_base, REPLACE, NULL, 0);
+    view.based = true;
     fill_masks();
 }
 
