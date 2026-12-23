@@ -70,13 +70,16 @@ def housing(x, y, z, fine):
     return d
 
 
+# the strips with the number, right and left: the middle, the way the text runs, the way up
+STRIPS = [((3.465, 12.19, 10.962), (.006, -.0951, .9954), (-.758, .650, .067)), ((-3.0725, 13.5975, .6125), (.0392, .1510, -.9878), (.817, .568, .102))]
+
+
 def number(x, y, z, fine):
-    """raised strips with the number, at both shoulders"""
-    ax = np.abs(x); d = np.full(np.shape(x), 9., 'f4'); skin = panels(x, y, z, HOUSING)
-    for s, first, u, a, b in ((1, 8.35, z, (3.24, 12.62), (3.69, 11.76)), (-1, -3.2, -z, (2.74, 14.15), (3.4, 13.04))):
-        e = np.hypot(b[0] - a[0], b[1] - a[1]); v = ((ax - (a[0] + b[0]) / 2) * (a[0] - b[0]) + (y - (a[1] + b[1]) / 2) * (a[1] - b[1])) / e; on = both(both(slab(u, first, first + 5.25), np.abs(v) - .4, .04), .5 - x * s)
-        p = both(both(skin - .09, -skin - .3), on, .03)
-        if fine: p = engraved(p, both(letters('serial', u / 1.27, v, SERIAL, ((first + .2) / 1.27, 0), .64), on + .05), .05, .015)
+    """flat strips with the number, along the edge at both shoulders"""
+    d = np.full(np.shape(x), 9., 'f4')
+    for at, along, up in STRIPS:
+        out = np.cross(along, up); out = out * np.sign(out[1]); u, v, w = (sum((q - c) * k for q, c, k in zip((x, y, z), at, way)) for way in (along, up, out)); on = both(np.abs(u) - 2.63, np.abs(v) - .29, .04); p = both(on, slab(w, -.45, .02), .03)
+        if fine: p = engraved(p, both(letters('serial', u / 1.493, v, SERIAL, (-2.475 / 1.493, -.085), .58), on + .04), .05, .015)
         d = np.minimum(d, p)
     return d
 
@@ -225,7 +228,7 @@ def pipe(x, y, z, fine):
 
 
 HAND, MAG, NOB, HAM = 'plasma_offset', 'plasma_magazine', 'plasma_MagNob', 'Hammer'
-PARTS = [('housing', housing, HAND, 1.), ('number', number, HAND, 2.2), ('cell', cell, MAG, 1.05), ('dial', dial, NOB, 1.1), ('head', head, HAND, .95), ('nozzle', nozzle, HAND, .9), ('stock', stock, HAND, .95), ('frame', frame, HAND, .95), ('pad', pad, HAND, .55), ('keel', keel, HAND, .8), ('trigger', trigger, HAND, .7), ('dish', dish, HAND, .9), ('hose', hose, HAND, .8), ('sleeve', sleeve, HAND, 1.), ('fairing', fairing, HAND, .9), ('lever', lever, HAM, 1.05), ('mechanism', mechanism, HAND, 1.5), ('pipe', pipe, HAND, 1.2)]
+PARTS = [('housing', housing, HAND, 1.), ('number', number, HAND, 4.), ('cell', cell, MAG, 1.05), ('dial', dial, NOB, 1.1), ('head', head, HAND, .95), ('nozzle', nozzle, HAND, .9), ('stock', stock, HAND, .95), ('frame', frame, HAND, .95), ('pad', pad, HAND, .55), ('keel', keel, HAND, .8), ('trigger', trigger, HAND, .7), ('dish', dish, HAND, .9), ('hose', hose, HAND, .8), ('sleeve', sleeve, HAND, 1.), ('fairing', fairing, HAND, .9), ('lever', lever, HAM, 1.05), ('mechanism', mechanism, HAND, 1.5), ('pipe', pipe, HAND, 1.2)]
 BOX = dict(housing=((-6.9, -.4, -5.7), (6.9, 15.2, 36.9)), number=((-3.9, 11.4, -2.4), (4.1, 14.5, 13.9)), cell=((-6.9, 3, -1.3), (-2.3, 10.4, 18)), dial=((-6.7, 4.5, 11.9), (-4, 7.6, 15.1)), head=((-6.5, 6.2, 26.3), (6.5, 14.8, 37.8)), nozzle=((-1.8, 4, 33.8), (1.8, 7.6, 37.6)), stock=((-5.2, -6.9, -31.6), (5.2, 18.6, -2.3)), frame=((-5.3, -8.4, -38), (5.3, 18.9, -9.6)), pad=((-3.2, -5, -36.9), (3.2, 12.9, -27.8)),
            keel=((-2.6, -11, -16.8), (2.6, 2.9, 34.3)), trigger=((-.6, -2.3, -.6), (.6, 1.3, 2.2)), dish=((-10.6, .9, 20.8), (-2.7, 10.7, 31.9)), hose=((-5.9, 10.2, 16), (-1.2, 14.6, 21.9)), sleeve=((-6, 10, 15.7), (-1.4, 14.9, 21.9)), fairing=((-6.3, 9.3, 20.9), (-3, 12.4, 24.6)), lever=((-2.9, 11.6, 3), (2.9, 14.6, 12.9)), mechanism=((-3.4, 11.3, -11.6), (-1.5, 15.2, -4.5)), pipe=((-3.2, 12, -11), (-1.6, 14.9, -7.8)))
 COUNT = dict(housing=(4600, 760, 200), number=(420, 40, 0), cell=(700, 160, 40), dial=(340, 50, 0), head=(2700, 400, 90), nozzle=(420, 80, 20), stock=(2500, 460, 120), frame=(2300, 420, 120), pad=(700, 140, 40), keel=(2700, 480, 130), trigger=(260, 50, 12), dish=(2100, 340, 80), hose=(700, 130, 30), sleeve=(560, 90, 0), fairing=(340, 60, 14), lever=(760, 130, 24), mechanism=(1500, 220, 0), pipe=(420, 60, 0))
