@@ -564,14 +564,14 @@ kernel void ssr_accum(texture2d<float, access::read> now [[texture(0)]], texture
 // ------------------------------------------------------------------------------------------------ onto the scene
 // Ambient occlusion, indirect light and reflections go onto the scene in one pass. What the light and the rays read is the
 // scene at half size in linear light, to which half_scene has already added the effects before them.
-enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MAT = 128, SHOW = 240, ON_GLOW = 256, ON_FAR = 512 };
+enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MAT = 128, SHOW = 240, ON_GLOW = 256, ON_FAR = 512, ON_SWAP = 1024 };
 struct AP {
     float4 proj;                    // as in GB
     float4 prev[4];                 // as in SR
     uint2 size, half_size, traced;  // screen, half size, size of the reflection textures
     uint div, on;                   // size / traced; what is on
     float light, mirror;            // strength of the indirect light and of the reflections
-    float2 pad;
+    float swap, passed;             // how much of the game's flat light takes the shape of the indirect light; seconds since the last frame
 };
 static float3 glow_at(texture2d<float, access::read> light, uint2 p, uint2 gp);
 // The traced light as it reaches a surface that already has the light `direct`. It is to color the room, not to empty its shadows: where
@@ -583,6 +583,81 @@ static float3 bounced(float3 e, float strength, float3 direct)
     e = max(mix(float3(dot(e, float3(0.2126f, 0.7152f, 0.0722f))), e, BOUNCE_COLOR), 0.0f);          // the color of the light shows better
     const float m = max3(e.r, e.g, e.b);
     return e * (m / (m + BOUNCE_TOE)) / ((1.0f + 0.6f * m) * (1.0f + BOUNCE_LIT * max3(direct.r, direct.g, direct.b)));      // next to bright surfaces the light levels off
+}
+// The game brightens its rooms with a flat ambient light and with lamps without shadows (PointFill), which stand in for the light that walls
+// throw back. That light is left as strong as it is, in all, but goes where the indirect light really goes: it gets weaker in a dark
+// corner, and stronger and colored next to what a lamp shines on.
+//   soft_fs    that light alone. It is drawn first and last: before the lamps, and after them
+//   swap_sum   over the screen: the indirect light where that light is, and the whole picture before and after
+//   swap_done  from it the mean indirect light, and the factor that keeps the picture as bright as it was. Both change slowly.
+struct SwapSum { atomic_float soft[3], met[3], was[3], is[3], given[3], color, count; };
+struct Swap { packed_float3 mean; float trust; packed_float3 scale; uint valid; };       // trust: 0 where next to no indirect light is known
+constant float3 LUMA = float3(0.2126f, 0.7152f, 0.0722f);
+constant float SOFT_MOST = 0.5f;                                         // no flat light is as bright; what is shines itself: screens, lamps
+static float3 swap_ratio(float3 e, device const Swap &s, float part)
+{
+    const float3 mean = max(float3(s.mean), 1e-6f);
+    const float3 x = mix(float3(dot(e, LUMA) / dot(mean, LUMA)), e / mean, 0.5f);
+    return mix(float3(1.0f), clamp(pow(max(x, 0.0f), 0.75f), 0.5f, 2.2f) * float3(s.scale), s.trust * part);
+}
+// c, soft: gamma encoded, as the game adds up its lights
+static float3 swapped(float3 c, float3 soft, float3 ratio)
+{
+    const float3 r = c + min(soft, c) * (pow(ratio, 1.0f / 2.2f) - 1.0f);
+    const float m = max3(r.r, r.g, r.b), own = max3(c.r, c.g, c.b);
+    return m > own && m > 0.8f ? r * (max(own, 0.8f + 0.15f * (1.0f - exp(-(m - 0.8f) / 0.15f))) / m) : r;
+}
+fragment float4 soft_fs(FV in [[stage_in]], texture2d<float, access::read> now [[texture(0)]], texture2d<float, access::read> albedo [[texture(1)]],
+                        texture2d<float, access::read> base [[texture(2)]], texture2d<float, access::read> before_fill [[texture(3)]])
+{
+    const uint2 p = uint2(in.pos.xy);
+    const float3 fill = now.read(p).rgb - before_fill.read(p).rgb;
+    return float4(min(base.read(p).rgb, albedo.read(p).rgb * SOFT_MOST + 0.01f) + clamp(select(float3(0.0f), fill, isfinite(fill)), 0.0f, 2.0f), 1.0f);
+}
+kernel void swap_sum(texture2d<float, access::read> scene [[texture(0)]], texture2d<uint, access::read> geo [[texture(1)]], texture2d<float, access::read> light [[texture(2)]],
+                     texture2d<float, access::read> albedo [[texture(3)]], texture2d<float, access::read> soft_light [[texture(4)]],
+                     constant AP &k [[buffer(0)]], device const Swap &s [[buffer(1)]], device SwapSum &sum [[buffer(2)]], uint2 g [[thread_position_in_grid]])
+{
+    const uint2 p = g * 8u + 4u;
+    if (any(p >= k.size)) return;
+    const uint2 gp = geo.read(p).xy;
+    if (gp.y == 0u || geo_held(gp)) return;
+    float3 c = max(scene.read(p).rgb, 0.0f);
+    c = min(select(float3(0.0f), c, isfinite(c)), 4.0f);
+    const float3 e = light.read(p >> 1u).rgb, soft = soft_light.read(p).rgb, ratio = swap_ratio(e, s, k.swap);
+    const float3 w = decode(min(soft, c)), was = decode(c), is = decode(swapped(c, soft, ratio)), given = w * ratio;
+    for (uint i = 0; i < 3u; i++) {
+        atomic_fetch_add_explicit(&sum.soft[i], w[i], memory_order_relaxed);
+        atomic_fetch_add_explicit(&sum.met[i], w[i] * e[i], memory_order_relaxed);
+        atomic_fetch_add_explicit(&sum.was[i], was[i], memory_order_relaxed);
+        atomic_fetch_add_explicit(&sum.is[i], is[i], memory_order_relaxed);
+        atomic_fetch_add_explicit(&sum.given[i], given[i], memory_order_relaxed);
+    }
+    atomic_fetch_add_explicit(&sum.color, dot(decode(albedo.read(p).rgb), LUMA), memory_order_relaxed);
+    atomic_fetch_add_explicit(&sum.count, 1.0f, memory_order_relaxed);
+}
+static float3 swap_take(device atomic_float *a)
+{
+    float3 v;
+    for (uint i = 0; i < 3u; i++) { v[i] = atomic_load_explicit(&a[i], memory_order_relaxed); atomic_store_explicit(&a[i], 0.0f, memory_order_relaxed); }
+    return v;
+}
+kernel void swap_done(constant AP &k [[buffer(0)]], device Swap &s [[buffer(1)]], device SwapSum &sum [[buffer(2)]], uint g [[thread_position_in_grid]])
+{
+    const float3 soft = swap_take(sum.soft), met = swap_take(sum.met), was = swap_take(sum.was), is = swap_take(sum.is), given = swap_take(sum.given);
+    const float color = atomic_load_explicit(&sum.color, memory_order_relaxed), n = atomic_load_explicit(&sum.count, memory_order_relaxed);
+    atomic_store_explicit(&sum.color, 0.0f, memory_order_relaxed); atomic_store_explicit(&sum.count, 0.0f, memory_order_relaxed);
+    const bool fresh = s.valid == 0u;
+    if (fresh) { s.trust = 0.0f; s.scale = float3(1.0f); }
+    if (n < 64.0f || min3(soft.r, soft.g, soft.b) < 1e-5f * n) { s.trust = max(s.trust - k.passed, 0.0f); return; }       // hardly any of that light in sight
+    const float3 mean = met / soft, right = clamp((given + was - is) / max(given, 1e-6f), 0.5f, 2.0f);
+    if (!all(isfinite(mean)) || !all(isfinite(right)) || !isfinite(color)) { s.valid = 0u; return; }
+    s.mean = fresh ? mean : mix(float3(s.mean), mean, 1.0f - exp(-k.passed / 1.5f));
+    const float level = dot(soft, LUMA) / max(color, 1e-4f * n);         // the flat light itself, without the color of the surfaces
+    const float trust = smoothstep(0.02f, 0.3f, dot(float3(s.mean), LUMA) * k.light / max(level, 1e-5f));
+    s.trust = mix(s.trust, trust, 1.0f - exp(-k.passed / 1.0f));
+    s.scale = clamp(float3(s.scale) * mix(float3(1.0f), right, 1.0f - exp(-k.passed / 0.4f)), 0.4f, 2.5f);
+    s.valid = 1u;
 }
 kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
                        texture2d<uint, access::read> geo [[texture(3)]],
@@ -615,7 +690,8 @@ kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, a
 fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> visibility [[texture(0)]],
                          texture2d<uint> geo [[texture(1)]], texture2d<float, access::read> light [[texture(2)]],
                          texture2d<float, access::read> albedo [[texture(3)]], texture2d<float, access::read> refl [[texture(4)]],
-                         texture2d<float, access::read> mat [[texture(5)]], texture2d<float, access::read> glow [[texture(6)]], texture2d<float, access::read> slant [[texture(7)]], constant AP &k [[buffer(0)]])
+                         texture2d<float, access::read> mat [[texture(5)]], texture2d<float, access::read> glow [[texture(6)]], texture2d<float, access::read> slant [[texture(7)]],
+                         texture2d<float, access::read> soft_light [[texture(8)]], constant AP &k [[buffer(0)]], device const Swap &swap [[buffer(1)]])
 {
     const int2 p = int2(in.pos.xy);
     const uint2 g = geo.read(uint2(p)).xy;
@@ -662,6 +738,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
             float3 e = n > 0.0f ? bounced(sum / n, k.light, c) : float3(0.0f);
             if (k.on & ON_AO) e *= mix(1.0f, saturate(visibility.read(uint2(p)).x), 0.85f);     // corners stay dark: the bounced light does not get there either
             if (k.on & SHOW_GI) return float4(encode(e), dst.a);
+            if ((k.on & ON_SWAP) && n > 0.0f && !geo_held(g)) c = decode(swapped(max(dst.rgb, 0.0f), soft_light.read(uint2(p)).rgb, swap_ratio(sum / n, swap, k.swap)));
             c += e * decode(albedo.read(uint2(p)).rgb);
         }
         if (rn > 0.0f) {

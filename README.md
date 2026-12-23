@@ -84,7 +84,7 @@ your player profile.
 | HDR Paper White | Automatic, 80 to 500 nits | Automatic | Brightness of the white of menus and normal surfaces. |
 | HDR Peak Brightness | Automatic, 400 to 4000 nits | Automatic | The brightest light the picture uses. |
 | HDR Test Image | Off, On | Off | With HDR on, shows a test image for the two settings above. |
-| Indirect Light | Off, Low, Medium, Maximum | Medium | Lit surfaces and the sky light what is around them, in their own color, and go on doing so when you look away. It replaces half of the shadowless fill lamps the game puts in its rooms. |
+| Indirect Light | Off, Low, Medium, Maximum | Medium | Lit surfaces and the sky light what is around them, in their own color, and go on doing so when you look away. Walls stop that light even before you have seen them. The flat light the game fills its rooms with goes where the bounced light goes: dark corners get darker, places next to a lit wall get lighter, and the picture as a whole stays as bright as it was. |
 | Reduced Color Banding | Off, On | On | 16 bits per color and dithering, for smooth gradients in fog, smoke and dark rooms. |
 | MetalFX Upscaling | Off, Performance (50%), Balanced (59%), Quality (67%), Full Size | Off | Draws the 3D picture smaller and scales it up; menus and the HUD keep the full resolution. All settings also scale the finished picture to the window, and Full Size does only that. See MetalFX Temporal below. |
 | Screen-Space Reflections | Off, Low, Medium, Maximum | Medium | Polished floors, metal and glass mirror what is on the screen, using the game's own specular maps. |
@@ -180,7 +180,10 @@ Gunfire Light took about 2.5 milliseconds more while firing in Docks, everything
 MetalFX Temporal takes about 5 milliseconds at 1920x1080 and more on larger screens. In Bishop Rescue with everything on Maximum,
 a frame took 13.4 milliseconds at full resolution with SMAA, 9.4 with MetalFX Performance and Temporal, and 5.2 with MetalFX
 Performance alone; if you need every frame, choose SMAA.
-The bounce light that stays takes about 0.3 milliseconds (Bishop Rescue).
+The bounce light that stays takes about 0.3 milliseconds (Bishop Rescue). Since then it also looks at the walls of the level, and
+shapes the game's flat light. The main parts of that added about 0.2 to 0.3 milliseconds in a made-up test room at 960x540; it
+has not been measured in the game.
+The walls take up to about 150 megabytes of memory, depending on the level.
 Realistic Materials take up to about 0.3 milliseconds (Docks and Bishop Rescue), and about 180 megabytes of memory in Docks.
 The shadows and reflections on the weapon take about another 0.4 (Docks).
 Sharper Textures take about 0.2 milliseconds and 200 megabytes of memory in Docks; they are compressed to ASTC 4x4.
@@ -233,8 +236,9 @@ The game's own switches for EAX and hardware sound in Options > Audio have no ef
 - Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion,
   screen-space reflections, indirect light or volumetric light.
 - Screen-space reflections only know what is on the screen: reflections fade out towards its edges.
-  Bounce light remembers what you have seen within about 16 meters, so a room you enter needs a moment to fill with light, and
-  a lamp that goes out behind you still lights the room until you look at that place again.
+  Bounce light knows the walls of the level, but the light on them only from what you have seen within about 16 meters. So a room
+  you enter needs a moment to fill with light, and a lamp that goes out behind you still lights the room until you look at that
+  place again.
 
 ## Build from source
 

@@ -7,6 +7,7 @@
 #include "gp_ff.h"
 #include "gp_debug.h"
 #include "gp_enhance.h"
+#include "gp_walls.h"
 uint64_t gp_d3d9_draws_total;
 #include <math.h>
 #include <stdio.h>
@@ -867,8 +868,10 @@ static uint32_t DrawIndexedPrimitive_impl(gp_thread *t)
     if (!prepare(s, 0)) return D3D_OK;
     if (type == 4 && isize == 2) {                             /* the level's vertices are in one large buffer */
         const gp_res *vb = gp_res_at(D.streams[0].vb);
-        if (vb && vb->size > 1 << 20 && D.streams[0].stride >= 12 && !D.streams[0].offset && (uint64_t)(start + nv) * 2 <= ib->size)
+        if (vb && vb->size > 1 << 20 && D.streams[0].stride >= 12 && !D.streams[0].offset && (uint64_t)(start + nv) * 2 <= ib->size) {
+            if (gp_enh.gi) gp_walls_level(G(vb->sysmem), vb->size, ib->size);
             gp_enh_level(G(vb->sysmem), D.streams[0].stride, vb->size / D.streams[0].stride, (const uint16_t *)G(ib->sysmem) + start, nv, base);
+        }
     }
     uint64_t addr = gp_d3d9_buffer_gpu(ib) + (uint64_t)start * isize;
     if (is_caster) {

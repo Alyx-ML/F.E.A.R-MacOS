@@ -52,6 +52,7 @@
 #include "gp_gputime.h"
 #include "gp_surface.h"
 #include "gp_upscale.h"
+#include "gp_walls.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -106,6 +107,8 @@ static float fill_dark = 0.2f;                           /* what a shadow leaves
 /* bounce: the level's lamps make its shadows and its mood. Much more than this lights the shadows as if nothing stood in front of a lamp:
    at 17 they were five times as bright as in the original, and what a lamp shines on no brighter */
 static float bounce_most = 4.5f, probes_most = 0.4f, fill_left = 1.0f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
+static int swap_on = 1;                                    /* the game's flat light takes the shape of the indirect light; developers can switch it off */
+static int walls_on = 1;                                   /* the light probes know the walls of the level; developers can switch it off */
 static int stays = 1;                                      /* bounce light that stays: goes with indirect light; developers can switch it off */
 static int torch_shadows = 1;                              /* always on, whatever the menu says; developers can switch it off */
 static int gunfire;                                        /* the launcher has it; off, as in the original */
@@ -235,6 +238,8 @@ void gp_enh_override(const char *name, int value)
     if (!strcmp(name, "temporal")) { temporal_when = value; return; }
     if (!strcmp(name, "bounce")) { bounce_most = (float)value; return; }
     if (!strcmp(name, "probes")) { probes_most = 0.01f * (float)value; return; }
+    if (!strcmp(name, "swap")) { swap_on = value != 0; return; }
+    if (!strcmp(name, "walls")) { walls_on = value != 0; return; }
     if (!strcmp(name, "fill")) { fill_left = 0.01f * (float)value; return; }
     if (!strcmp(name, "filldark")) { fill_dark = 0.01f * (float)value; return; }
     if (!strcmp(name, "flat")) { flat_left = 0.01f * (float)value; return; }
@@ -436,6 +441,8 @@ static struct {
     bool glow;                        /* there is light in the air that is not on the scene yet */
     int ambient;                      /* opaque draws so far */
     bool based;                       /* scene_base is of this image */
+    bool filled;                      /* scene_unfilled is of this image: the fill lamps are being drawn, after all others */
+    bool soft;                        /* scene_soft is of this image */
     bool ambient_done;                /* all of them are there: the lamps come next */
     int vote;                         /* of the last opaque draw, or -1 */
     int best, best_ambient;           /* the view with the most opaque draws in this frame */
@@ -1918,11 +1925,11 @@ static void take_material(void)
 
 /* Ambient occlusion, indirect light and reflections: what they need from each other and the pass that puts them onto the scene
    (enhance.metal, half_scene and apply_fs) */
-enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MATERIAL = 128, ON_GLOW = 256, ON_FAR = 512 };
+enum { ON_AO = 1, ON_GI = 2, ON_SSR = 4, ON_BOUNCE = 8, SHOW_AO = 16, SHOW_GI = 32, SHOW_SSR = 64, SHOW_MATERIAL = 128, ON_GLOW = 256, ON_FAR = 512, ON_SWAP = 1024 };
 typedef struct {
     float proj[4], prev[4][4];
     uint32_t size[2], half_size[2], traced[2], div, on;
-    float light, mirror, pad[2];
+    float light, mirror, swap, passed;
 } apply_constants;                                        /* struct AP of enhance.metal */
 _Static_assert(sizeof(apply_constants) == 128, "apply_constants differs from the shader's struct");
 static apply_constants onto;
@@ -2040,13 +2047,13 @@ typedef struct {
     int32_t cell0[4], probe0[4];
     uint32_t size[2], half_size[2];
     float cell, probe;
-    uint32_t frame, count, rays; float strength; uint32_t pad[2];
+    uint32_t frame, count, rays; float strength; uint32_t walls, pad;
 } probe_constants;                                        /* struct DD of probes.metal */
 _Static_assert(sizeof(probe_constants) == 240, "probe_constants differs from the shader's struct");
 enum { CELLS_X = 128, CELLS_Y = 64, PROBES_X = 32, PROBES_Y = 16, PROBES = PROBES_X * PROBES_Y * PROBES_X, PROBE_RAYS = 64, PROBES_NOW = 768 };
 #define CELL 25.0
 #define PROBE (4 * CELL)
-static struct { id<MTLBuffer> cells, probes, rays; id<MTLTexture> light, depth; uint64_t constants; } far;
+static struct { id<MTLBuffer> cells, probes, rays, walls; id<MTLTexture> light, depth; uint64_t constants; } far;
 static uint32_t probe_slot(const int32_t p[3]) { return (uint32_t)((p[0] & (PROBES_X - 1)) + PROBES_X * ((p[2] & (PROBES_X - 1)) + PROBES_X * (p[1] & (PROBES_Y - 1)))); }
 /* The surfaces on the screen go into the grid, and some of the probes learn what light arrives at them. `scene` holds this frame. */
 static void probes(id<MTL4ComputeCommandEncoder> ce)
@@ -2061,12 +2068,14 @@ static void probes(id<MTL4ComputeCommandEncoder> ce)
         far.cells = [gp_mtl newBufferWithLength:CELLS_X * CELLS_Y * CELLS_X * 16 options:MTLResourceStorageModePrivate];
         far.probes = [gp_mtl newBufferWithLength:PROBES * 16 options:MTLResourceStorageModePrivate];
         far.rays = [gp_mtl newBufferWithLength:PROBES_NOW * PROBE_RAYS * 8 options:MTLResourceStorageModePrivate];
-        if (!far.cells || !far.probes || !far.rays) gp_fatal("Metal: no memory for the light probes");
-        gp_residency_add(far.cells); gp_residency_add(far.probes); gp_residency_add(far.rays);
+        far.walls = [gp_mtl newBufferWithLength:PROBES * (4 + WALL_CELLS) options:MTLResourceStorageModePrivate];
+        if (!far.cells || !far.probes || !far.rays || !far.walls) gp_fatal("Metal: no memory for the light probes");
+        gp_residency_add(far.cells); gp_residency_add(far.probes); gp_residency_add(far.rays); gp_residency_add(far.walls);
         far.light = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, 1024, 1024, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
         far.depth = texture(MTLTextureType2D, MTLPixelFormatRG16Float, 1280, 1280, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
         [ce fillBuffer:far.cells range:NSMakeRange(0, far.cells.length) value:0];
         [ce fillBuffer:far.probes range:NSMakeRange(0, far.probes.length) value:0];
+        [ce fillBuffer:far.walls range:NSMakeRange(0, far.walls.length) value:0];
         [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
     }
     probe_constants k = { .proj = { (float)c->px, (float)c->py, (float)c->a, (float)c->b }, .size = { onto.size[0], onto.size[1] }, .half_size = { onto.half_size[0], onto.half_size[1] },
@@ -2112,16 +2121,28 @@ static void probes(id<MTL4ComputeCommandEncoder> ce)
         list[k.count++][3] = 0;
     }
     if (!stays) k.count = 0;
+    enum { WALLS_NOW = 1024 };
+    static gp_wall_block fresh[WALLS_NOW];
+    const uint32_t nfresh = gp_walls_new(k.probe0, fresh, WALLS_NOW, &k.walls);
+    if (!walls_on) k.walls = 0;
     far.constants = gp_transient(&k, sizeof k, 256, NULL);
     [ctable setAddress:far.constants atIndex:0];
     [ctable setAddress:far.cells.gpuAddress atIndex:1];
-    [ctable setAddress:gp_transient(list, 16 * many, 256, NULL) atIndex:2];
+    const uint64_t probe_list = gp_transient(list, 16 * many, 256, NULL);
+    [ctable setAddress:probe_list atIndex:2];
     [ctable setAddress:far.rays.gpuAddress atIndex:3];
     [ctable setAddress:far.probes.gpuAddress atIndex:4];
+    [ctable setAddress:far.walls.gpuAddress atIndex:5];
     [ce setArgumentTable:ctable];
 #define STEP(p, tx, ty, tz, gx, gy, gz) do { [ce setComputePipelineState:kernel(p, -1)]; [ce dispatchThreads:MTLSizeMake(tx, ty, tz) threadsPerThreadgroup:MTLSizeMake(gx, gy, gz)]; } while (0)
     [ctable setTexture:geometry.gpuResourceID atIndex:0];
     [ctable setTexture:scene.gpuResourceID atIndex:1];
+    if (nfresh) {
+        [ctable setAddress:gp_transient(fresh, nfresh * (uint32_t)sizeof *fresh, 256, NULL) atIndex:2];
+        STEP("dd_walls", nfresh, 1, 1, 32, 1, 1);
+        between_dispatches(ce);
+        [ctable setAddress:probe_list atIndex:2];
+    }
     if (!k.count) return;
     STEP("dd_forget", CELLS_X, CELLS_Y / 8, CELLS_X, 8, 8, 1);
     between_dispatches(ce);
@@ -2735,6 +2756,44 @@ static void calibration_image(void)
     full_screen(@"calib_fs", panel_text(gp_enh.peak, gp_enh.paper, (int)w, (int)(h * 0.32f)), bb->tex, OVER, &k, sizeof k);
 }
 
+/* The flat light of the game goes where the indirect light goes, and the picture stays as bright as it was (enhance.metal, swap_sum) */
+static id<MTLBuffer> swap_state;
+static id<MTLTexture> scene_unfilled, scene_soft;         /* the scene before the fill lamps; the flat light alone */
+static bool swap_light(id<MTL4ComputeCommandEncoder> ce, id<MTLTexture> light_map)
+{
+    static const float part[4] = { 0, 0.6f, 0.85f, 1.0f };
+    static double seen;
+    if (!view.soft || !light_map) return false;
+    enum { SUMS = 256, SUM_BYTES = 17 * 4 };                /* struct Swap, struct SwapSum */
+    const double time = CACurrentMediaTime(), passed = time - seen;
+    seen = time;
+    const bool first = !swap_state;
+    if (first) {
+        if (!(swap_state = [gp_mtl newBufferWithLength:SUMS + SUM_BYTES options:MTLResourceStorageModePrivate])) gp_fatal("Metal: no memory for the light of a picture");
+        gp_residency_add(swap_state);
+    }
+    if (first || passed > 1) {                             /* another level, or back from the menu */
+        [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+        [ce fillBuffer:swap_state range:NSMakeRange(0, swap_state.length) value:0];
+        [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+    }
+    onto.swap = part[gp_enh.gi]; onto.passed = (float)fmin(passed, 0.1);
+    [ctable setAddress:gp_transient(&onto, sizeof onto, 256, NULL) atIndex:0];
+    [ctable setAddress:swap_state.gpuAddress atIndex:1];
+    [ctable setAddress:swap_state.gpuAddress + SUMS atIndex:2];
+    id<MTLTexture> const t[5] = { gp_res_at(D.backbuffer)->tex, geometry, light_map, surface_color, scene_soft };
+    for (NSUInteger i = 0; i < 5; i++) [ctable setTexture:t[i].gpuResourceID atIndex:i];
+    [ce setArgumentTable:ctable];
+    [ce setComputePipelineState:kernel("swap_sum", -1)];
+    [ce dispatchThreads:MTLSizeMake((onto.size[0] + 7) / 8, (onto.size[1] + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    between_dispatches(ce);
+    [ce setComputePipelineState:kernel("swap_done", -1)];
+    [ce dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    between_dispatches(ce);
+    gp_gputime_mark_in(ce, "swap_sum");
+    return true;
+}
+
 /* ================================================================ hooks */
 static void surface_effects(void)
 {
@@ -2755,7 +2814,7 @@ static void surface_effects(void)
     if (air) { blur_glow(ce); on |= ON_GLOW; view.glow = false; }
     if (on & ON_SSR) { near_depth(ce, 0); between_dispatches(ce); near_depth(ce, 1); }
     if (air || on & ON_SSR) between_dispatches(ce);
-    if (on & ON_GI) light_map = indirect_light(ce, 0);
+    if (on & ON_GI) { light_map = indirect_light(ce, 0); if (swap_light(ce, light_map)) on |= ON_SWAP; }
     if (on & ON_SSR) mirrored = reflections(ce, on & ON_GI, light_map);
     [ce endEncoding];
     static int show = -1;                                  /* developer: ao, gi, ssr or material instead of the scene */
@@ -2767,6 +2826,7 @@ static void surface_effects(void)
     id<MTLTexture> const none = geometry_level[3];
     bind_extra(1, geometry); bind_extra(2, light_map ? light_map : none); bind_extra(3, on & ON_GI ? surface_color : none);
     bind_extra(4, mirrored ? mirrored : none); bind_extra(5, on & ON_SSR ? material : none); bind_extra(6, air ? glow_map : none); bind_extra(7, on & ON_SSR ? slant : none);
+    bind_extra(8, on & ON_SWAP ? scene_soft : none); if (swap_state) [ctable setAddress:swap_state.gpuAddress atIndex:1];
     full_screen(@"apply_fs", gp_enh.ao ? visibility : none, bb->tex, OVER, &onto, sizeof onto);
 }
 
@@ -2823,7 +2883,7 @@ static void held_effects(void)
 /* The surfaces have their ambient light, and the depth is complete; the lamps come next. */
 static void ambient_done(void)
 {
-    if (view.ambient_done || !(gp_enh.ao || gp_enh.pcss || gp_enh.tonemap || gp_enh.hdr) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
+    if (view.ambient_done || !(gp_enh.ao || gp_enh.pcss || gp_enh.tonemap || gp_enh.hdr || gp_enh.gi) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
     view.ambient_done = true;
     if (!world_update() || !view.material) return;
     need_geometry(&world.c);
@@ -2846,6 +2906,30 @@ static void ambient_done(void)
     fill_masks();
 }
 
+/* the game's flat light, for swap_light(): the ambient light, and the fill lamps, which it draws last */
+static id<MTLTexture> picture(id<MTLTexture> __strong *t)
+{
+    gp_res *bb = gp_res_at(D.backbuffer);
+    if (*t && ((*t).width != bb->tex.width || (*t).height != bb->tex.height)) drop(t);
+    if (!*t) *t = texture(MTLTextureType2D, MTLPixelFormatRG11B10Float, bb->tex.width, bb->tex.height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    return *t;
+}
+static void fill_begins(void)
+{
+    if (!gp_enh.gi || !swap_on || view.filled || !view.based || !view.material || view.opaque_done || view.index != view.main || !on_backbuffer()) return;
+    full_screen(@"base_fs", gp_res_at(D.backbuffer)->tex, picture(&scene_unfilled), REPLACE, NULL, 0);
+    view.filled = true;
+}
+static void soft_light(void)
+{
+    if (!gp_enh.gi || !swap_on || !view.based || !view.material) return;
+    need_geometry(&world.c);
+    id<MTLTexture> const now = gp_res_at(D.backbuffer)->tex;
+    bind_extra(1, surface_color); bind_extra(2, scene_base); bind_extra(3, view.filled ? scene_unfilled : now);
+    full_screen(@"soft_fs", now, picture(&scene_soft), REPLACE, NULL, 0);
+    view.soft = true;
+}
+
 /* the opaque scene of the world is finished */
 static void opaque_done(void)
 {
@@ -2855,6 +2939,7 @@ static void opaque_done(void)
     if (!world_update()) return;
     if (gp_enh.soft) need_geometry(&world.c);
     finish_smoke();
+    soft_light();
     light_of_gunfire();
     settle_light();
     surface_effects();
@@ -2950,7 +3035,8 @@ int gp_enh_draw_begin(void)
     }
     const bool filling = color && !strcmp(gp_fx_last_technique, "PointFill");
     if (filling || light_technique() || shadow_technique()) ambient_done();
-    if (filling) fill_draw();
+    if (filling) { fill_begins(); fill_draw(); }
+    else if (view.filled && color && light_technique()) view.filled = false;       /* a lamp after them: what they gave cannot be told any more */
     if (gp_enh.pcss && D.rs[52] && !color && shadow_technique()) {
         if (light.ready) light_reset();
         if (!light.n) light_begin();
@@ -3074,7 +3160,7 @@ void gp_enh_clear(uint32_t flags)
     if (view.ambient > view.best_ambient) { view.best = view.index; view.best_ambient = view.ambient; }
     view.index++;
     view.ambient = view.nvotes = 0;
-    view.held = view.ambient_done = view.opaque_done = view.material = view.geometry = view.glow = view.glow_clear = false;
+    view.held = view.ambient_done = view.opaque_done = view.material = view.geometry = view.glow = view.glow_clear = view.filled = view.soft = false;
 }
 
 void gp_enh_stretch(uint32_t src, uint32_t dst)

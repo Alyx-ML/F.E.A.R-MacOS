@@ -1,5 +1,6 @@
 // Bounce light that stays (gp_enhance.m, probes()): what the player has seen of the level goes on lighting it when it has left the
 // screen. Compiled together with enhance.metal and indirect.metal.
+//   dd_walls    takes over walls of the level from its file (gp_walls.c): they stop light before the player has seen them
 //   dd_forget   takes surfaces out of the grid that the camera now sees through: doors, people, things that were moved
 //   dd_remember writes the light and the normal of the surfaces on the screen into a grid of cells around the player
 //   dd_trace    sends rays from some of the light probes through that grid
@@ -19,9 +20,13 @@ struct DD {
     int4 cell0, probe0;             // the first cell and probe of the grids, in the world; cell0.w: number of the level
     uint2 size, half_size;          // screen, half size
     float cell, probe;              // sizes in the world
-    uint frame, count, rays; float strength; uint2 pad;
+    uint frame, count, rays; float strength; uint walls, pad;     // walls: the number of the level's walls, 0: not known
 };
-struct Cell { half4 light; uint normal, stamp; };                        // light.a: how often it may be seen through before it goes
+// light.a: how often it may be seen through before it goes; below 0: nothing is known but that it was seen through that often
+struct Cell { half4 light; uint normal, stamp; };
+constant half OPEN = -12.0h;                                             // seen through this often, there is no wall, whatever the level's file says
+struct Wall { uint stamp; uchar cell[64]; };                             // as many cells as there are between two probes. Which way the walls in them face
+struct WallNew { uint slot, stamp; uchar cell[64]; };                    // gp_wall_block of gp_walls.h
 struct Probe { uint stamp, age; float back; uint pad; };                 // back: the part of its rays that meets the back of a surface, mean over time
 
 static float3 dd_turn(constant float4 *m, float3 v) { return float3(dot(m[0].xyz, v), dot(m[1].xyz, v), dot(m[2].xyz, v)); }
@@ -36,11 +41,28 @@ static uint dd_at(int3 c, int3 n) { int3 w = c & (n - 1); return uint(w.x + n.x 
 static uint dd_pack(float3 n) { return geo_pack(n, 0.0f).x; }
 static float3 dd_normal(uint n) { return geo_normal(uint2(n, 0u)); }
 
-kernel void dd_forget(device Cell *cells [[buffer(1)]], constant DD &k [[buffer(0)]], texture2d<uint, access::read> geo [[texture(0)]], uint3 g [[thread_position_in_grid]])
+kernel void dd_walls(device const WallNew *in [[buffer(2)]], device Wall *walls [[buffer(5)]], uint g [[thread_position_in_grid]])
+{
+    device Wall &w = walls[in[g].slot];
+    w.stamp = in[g].stamp;
+    for (uint i = 0; i < 64u; i++) w.cell[i] = in[g].cell[i];
+}
+static uint dd_wall(int3 c, device const Wall *walls, constant DD &k)    // bits: +x -x +y -y +z -z
+{
+    if (k.walls == 0u) return 0u;
+    const int3 b = c >> 2, i = c & 3;
+    device const Wall &w = walls[dd_at(b, PROBES)];
+    return w.stamp == dd_stamp(b, PROBES, int(k.walls)) ? uint(w.cell[i.x + 4 * (i.z + 4 * i.y)]) : 0u;
+}
+
+kernel void dd_forget(device Cell *cells [[buffer(1)]], constant DD &k [[buffer(0)]], device const Wall *walls [[buffer(5)]], texture2d<uint, access::read> geo [[texture(0)]],
+                      uint3 g [[thread_position_in_grid]])
 {
     int3 slot = int3(g.x, g.y * 8u + (k.frame & 7u), g.z), c = k.cell0.xyz + ((slot - k.cell0.xyz) & (CELLS - 1));
     device Cell &e = cells[dd_at(c, CELLS)];
-    if (e.stamp != dd_stamp(c, CELLS, k.cell0.w)) return;
+    const uint stamp = dd_stamp(c, CELLS, k.cell0.w);
+    const bool known = e.stamp == stamp;
+    if (known ? e.light.a <= OPEN : dd_wall(c, walls, k) == 0u) return;
     uint h = (g.x * 73856093u) ^ (g.y * 19349663u) ^ (g.z * 83492791u) ^ (k.frame * 2654435761u); h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
     float3 v = dd_move(k.to_view, (float3(c) + float3(h & 255u, (h >> 8) & 255u, (h >> 16) & 255u) / 255.0f) * k.cell);
     if (v.z < 40.0f) return;
@@ -48,7 +70,9 @@ kernel void dd_forget(device Cell *cells [[buffer(1)]], constant DD &k [[buffer(
     if (any(p < 2.0f) || any(p > float2(k.size) - 3.0f)) return;
     uint2 s = geo.read(uint2(p) >> 1u, 1u).xy;
     if (s.y != 0u && geo_z(s) < v.z + 2.0f * k.cell) return;
-    if (e.light.a <= 1.0h) e.stamp = 0u; else e.light.a -= 1.0h;
+    if (!known) { e.light = half4(0.0h, 0.0h, 0.0h, -1.0h); e.stamp = stamp; }
+    else if (e.light.a > 1.0h || e.light.a < 0.0h) e.light.a -= 1.0h;
+    else e.light = half4(0.0h, 0.0h, 0.0h, OPEN);                        // what was seen there is gone: a door has opened
 }
 
 kernel void dd_remember(device Cell *cells [[buffer(1)]], constant DD &k [[buffer(0)]], texture2d<uint, access::read> geo [[texture(0)]],
@@ -65,7 +89,7 @@ kernel void dd_remember(device Cell *cells [[buffer(1)]], constant DD &k [[buffe
     device Cell &e = cells[dd_at(c, CELLS)];
     uint stamp = dd_stamp(c, CELLS, k.cell0.w);
     float3 l = min(scene.read(q).rgb, 6.0f);
-    if (e.stamp == stamp && dot(dd_normal(e.normal), n) > 0.3f) l = mix(float3(e.light.rgb), l, 0.15f);
+    if (e.stamp == stamp && e.light.a > 0.0h && dot(dd_normal(e.normal), n) > 0.3f) l = mix(float3(e.light.rgb), l, 0.15f);
     e.light = half4(half3(l), 4.0h); e.normal = dd_pack(n); e.stamp = stamp;
 }
 
@@ -75,22 +99,45 @@ static float3 dd_ray(uint i, constant DD &k)                             // even
     return dd_turn(k.turn, float3(cos(phi) * r, y, sin(phi) * r));
 }
 // light, distance; a negative distance: the back of a surface
-kernel void dd_trace(device const Cell *cells [[buffer(1)]], constant DD &k [[buffer(0)]], constant int4 *list [[buffer(2)]], device half4 *rays [[buffer(3)]], uint2 g [[thread_position_in_grid]])
+kernel void dd_trace(device const Cell *cells [[buffer(1)]], constant DD &k [[buffer(0)]], constant int4 *list [[buffer(2)]], device half4 *rays [[buffer(3)]],
+                     device const Wall *walls [[buffer(5)]], uint2 g [[thread_position_in_grid]])
 {
     const float3 from = (float3(list[g.y].xyz) + 0.5f) * k.probe / k.cell, d = dd_ray(g.x, k);
-    int3 c = int3(floor(from)), step = select(int3(-1), int3(1), d > 0.0f);
+    // the probes are at the corners of cells: the first cell is the one that the ray goes into
+    int3 c = int3(floor(from + select(float3(-0.01f), float3(0.01f), d > 0.0f))), step = select(int3(-1), int3(1), d > 0.0f);
     const float3 per = 1.0f / max(abs(d), 1e-5f);
     float3 next = select(from - float3(c), float3(c) + 1.0f - from, d > 0.0f) * per;
     float t = 0.0f;
     half4 found = half4(half3(0.0h), half(64.0f * k.cell));
+    bool wall = false;                                                   // the ray has met a wall whose light is not known
+    uint before = 0u;                                                    // which way that one faces
+    // the faces that a ray in this direction meets from their front
+    const uint front = (d.x < 0.0f ? 1u : 2u) | (d.y < 0.0f ? 4u : 8u) | (d.z < 0.0f ? 16u : 32u);
     for (int i = 0; i < 72; i++) {
         int3 o = c - k.cell0.xyz;
         if (any(o < 0) || any(o >= CELLS)) break;
         device const Cell &e = cells[dd_at(c, CELLS)];
-        if (e.stamp == dd_stamp(c, CELLS, k.cell0.w)) {
-            bool back = dot(dd_normal(e.normal), d) > 0.1f;
+        const bool stamped = e.stamp == dd_stamp(c, CELLS, k.cell0.w);
+        if (stamped && e.light.a > 0.0h) {
+            const float3 n = dd_normal(e.normal);
+            const float along = dot(n, d);
+            const bool back = along > 0.1f;
+            const uint3 leans = select(uint3(0u), select(uint3(1u, 4u, 16u), uint3(2u, 8u, 32u), n < 0.0f), abs(n) > 0.3f);
+            if (wall && (back || popcount(leans.x | leans.y | leans.z) < 2 || ((leans.x | leans.y | leans.z) & before) == 0u)) break;
+            // a thin wall that was seen from its other side only: this side is there as well
+            if (along > 0.0f && (dd_wall(c, walls, k) & front) != 0u) { found = half4(half3(0.0h), half(max(t, 0.05f) * k.cell)); break; }
             found = back ? half4(half3(0.0h), half(-max(t, 0.05f) * k.cell)) : half4(e.light.rgb, half(max(t, 0.05f) * k.cell));
             break;
+        }
+        if (wall) break;
+        const uint w = stamped && e.light.a <= OPEN ? 0u : dd_wall(c, walls, k);
+        if (w != 0u) {
+            // It stops the ray. What was seen of a slanted wall can lie one cell further, so that one is looked at as well.
+            const float far = max(t, 0.05f) * k.cell;
+            const bool facing = (w & front) != 0u;
+            found = half4(half3(0.0h), half(facing || far > 2.5f * k.probe ? far : -far));
+            if (!facing) break;
+            wall = true; before = w & front;
         }
         if (next.x < next.y && next.x < next.z) { t = next.x; next.x += per.x; c.x += step.x; }
         else if (next.y < next.z) { t = next.y; next.y += per.y; c.y += step.y; }
