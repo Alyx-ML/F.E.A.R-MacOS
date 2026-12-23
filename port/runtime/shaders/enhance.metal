@@ -328,6 +328,18 @@ struct SR {
     float maxd, strength, pad1, pad2;
 };
 constant float RAY_SPREAD = 0.7f, BUMP_MIRROR = 0.4f;          // how much of the normal map's detail a reflection shows
+// The mean normal of the pixels around p. The detail of the normal map changes from pixel to pixel: rays sent off by single ones of them go
+// their own ways, some find nothing, and the reflection is full of grain. The mean gets shorter the more the normals differ.
+template <typename G> static float3 even_bump(texture2d<float, access::read> bump, G geo, int2 p, float3 N, int2 hi, int from, int to)
+{
+    float3 sum = 0.0f; float n = 0.0f;
+    for (int y = from; y <= to; y++) for (int x = from; x <= to; x++) {
+        const uint2 q = uint2(clamp(p + int2(x, y), int2(0), hi)), o = geo.read(q).xy;
+        if (o.y == 0u || dot(geo_normal(o), N) < 0.9f) continue;         // another face
+        sum += geo_bumped(bump.read(q).xy, N, BUMP_MIRROR); n += 1.0f;
+    }
+    return n > 0.0f ? sum / n : N;
+}
 static float gloss_power(float a) { return exp2(a * 8.0f) - 1.0f; }
 static float mirror(float a) { return smoothstep(0.24f, 0.64f, a); }                 // exponent 3: nothing, 34: all
 static bool mirrors(float4 m) { return max3(m.r, m.g, m.b) * mirror(m.a) >= 0.02f; }
@@ -382,7 +394,7 @@ kernel void ssr_trace(depth2d<float, access::read> zt [[texture(0)]], texture2d<
     if (!mirrors(m)) return;
     uint2 gp = geo.read(p).xy;
     if (gp.y == 0u) return;
-    float3 v = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp), I = normalize(v), R = reflect(I, geo_bumped(bump.read(p).xy, N, BUMP_MIRROR));
+    float3 v = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp), I = normalize(v), even = even_bump(bump, geo, int2(p), N, int2(k.size) - 1, -1, 2), R = reflect(I, normalize(even));
     if (dot(R, N) < 0.02f) R = normalize(R + N * (0.02f - dot(R, N)));   // not into the surface
     // A surface that is not smooth spreads its rays: the mean over the frames gives a reflection that gets softer with the distance to
     // what it shows, at its edges as well.
@@ -449,11 +461,22 @@ kernel void ssr_trace(depth2d<float, access::read> zt [[texture(0)]], texture2d<
     float2 uv = (ph + 0.5f) / float2(k.size), edge = min(uv, 1.0f - uv);
     float w = toward * saturate(min(edge.x, edge.y) * 9.0f) * (1.0f - smoothstep(0.65f, 1.0f, length(h - a) / k.maxd));
     // the lobe's width at the hit, in pixels of `scene`
-    float px = spread * length(h - a) / h.z * k.proj.x * 0.5f * float(scene.get_width());
+    const float rough = max(length(even), 0.5f);                         // what the mean of the normals left out makes the reflection softer
+    float px = min(sqrt(spread * spread + (1.0f - rough) / rough), 0.35f) * length(h - a) / h.z * k.proj.x * 0.5f * float(scene.get_width());
     float3 c = scene.sample(tri, uv, level(clamp(log2(max(px, 1.0f)), 0.0f, 5.0f))).rgb;
     out.write(float4(min(c, 8.0f) * w, w), g);
 }
 
+// Distance of the point at pixel p and depth z from the plane through v with the normal n: z times a linear function of p.
+struct Plane {
+    float a, d; float2 b;
+    template <typename K> Plane(float3 v, float3 n, constant K &k)
+    {
+        float2 s = n.xy * float2(1.0f, -1.0f) / k.proj.xy;
+        b = s * 2.0f / float2(k.size); a = n.z - s.x - s.y; d = dot(v, n);
+    }
+    float operator()(float2 p, float z) const { return z * (a + dot(b, p)) - d; }
+};
 kernel void ssr_accum(texture2d<float, access::read> now [[texture(0)]], texture2d<float> hist [[texture(1)]],
                       texture2d<float> zhist [[texture(2)]], texture2d<uint, access::read> geo [[texture(3)]],
                       texture2d<float, access::write> out [[texture(4)]], texture2d<float, access::write> zout [[texture(5)]],
@@ -464,6 +487,23 @@ kernel void ssr_accum(texture2d<float, access::read> now [[texture(0)]], texture
     zout.write(float4(gp.y == 0u ? 1.0e9f : geo_z(gp)), g);
     if (gp.y == 0u || !mirrors(mat.read(p))) { out.write(float4(0.0f), g); return; }
     float4 c = now.read(g);
+    {
+        // A few rays find nothing where those next to them do. Unless the surface is a clean mirror, the mean over its nearest pixels is taken.
+        const float side = 0.8f * (1.0f - smoothstep(0.7f, 0.95f, mat.read(p).a));
+        const float3 at = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp);
+        const Plane beside(at, N, k);
+        const float same = 1.0f / (0.5f + 0.004f * at.z);
+        float n = 1.0f;
+        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            const int2 q = int2(g) + int2(x, y);
+            if ((x == 0 && y == 0) || any(q < 0) || any(q >= int2(k.traced))) continue;
+            const uint2 full = min(uint2(q) * k.div, k.size - 1u), o = geo.read(full).xy;
+            if (o.y == 0u || dot(geo_normal(o), N) < 0.9f || !mirrors(mat.read(full))) continue;
+            const float w = side * (x == 0 || y == 0 ? 1.0f : 0.7f) * exp(-abs(beside(float2(full), geo_z(o))) * same);
+            c += now.read(uint2(q)) * w; n += w;
+        }
+        c /= n;
+    }
     if (k.valid != 0u) {
         int2 top = int2(k.traced) - 1;
         float4 v = float4(geo_pos(float2(p), geo_z(gp), k), 1.0f);
@@ -496,16 +536,6 @@ struct AP {
     uint div, on;                   // size / traced; what is on
     float light, mirror;            // strength of the indirect light and of the reflections
     float2 pad;
-};
-// Distance of the point at pixel p and depth z from the plane through v with the normal n: z times a linear function of p.
-struct Plane {
-    float a, d; float2 b;
-    template <typename K> Plane(float3 v, float3 n, constant K &k)
-    {
-        float2 s = n.xy * float2(1.0f, -1.0f) / k.proj.xy;
-        b = s * 2.0f / float2(k.size); a = n.z - s.x - s.y; d = dot(v, n);
-    }
-    float operator()(float2 p, float z) const { return z * (a + dot(b, p)) - d; }
 };
 static float3 glow_at(texture2d<float, access::read> light, uint2 p, uint2 gp);
 // The traced light as it reaches a surface that already has the light `direct`. It is to color the room, not to empty its shadows: where
@@ -591,13 +621,13 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
                 float sum = 0.0f;
                 for (int i = 0; i < 4; i++) {
                     int2 o = int2(i & 1, i >> 1), q = min(b + o, top), full = min(q * int(k.div), hi);
-                    float w = (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) * saturate(1.0f - abs(beside(float2(full), geo_z(geo.read(uint2(full)).xy))) * same) + 1e-5f;
+                    float w = (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) * saturate(1.0f - abs(beside(float2(full), geo_z(geo.read(uint2(full)).xy))) * same) * (mirrors(mat.read(uint2(full))) ? 1.0f : 0.0f) + 1e-5f;       // what mirrors nothing has no reflection to give
                     r += refl.read(uint2(q)) * w; sum += w;
                 }
                 r /= sum;
             }
             if (k.on & SHOW_SSR) return r;
-            float fresnel = pow(1.0f - saturate(dot(geo_bumped(bump.read(uint2(p)).xy, N, BUMP_MIRROR), -normalize(v))), 4.0f);
+            float fresnel = pow(1.0f - saturate(dot(normalize(even_bump(bump, geo, p, N, hi, -1, 1)), -normalize(v))), 4.0f);
             float3 F = saturate(saturate(m.rgb) * mirror(m.a) * (0.22f + 0.78f * fresnel) * k.mirror);
             c = c * (1.0f - F * r.a) + r.rgb * F;
         }
@@ -965,6 +995,9 @@ fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t 
         c = max(mix(float3(light), c, GT7_COLOR), 0.0f) * pow(clamp(light / 0.18f, 0.3f, 1.0f), GT7_CONTRAST - 1.0f);
         // The middle tones go up into the curve, what is almost white less so: a lit white wall would lose its drawing.
         c = saturate(to709 * gt7(to2020 * c * mix(GT7_GAIN, GT7_WHITE, smoothstep(0.2f, 0.9f, m)) * 2.5f, 2.5f, pq_inv(2.5f)) / 2.5f);
+        // The foot of the curve takes light from what is dark already. The game's shadows are as dark as they are meant to be.
+        const float got = dot(c, Y);
+        if (light < 0.15f && got < light) c *= min(light / max(got, 1e-6f), 4.0f);
         if (shine > 0.0f) above = to709 * gt7(max(to2020 * above, 0.0f) * 2.5f, 2.5f * peak, k.white) / 2.5f;
     } else {
         c = saturate(c);

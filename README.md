@@ -88,7 +88,7 @@ your player profile.
 | Reduced Color Banding | Off, On | On | 16 bits per color and dithering, for smooth gradients in fog, smoke and dark rooms. |
 | MetalFX Upscaling | Off, Performance (50%), Balanced (59%), Quality (67%), Full Size | Off | Draws the 3D picture smaller and scales it up; menus and the HUD keep the full resolution. All settings also scale the finished picture to the window, and Full Size does only that. See MetalFX Temporal below. |
 | Screen-Space Reflections | Off, Low, Medium, Maximum | Medium | Polished floors, metal and glass mirror what is on the screen, using the game's own specular maps. |
-| Tone Mapping | Original, GT7 | GT7 | GT7 adds contrast, deepens the blacks, brightens the middle and keeps detail and color in bright lights that the original clips to white. |
+| Tone Mapping | Original, GT7 | GT7 | GT7 brightens the middle and keeps detail and color in bright lights that the original clips to white. Shadows stay as dark as in the original. |
 
 **Contact Shadows** are a setting of the launcher, next to Resolution and Display, and on by default. They add small, sharp
 shadows where objects touch a surface, and need Contact-Hardening Shadows (PCSS).

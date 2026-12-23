@@ -102,7 +102,9 @@ static int pbr;                                            /* the launcher has i
 static int textures;                                       /* the launcher has it; off, as in the original */
 static int hands = 1;                                      /* 1: the weapon has effects of its own; always on, developers can switch it off */
 static float fill_dark = 0.2f;                           /* what a shadow leaves of a fill lamp */
-static float bounce_most = 17, probes_most = 0.4f, fill_left = 1.0f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
+/* bounce: the level's lamps make its shadows and its mood. Much more than this lights the shadows as if nothing stood in front of a lamp:
+   at 17 they were five times as bright as in the original, and what a lamp shines on no brighter */
+static float bounce_most = 4.5f, probes_most = 0.4f, fill_left = 1.0f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
 static int stays = 1;                                      /* bounce light that stays: goes with indirect light; developers can switch it off */
 static int torch_shadows;                                  /* the launcher has it; off, as in the original */
 static int gunfire;                                        /* the launcher has it; off, as in the original */
