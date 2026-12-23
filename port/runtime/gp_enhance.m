@@ -80,9 +80,10 @@ static void ran_report(bool scene, bool changed)
 /* ================================================================ settings */
 #define OPTIONS 13
 /* late: added after the first version. A profile saved before has no value for it, and the game then sets it to 0; so its Off is
-   -1 in the menu (tools/options.py) and 0 means that the player never chose. */
+   -1 in the menu (tools/options.py) and 0 means that the player never chose. HDR was off at first: hdr_off_value() in
+   api_kernel32_io.c gives its Off the -1. */
 static const struct { const char *variable, *name; int max, initial; int *value; bool late; } option[OPTIONS] = {
-    { "MacToneMapping", "tonemap", 1, 1, &gp_enh.tonemap }, { "MacHDR", "hdr", 1, 0, &gp_enh.hdr },
+    { "MacToneMapping", "tonemap", 1, 1, &gp_enh.tonemap }, { "MacHDR", "hdr", 1, 1, &gp_enh.hdr, true },
     { "MacPCSS", "pcss", 3, 2, &gp_enh.pcss }, { "MacAmbientOcclusion", "ao", 3, 2, &gp_enh.ao },
     { "MacReflections", "ssr", 3, 2, &gp_enh.ssr, true }, { "MacBloom", "bloom", 3, 1, &gp_enh.bloom, true },
     { "MacLessBanding", "banding", 1, 1, &gp_enh.banding, true }, { "MacMetalFX", "metalfx", 100, -1, &gp_enh.metalfx, true },

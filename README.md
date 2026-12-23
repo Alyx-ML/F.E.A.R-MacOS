@@ -79,7 +79,7 @@ your player profile.
 | Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Medium | Darkens corners, creases and the places where objects touch. |
 | Bloom (Dual Kawase) | Off, Low, Medium, Maximum | Low | Bright lights glow softly. |
 | Contact-Hardening Shadows (PCSS) | Off, Low, Medium, Maximum | Medium | Shadows are sharp at the point of contact and soften with distance. Off uses the original stencil shadows. |
-| HDR Display Output (EDR) | Off, On | Off | Lamps, bright sky, sparks and highlights rise above normal white, with their color and detail, on Apple XDR and other HDR displays. Shadows and midtones stay as they are. |
+| HDR Display Output (EDR) | Off, On | On | Lamps, bright sky, sparks and highlights rise above normal white, with their color and detail, on Apple XDR and other HDR displays. Shadows and midtones stay as they are. |
 | HDR Paper White | Automatic, 80 to 500 nits | Automatic | Brightness of the white of menus and normal surfaces. |
 | HDR Peak Brightness | Automatic, 400 to 4000 nits | Automatic | The brightest light the picture uses. |
 | HDR Test Image | Off, On | Off | With HDR on, shows a test image for the two settings above. |

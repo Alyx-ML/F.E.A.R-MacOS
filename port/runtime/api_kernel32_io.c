@@ -169,11 +169,46 @@ const char *gp_user_root(void) { return user_root(); }
 #define MAC_ARCHIVE "FEARMac.Arch00"
 #define ARCHIVE_LIST "Default.archcfg"
 static char overlay_dir[PATH_MAX];
+/* HDR is on unless the player turns it off. The menu that the converter wrote has 0 for its Off, which is also what profiles
+   hold whose player never chose. Off becomes -1, as with the other options of that kind (gp_enhance.m). Changing the
+   converter instead would make every player convert the game again. The menu's record has the attributes, in words,
+     DetailValues, type, usage, 2, 1.0, 0.0;  Variable, type, usage, 1, name  with the name as an offset into the strings. */
+static void hdr_off_value(const char *path)
+{
+    static const char name[] = "\0MacHDR";
+    const float off = -1.0f;
+    struct stat st;
+    const int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0 || fstat(fd, &st)) { gp_log("%s cannot be changed: %s", path, strerror(errno)); if (fd >= 0) close(fd); return; }
+    const size_t size = (size_t)st.st_size;
+    uint8_t *data = malloc(size);
+    bool found = false;
+    if (data && pread(fd, data, size, 0) == (ssize_t)size) {
+        const uint8_t *db = memmem(data, size, "GADB\3\0\0\0", 8);
+        uint32_t strings = 0;
+        if (db && (size_t)(db - data) + 28 <= size) memcpy(&strings, db + 8, 4);
+        const size_t start = db ? (size_t)(db - data) + 28 : size;
+        const uint8_t *at = start < size && strings < size - start ? memmem(data + start, strings, name, sizeof name) : NULL;
+        const uint32_t id = at ? (uint32_t)(at + 1 - (data + start)) : 0;
+        for (size_t i = start + strings + 28; at && !found && i + 4 <= size; i += 4) {
+            uint32_t w[8];
+            memcpy(w, data + i - 28, sizeof w);
+            if (w[7] != id || w[6] != 1 || w[0] != 2 || w[1] != 0x3f800000u) continue;
+            float now;
+            memcpy(&now, &w[2], 4);
+            found = now == off || (now == 0 && pwrite(fd, &off, 4, (off_t)(i - 20)) == 4);
+        }
+    }
+    if (!found) gp_log("%s: the HDR option was not found; Off will not be kept", path);
+    free(data);
+    close(fd);
+}
 void gp_files_add_options_archive(const char *cache)
 {
     char src[PATH_MAX], dst[PATH_MAX], path[PATH_MAX];
     snprintf(path, sizeof path, "%s/" MAC_ARCHIVE, cache);
     if (access(path, R_OK) != 0) { gp_log("%s is missing: the game's options menu has no Mac options", path); return; }
+    hdr_off_value(path);
     snprintf(src, sizeof src, "%s/" ARCHIVE_LIST, gp_game_dir);
     snprintf(dst, sizeof dst, "%s/" ARCHIVE_LIST, cache);
     FILE *in = fopen(src, "rb"), *out = fopen(dst, "wb");
