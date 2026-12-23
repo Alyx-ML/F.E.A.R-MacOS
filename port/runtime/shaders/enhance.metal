@@ -30,6 +30,11 @@ static uint2 geo_pack(float3 n, float z)
     return uint2(pack_float_to_snorm2x16(e), as_type<uint>(z));
 }
 static float geo_z(uint2 g) { return as_type<float>(g.y); }
+// The game draws the weapon and the arms with a depth bias of -0.5, so that they do not sink into walls. Taken as it is, their depth
+// would put them right before the eyes, facing the player, and a lamp ahead would lie behind them. What the world draws is never so
+// near. The lowest bit of y tells which pixels are theirs.
+static bool geo_held(uint2 g) { return (g.y & 1u) != 0u; }
+static float unbiased(float z) { return z < 0.5f ? z + 0.5f : z; }
 static float3 geo_normal(uint2 g)
 {
     float2 e = unpack_snorm2x16_to_float(g.x);
@@ -51,20 +56,21 @@ template <typename K> static float view_z(float z, constant K &k) { return k.pro
 static float3 geo_edge(depth2d<float, access::read> zt, int2 p, int2 d, float z, float3 v, constant GB &k)
 {
     int2 hi = int2(k.size) - 1, a1 = p - d, b1 = p + d, a2 = a1 - d, b2 = b1 + d;
-    float za = zt.read(uint2(clamp(a1, int2(0), hi))), zb = zt.read(uint2(clamp(b1, int2(0), hi)));
-    float ea = any(a2 < 0) ? 1.0e9f : abs(2.0f * za - zt.read(uint2(a2)) - z), eb = any(b2 > hi) ? 1.0e9f : abs(2.0f * zb - zt.read(uint2(b2)) - z);
+    float za = unbiased(zt.read(uint2(clamp(a1, int2(0), hi)))), zb = unbiased(zt.read(uint2(clamp(b1, int2(0), hi))));
+    float ea = any(a2 < 0) ? 1.0e9f : abs(2.0f * za - unbiased(zt.read(uint2(a2))) - z), eb = any(b2 > hi) ? 1.0e9f : abs(2.0f * zb - unbiased(zt.read(uint2(b2))) - z);
     return ea < eb ? v - geo_pos(float2(a1), view_z(za, k), k) : geo_pos(float2(b1), view_z(zb, k), k) - v;
 }
 kernel void geo_prep(depth2d<float, access::read> zt [[texture(0)]], array<texture2d<uint, access::write>, 4> out [[texture(1)]],
                      constant GB &k [[buffer(0)]], uint2 p [[thread_position_in_grid]])
 {
-    float z = zt.read(p);
+    const float drawn = zt.read(p), z = unbiased(drawn);
     uint4 g = 0u;
     if (z < 1.0f) {
         float3 v = geo_pos(float2(p), view_z(z, k), k);
         float3 n = normalize(cross(geo_edge(zt, int2(p), int2(1, 0), z, v, k), geo_edge(zt, int2(p), int2(0, 1), z, v, k)));
         if (dot(n, v) > 0.0f) n = -n;                                            // toward the camera
         g.xy = geo_pack(n, v.z);
+        g.y = (g.y & ~1u) | (drawn < 0.5f ? 1u : 0u);
     }
     out[0].write(g, p);
     if (any((p & 1u) != 0u)) return;
@@ -134,10 +140,16 @@ static LP lit_point(uint2 g, uint2 p, constant PC &k)
     o.N = float3(dot(k.m[0].xyz, nv), dot(k.m[1].xyz, nv), dot(k.m[2].xyz, nv));
     float facing = -dot(o.N, dir);
     o.known = 0.0f;
-    if (facing < -0.1f) return o;                                                // turned away from the light
+    if (facing < -0.1f && !geo_held(g)) return o;                                                // turned away from the light
     o.known = -1.0f;
     o.plane = facing > 0.05f;
     o.pd = dot(o.N, o.P);
+    if (geo_held(g)) {
+        // Its tip may be inside a wall: like the game's own shadows, the light is looked for near the eyes. Faces that turn away from
+        // it get none anyway, by their normal maps.
+        o.known = -1.0f; o.plane = false;
+        o.P = to_light(geo_pos(float2(p) - k.shift, 0.4f * o.z, k), k); o.dr = max(length(o.P), 1e-3f); dir = o.P / o.dr;
+    }
     o.T = normalize(abs(dir.y) < 0.9f ? cross(dir, float3(0, 1, 0)) : cross(dir, float3(1, 0, 0))); o.B = cross(dir, o.T);
     o.angle = noise(p) * 2.0f * M_PI_F;
     // Compared where the map was sampled, the surface needs no allowance for its slope. With one, casters just in front of a
@@ -206,9 +218,10 @@ kernel void pcss_point(texture2d<uint, access::read> geo [[texture(0)]], depthcu
     uint2 p = g + k.origin;
     float tile = tiles.read(p / 8u).x;
     if (abs(tile - TILE_FAR) < 0.1f) { mask.write(float4(1.0f), p); return; }
-    float most = k.contact != 0u && tile > 0.1f ? contact.read(p).x : 1.0f;
+    float most = k.contact != 0u && tile > 0.1f && !geo_held(geo.read(p).xy) ? contact.read(p).x : 1.0f;
     if (tile != clamp(tile, 0.1f, 0.9f)) { mask.write(float4(min(tile, most)), p); return; }
-    LP o = lit_point(geo.read(p).xy, p, k);
+    const uint2 gp = geo.read(p).xy;
+    LP o = lit_point(gp, p, k);
     if (o.known >= 0.0f || most <= 0.0f) { mask.write(float4(min(o.known, most)), p); return; }
     float low = 1.0f, high = 0.0f, sum = 0.0f, n = 0.0f;
     int2 first = int2(k.origin / 2u), last = int2(k.last), at = int2(p / 2u);
@@ -235,11 +248,12 @@ kernel void pcss_point(texture2d<uint, access::read> geo [[texture(0)]], depthcu
 static float directional(uint2 g, uint2 p, depth2d<float> map, constant PC &k)
 {
     if (g.y == 0u) return 1.0f;
-    float3 P = to_light(geo_pos(float2(p) - k.shift, geo_z(g), k), k), nv = geo_normal(g);
+    const bool held = geo_held(g);
+    float3 P = to_light(geo_pos(float2(p) - k.shift, geo_z(g) * (held ? 0.4f : 1.0f), k), k), nv = geo_normal(g);
     if (any(P.xy < 0.0f) || any(P.xy > 1.0f) || P.z < 0.0f || P.z > 1.0f) return 1.0f;
     // the receiver's plane in light space: depth as a function of u and v, in world units
     float3 n3 = float3(dot(k.m[0].xyz, nv), dot(k.m[1].xyz, nv), dot(k.m[2].xyz, nv)) * k.unit.xyz;
-    float2 grad = abs(n3.z) > 0.08f * length(n3) ? -n3.xy / n3.z : float2(0.0f);  // depth change per unit
+    float2 grad = held ? float2(0.0f) : abs(n3.z) > 0.08f * length(n3) ? -n3.xy / n3.z : float2(0.0f);  // depth change per unit
     float dr = P.z * k.unit.z, angle = noise(p) * 2.0f * M_PI_F;
     float texel = max(k.unit.x, k.unit.y) * k.texel;
     float bias = 0.6f + texel * (0.75f + min(length(grad), 6.0f));
@@ -266,8 +280,9 @@ kernel void pcss_directional(texture2d<uint, access::read> geo [[texture(0)]], d
                              constant PC &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
 {
     uint2 p = g + k.origin;
-    float lit = directional(geo.read(p).xy, p, map, k);
-    mask.write(float4(k.contact != 0u ? min(lit, contact.read(p).x) : lit), p);
+    const uint2 gp = geo.read(p).xy;
+    float lit = directional(gp, p, map, k);
+    mask.write(float4(k.contact != 0u && !geo_held(gp) ? min(lit, contact.read(p).x) : lit), p);
 }
 
 // ------------------------------------------------------------------------------------------------ full-screen passes
@@ -303,6 +318,7 @@ struct SR {
     uint div, steps, frame, valid;  // size / traced; valid: there is a last frame
     float maxd, strength, pad1, pad2;
 };
+constant float RAY_SPREAD = 0.7f;
 static float gloss_power(float a) { return exp2(a * 8.0f) - 1.0f; }
 static float mirror(float a) { return smoothstep(0.24f, 0.64f, a); }                 // exponent 3: nothing, 34: all
 static bool mirrors(float4 m) { return max3(m.r, m.g, m.b) * mirror(m.a) >= 0.02f; }
@@ -358,6 +374,16 @@ kernel void ssr_trace(depth2d<float, access::read> zt [[texture(0)]], texture2d<
     uint2 gp = geo.read(p).xy;
     if (gp.y == 0u) return;
     float3 v = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp), I = normalize(v), R = reflect(I, N);
+    // A surface that is not smooth spreads its rays: the mean over the frames gives a reflection that gets softer with the distance to
+    // what it shows, at its edges as well.
+    const float spread = sqrt(2.0f / (gloss_power(m.a) + 2.0f)) * 0.35f;  // the lobe's half width
+    {
+        uint2 seed = uint2(g) + uint2(7, 3) * (k.frame % 64u);
+        float turn = noise(seed + 29u) * 2.0f * M_PI_F, r = sqrt(noise(seed + uint2(61, 13))) * spread * RAY_SPREAD;
+        float3 T = normalize(abs(R.y) < 0.9f ? cross(R, float3(0, 1, 0)) : cross(R, float3(1, 0, 0))), B = cross(R, T);
+        float3 wide = normalize(R + (T * cos(turn) + B * sin(turn)) * r);
+        if (dot(wide, N) > 0.02f) R = wide;
+    }
     float toward = saturate(1.0f + 1.6f * R.z);                          // rays back to the camera find little on the screen
     if (toward <= 0.0f) return;
     float3 a = v + N * (0.3f + 0.0015f * v.z);
@@ -412,7 +438,7 @@ kernel void ssr_trace(depth2d<float, access::read> zt [[texture(0)]], texture2d<
     if (abs(geo_z(gq) - h.z) > 6.0f + 0.03f * geo_z(gq) || dot(geo_normal(gq), R) > 0.1f) return;
     float2 uv = (ph + 0.5f) / float2(k.size), edge = min(uv, 1.0f - uv);
     float w = toward * saturate(min(edge.x, edge.y) * 9.0f) * (1.0f - smoothstep(0.65f, 1.0f, length(h - a) / k.maxd));
-    float spread = sqrt(2.0f / (gloss_power(m.a) + 2.0f)) * 0.35f;       // the lobe's half width at the hit, in pixels of `scene`
+    // the lobe's width at the hit, in pixels of `scene`
     float px = spread * length(h - a) / h.z * k.proj.x * 0.5f * float(scene.get_width());
     float3 c = scene.sample(tri, uv, level(clamp(log2(max(px, 1.0f)), 0.0f, 5.0f))).rgb;
     out.write(float4(min(c, 8.0f) * w, w), g);
@@ -472,11 +498,15 @@ struct Plane {
     float operator()(float2 p, float z) const { return z * (a + dot(b, p)) - d; }
 };
 static float3 glow_at(texture2d<float, access::read> light, uint2 p, uint2 gp);
-static float3 bounced(float3 e, float strength)                          // the traced light as it reaches the scene
+// The traced light as it reaches a surface that already has the light `direct`. It is to color the room, not to empty its shadows: where
+// little of it arrives it gives less still, and what a lamp shines on hardly gets brighter.
+constant float BOUNCE_TOE = 0.03f, BOUNCE_LIT = 1.5f, BOUNCE_COLOR = 1.55f;
+static float3 bounced(float3 e, float strength, float3 direct)
 {
     e *= strength;
-    e = max(mix(float3(dot(e, float3(0.2126f, 0.7152f, 0.0722f))), e, 1.35f), 0.0f);          // the color of the light shows better
-    return e / (1.0f + 0.6f * max3(e.r, e.g, e.b));                      // next to bright surfaces the light levels off
+    e = max(mix(float3(dot(e, float3(0.2126f, 0.7152f, 0.0722f))), e, BOUNCE_COLOR), 0.0f);          // the color of the light shows better
+    const float m = max3(e.r, e.g, e.b);
+    return e * (m / (m + BOUNCE_TOE)) / ((1.0f + 0.6f * m) * (1.0f + BOUNCE_LIT * max3(direct.r, direct.g, direct.b)));      // next to bright surfaces the light levels off
 }
 kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
                        texture2d<float> visibility [[texture(2)]], texture2d<uint, access::read> geo [[texture(3)]],
@@ -490,7 +520,7 @@ kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, a
     if (k.on & ON_AO) c *= pow(saturate(visibility.sample(lin, uv).r), 1.0f / 2.2f);
     c = decode(c);
     uint2 gg = geo.read(g, 1u).xy;
-    if (gg.y != 0u && (k.on & ON_GI)) c += bounced(light.sample(lin, uv).rgb, k.light) * decode(albedo.sample(lin, uv).rgb);
+    if (gg.y != 0u && (k.on & ON_GI)) c += bounced(light.sample(lin, uv).rgb, k.light, c) * decode(albedo.sample(lin, uv).rgb);
     if (gg.y != 0u && (k.on & ON_BOUNCE)) {                              // what the surface received in the last frame: further bounces
         float4 h = float4(geo_pos(float2(g * 2u), geo_z(gg), k), 1.0f);
         float3 r = float3(dot(k.prev[0], h), dot(k.prev[1], h), dot(k.prev[3], h));
@@ -519,7 +549,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
     const float z = geo_z(g);
     const float3 v = geo_pos(float2(p), z, k), N = geo_normal(g);
     float3 c = max(dst.rgb, 0.0f);
-    if (k.on & ON_AO) {
+    if (k.on & ON_AO && !(geo_held(g) && !(k.on & SHOW_AO))) {            // the weapon has its own: held_shade
         // The filter of CORTAO takes every third pixel; the mean of the 3x3 pixels at the same depth removes the grid that this
         // leaves. The scene is gamma encoded, the visibility is of linear light.
         // Four gathers of 2x2 (order: left below, right below, right above, left above) hold them, each one once.
@@ -550,7 +580,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
             float w = ((o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) + 0.01f) * (exp(-abs(beside(float2(q * 2), s.a)) * same) + 1e-4f);
             sum += s.rgb * w; n += w;
         }
-        float3 e = n > 0.0f ? bounced(sum / n, k.light) : float3(0.0f);
+        float3 e = n > 0.0f ? bounced(sum / n, k.light, c) : float3(0.0f);
         if (k.on & SHOW_GI) return float4(encode(e), dst.a);
         c += e * decode(albedo.read(uint2(p)).rgb);
     }
@@ -627,7 +657,7 @@ fragment float4 held_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<f
         }
         open = sum / max(n, 1.0f);
     }
-    float3 c = decode(max(dst.rgb, 0.0f)) * open;
+    float3 c = decode(max(dst.rgb, 0.0f)) * mix(1.0f, open, 0.6f);       // a lamp shines into hollows that the light of the room does not reach
     if (k.on & 6u) {
         // The models have few faces: their normals are averaged over some distance, or each face would mirror something else.
         const float3 flat_n = geo_normal(g), to = normalize(geo_pos(float2(p), z, k));
@@ -837,7 +867,8 @@ static float3 gt7(float3 rgb, float target, float target_i)     // GT7ToneMappin
     return min(mix(sk, sc, 0.6f), float3(target));
 }
 
-constant float GT7_GAIN = 1.7f;
+constant float GT7_GAIN = 1.4f, GT7_WHITE = 0.95f, GT7_CONTRAST = 1.15f, GT7_COLOR = 1.15f;
+constant float HDR_FROM = 0.35f, HDR_TO = 0.9f, HDR_COLOR = 0.35f;
 struct TM { uint gt7, hdr; float headroom, white; BP bloom; };           // white: see gt7(); bloom.scale 0: none
 // The scene (gamma encoded, lights added without a limit) to the displayable range: 0..1, or 0..headroom for HDR.
 // 1.0 stays the display's SDR white, on which the game draws its HUD afterwards.
@@ -851,26 +882,31 @@ fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t 
         // GT7 is given a brighter image (below), the glow is not to grow with it. Where it is strongest it is held back: one sees what
         // is in front of a lamp, such as the wires of its cage.
         if (k.gt7 != 0u) { g /= GT7_GAIN; g /= 1.0f + 0.5f * max3(g.r, g.g, g.b); }
-        c += g;
+        c += g / (1.0f + 2.0f * max3(c.r, c.g, c.b));                    // what is bright itself keeps its drawing
     }
-    float peak = k.hdr != 0u ? k.headroom : 1.0f;
-    if (peak > 1.01f) {
-        // The game was made for 0..1 and hardly draws anything above it. Its bright parts (lamps, windows, sparks, highlights)
-        // rise into the range that the display has above white; everything darker stays as it is. The game is dark: with a start
-        // at 0.2 only what is almost white got above the display's white, and HDR was hardly seen.
-        float gain = min(peak, 6.0f) - 1.0f;
-        c *= 1.0f + gain * smoothstep(0.1f, 0.7f, max3(c.r, c.g, c.b));
-    }
+    // The game was made for 0..1 and hardly draws anything above it. With HDR, what shines or mirrors a lamp (lamps, screens, sparks, muzzle
+    // flashes, highlights) rises into the range that the display has above white, the more the brighter it is, and gets the colors that lie
+    // outside of sRGB. All else is the picture without HDR, to the last bit: HDR is not a brighter picture.
+    const float3 Y = float3(0.2126f, 0.7152f, 0.0722f);
+    const float peak = k.hdr != 0u ? k.headroom : 1.0f, m = max3(c.r, c.g, c.b), shine = peak > 1.01f ? smoothstep(HDR_FROM, HDR_TO, m) : 0.0f;
+    float3 above = 0.0f;
+    if (shine > 0.0f) above = mix(float3(dot(c, Y)), c, 1.0f + HDR_COLOR * shine) * mix(1.0f, min(peak, 8.0f), shine);
     if (k.gt7 != 0u) {
         const float3x3 to2020 = float3x3(float3(0.6274040f, 0.0690970f, 0.0163916f), float3(0.3292820f, 0.9195400f, 0.0880132f),
                                          float3(0.0433136f, 0.0113612f, 0.8955950f));
         const float3x3 to709 = float3x3(float3(1.6604910f, -0.1245505f, -0.0181508f), float3(-0.5876411f, 1.1328999f, -0.1005789f),
                                         float3(-0.0728499f, -0.0083494f, 1.1187297f));
-        c = to709 * gt7(to2020 * c * GT7_GAIN * 2.5f, 2.5f * peak, k.white) / 2.5f;     // brighter middle tones, into the shoulder
-    } else if (peak > 1.01f) {
-        float m = max3(c.r, c.g, c.b);          // up to SDR white the game's own image; above it a shoulder to the peak
-        if (m > 1.0f) c *= (1.0f + (peak - 1.0f) * (1.0f - exp(-(m - 1.0f) / (peak - 1.0f)))) / m;
+        // The look of film: what is dark gets deeper, what is lit stands out, and colors are fuller.
+        const float light = dot(c, Y);
+        c = max(mix(float3(light), c, GT7_COLOR), 0.0f) * pow(clamp(light / 0.18f, 0.3f, 1.0f), GT7_CONTRAST - 1.0f);
+        // The middle tones go up into the curve, what is almost white less so: a lit white wall would lose its drawing.
+        c = saturate(to709 * gt7(to2020 * c * mix(GT7_GAIN, GT7_WHITE, smoothstep(0.2f, 0.9f, m)) * 2.5f, 2.5f, pq_inv(2.5f)) / 2.5f);
+        if (shine > 0.0f) above = to709 * gt7(max(to2020 * above, 0.0f) * 2.5f, 2.5f * peak, k.white) / 2.5f;
+    } else {
+        c = saturate(c);
+        const float n = max3(above.r, above.g, above.b);
+        if (n > 1.0f) above *= (1.0f + (peak - 1.0f) * (1.0f - exp(-(n - 1.0f) / (peak - 1.0f)))) / n;
     }
-    if (k.hdr == 0u) c = saturate(c);
+    if (shine > 0.0f) c = mix(c, max(above, c), shine);
     return float4(encode(c), 1.0f);
 }

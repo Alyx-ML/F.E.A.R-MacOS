@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #include "gp_d3d9_state.h"
 #include "gp_fx.h"
+#include "gp_enhance.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -888,6 +889,16 @@ static float comp_of(const fx_param *p, bool cols_major_const, uint32_t reg, uin
     return getf(p, idx);
 }
 
+/* The game lights the dark parts of its rooms with a flat ambient light and with lamps without shadows. Where the renderer works out
+   the light that the walls throw back, these stand in for it only in part (gp_enhance.m, gp_enh_stand_in()). */
+static bool of_model;                                      /* people and other jointed models keep that light: they have to be seen */
+static float stand_in(const char *name)
+{
+    if (!name || of_model || !strstr(name, "LightColor")) return 1.0f;
+    if (strstr(name, "FillLightColor")) return gp_enh_stand_in(true);
+    return !strcmp(gp_fx_last_technique, "Ambient") && strstr(name, "ObjectLightColor") ? gp_enh_stand_in(false) : 1.0f;
+}
+
 void gp_fx_pack(const fx_param *p, const fx_ctab_const *c, float *regs)
 {
     uint32_t elems = p->elements ? p->elements : 1;
@@ -900,6 +911,8 @@ void gp_fx_pack(const fx_param *p, const fx_ctab_const *c, float *regs)
         for (uint32_t r = 0; r < per && done < c->count; r++, done++)
             for (uint32_t k = 0; k < 4; k++) regs[4 * done + k] = comp_of(l, cm, r, k);
     }
+    const float weaker = stand_in(p->top ? p->top->name : p->name);
+    if (weaker != 1.0f) for (uint32_t i = 0; i < 4 * done; i++) if ((i & 3) != 3) regs[i] *= weaker;
 }
 
 static void upload_shader_inputs(fx_inst *e, fx_shader *sh)
@@ -1001,6 +1014,12 @@ gaddr gp_fx_applied_texture(const char *name)
 static void apply_pass(fx_inst *e, fx_pass *ps, bool commit)
 {
     applied = e;
+    static const fx_effect *known;
+    if (known != e->fx) {
+        known = e->fx;
+        of_model = false;
+        for (uint32_t i = 0; i < e->fx->nparams && !of_model; i++) of_model = e->fx->params[i].name && !strcmp(e->fx->params[i].name, "mModelObjectNodes");
+    }
     extern volatile bool gp_trace_frame_active;
     for (uint32_t i = 0; i < ps->nstates; i++) {
         fx_state *s = &ps->states[i];

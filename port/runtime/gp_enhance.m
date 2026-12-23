@@ -97,6 +97,7 @@ static int blur, calm = 1;                                 /* motion blur: the l
 static int pbr;                                            /* the launcher has it; off, as in the original */
 static int textures;                                       /* the launcher has it; off, as in the original */
 static int hands = 1;                                      /* 1: the weapon has effects of its own; always on, developers can switch it off */
+static float bounce_most = 17, probes_most = 0.4f, fill_left = 0.5f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
 static int stays = 1;                                      /* bounce light that stays: goes with indirect light; developers can switch it off */
 static int torch_shadows;                                  /* the launcher has it; off, as in the original */
 static int gunfire;                                        /* the launcher has it; off, as in the original */
@@ -209,6 +210,10 @@ void gp_enh_override(const char *name, int value)
     if (!strcmp(name, "hands")) { hands = value; return; }
     if (!strcmp(name, "flash")) { gunfire = value; return; }
     if (!strcmp(name, "temporal")) { temporal_when = value; return; }
+    if (!strcmp(name, "bounce")) { bounce_most = (float)value; return; }
+    if (!strcmp(name, "probes")) { probes_most = 0.01f * (float)value; return; }
+    if (!strcmp(name, "fill")) { fill_left = 0.01f * (float)value; return; }
+    if (!strcmp(name, "flat")) { flat_left = 0.01f * (float)value; return; }
     if (!strcmp(name, "stays")) { stays = value; return; }
     if (!strcmp(name, "pbr")) { pbr = value; return; }
     if (!strcmp(name, "textures")) { textures = value; return; }
@@ -1477,7 +1482,7 @@ static void probes(id<MTL4ComputeCommandEncoder> ce)
         [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
     }
     probe_constants k = { .proj = { (float)c->px, (float)c->py, (float)c->a, (float)c->b }, .size = { onto.size[0], onto.size[1] }, .half_size = { onto.half_size[0], onto.half_size[1] },
-                          .cell = (float)CELL, .probe = (float)PROBE, .frame = frame_number, .rays = PROBE_RAYS, .strength = 0.12f };
+                          .cell = (float)CELL, .probe = (float)PROBE, .frame = frame_number, .rays = PROBE_RAYS, .strength = probes_most };
     double at[3], ahead[3], moved = 0;
     for (int i = 0; i < 3; i++) {
         double t = 0;
@@ -1560,7 +1565,8 @@ _Static_assert(sizeof(indirect_constants) == 128, "indirect_constants differs fr
 static id<MTLTexture> indirect_light(id<MTL4ComputeCommandEncoder> ce, uint32_t before)
 {
     static const struct { uint32_t slices, steps; } quality[4] = { { 0, 0 }, { 1, 8 }, { 2, 8 }, { 3, 12 } };
-    static const float strength[4] = { 0, 5.0f, 10.0f, 16.0f };
+    static const float part[4] = { 0, 0.55f, 0.8f, 1.0f };
+    const float strength[4] = { 0, part[1] * bounce_most, part[2] * bounce_most, bounce_most };
     static id<MTLTexture> now, hist[2], smooth[2];
     static uint32_t last_frame;
     static int cur;
@@ -2182,7 +2188,7 @@ _Static_assert(sizeof(held_constants) == 48, "held_constants differs from the sh
 static void held_effects(void)
 {
     static id<MTLTexture> shade;
-    static const float mirror[4] = { 0, 1.1f, 1.6f, 2.1f }, light[4] = { 0, 0.3f, 0.45f, 0.6f };
+    static const float mirror[4] = { 0, 1.1f, 1.6f, 2.1f }, light[4] = { 0, 0.5f, 0.75f, 1.0f };
     if (!view.held || !view.material || !view.geometry || !(gp_enh.ao || gp_enh.ssr || gp_enh.gi)) return;
     gp_res *bb = gp_res_at(D.backbuffer);
     const camera c = world.c;
@@ -2331,6 +2337,15 @@ int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bu
 }
 
 id<MTLTexture> gp_enh_geometry(void) { return geometry; }
+float gp_enh_stand_in(bool lamp)
+{
+    static const float part[4] = { 0, 0.6f, 0.85f, 1.0f };
+    if (!gp_enh.gi || D.rt[0] != D.backbuffer || view.index != view.main) return 1.0f;
+    float bias;
+    memcpy(&bias, &D.rs[195], 4);
+    if (bias < -0.1f) return 1.0f;                         /* the weapon: no light of the room reaches it but this */
+    return 1.0f - part[gp_enh.gi] * (1.0f - (lamp ? fill_left : flat_left));
+}
 float gp_enh_soft(void)
 {
     if (!gp_enh.soft || !view.opaque_done || !view.geometry || view.index != view.main || strcmp(gp_fx_last_technique, "Translucent") || D.rt[0] != D.backbuffer) return 0;

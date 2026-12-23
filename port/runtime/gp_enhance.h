@@ -65,6 +65,7 @@ id<MTLTexture> gp_enh_mask(void);
 /* the distance in front of the scene over which the translucent surface about to be drawn fades out; 0: it does not. The scene's
    depth is then in gp_enh_geometry(). */
 float gp_enh_soft(void);
+float gp_enh_stand_in(bool lamp);                    /* how much is left of the game's light without shadows: its fill lamps, or its ambient light */
 /* The light that is about to fall on a surface is physically based (sm_key.pbr): 0 no, 1 yes, 2 on metal. model: its vertices follow
    bones. *specular, *color: its specular and diffuse map (resource index); *normal: a normal map to use instead of the texture *bumps (resource index),
    nil: none. */

@@ -60,7 +60,18 @@ kernel void gi_trace(texture2d<uint, access::read> geo [[texture(0)]], texture2d
             uint mip = uint(clamp(int(lod) - 1, 0, 2));
             q = (q >> mip) << mip;
             uint2 o = geo.read(uint2(q) >> mip, 1u + mip).xy;
-            if (o.y == 0u) continue;
+            if (o.y == 0u) {                                             // the sky, also behind a window: it covers what lies between two samples
+                float3 l = normalize(gi_pos(q, 1.0f, k));
+                float u = saturate((float(side) * gi_acos(float2(clamp(dot(l, V), -1.0f, 1.0f))).x - n) / M_PI_F + 0.5f);
+                uint first = min(uint(u * 32.0f), 31u), bits = (7u << first) & ~covered;
+                float w = float(popcount(bits)) / 32.0f * saturate(dot(N, l));
+                covered |= bits;
+                if (w <= 0.0f) continue;
+                float3 L = scene.sample(tri, (float2(q) + 0.5f) / float2(k.traced), level(min(lod, 5.0f))).rgb;
+                sum += L * w / (1.0f + dot(L, float3(0.2126f, 0.7152f, 0.0722f)));
+                weight += w;
+                continue;
+            }
             float3 D = gi_pos(q, geo_z(o), k) - P;
             float dd = dot(D, D), dv = dot(D, V), il = rsqrt(max(dd, 1e-8f));
             float3 l = D * il;

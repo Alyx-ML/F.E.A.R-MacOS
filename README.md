@@ -79,15 +79,15 @@ your player profile.
 | Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Medium | Darkens corners, creases and the places where objects touch. |
 | Bloom (Dual Kawase) | Off, Low, Medium, Maximum | Low | Bright lights glow softly. |
 | Contact-Hardening Shadows (PCSS) | Off, Low, Medium, Maximum | Medium | Shadows are sharp at the point of contact and soften with distance. Off uses the original stencil shadows. |
-| HDR Display Output (EDR) | Off, On | Off | Lamps, windows, bright sky, sparks and highlights shine brighter than normal white on Apple XDR and other HDR displays. |
+| HDR Display Output (EDR) | Off, On | Off | Lamps, bright sky, sparks and highlights rise above normal white, with their color and detail, on Apple XDR and other HDR displays. Shadows and midtones stay as they are. |
 | HDR Paper White | Automatic, 80 to 500 nits | Automatic | Brightness of the white of menus and normal surfaces. |
 | HDR Peak Brightness | Automatic, 400 to 4000 nits | Automatic | The brightest light the picture uses. |
 | HDR Test Image | Off, On | Off | With HDR on, shows a test image for the two settings above. |
-| Indirect Light | Off, Low, Medium, Maximum | Medium | Lit surfaces softly light what is around them, in their own color, and go on doing so when you look away. |
+| Indirect Light | Off, Low, Medium, Maximum | Medium | Lit surfaces and the sky light what is around them, in their own color, and go on doing so when you look away. It replaces half of the shadowless fill lamps the game puts in its rooms. |
 | Reduced Color Banding | Off, On | On | 16 bits per color and dithering, for smooth gradients in fog, smoke and dark rooms. |
 | MetalFX Upscaling | Off, Performance (50%), Balanced (59%), Quality (67%), Full Size | Off | Draws the 3D picture smaller and scales it up; menus and the HUD keep the full resolution. All settings also scale the finished picture to the window, and Full Size does only that. See MetalFX Temporal below. |
 | Screen-Space Reflections | Off, Low, Medium, Maximum | Medium | Polished floors, metal and glass mirror what is on the screen, using the game's own specular maps. |
-| Tone Mapping | Original, GT7 | GT7 | GT7 deepens the blacks, brightens the middle and keeps detail and color in bright lights that the original clips to white. |
+| Tone Mapping | Original, GT7 | GT7 | GT7 adds contrast, deepens the blacks, brightens the middle and keeps detail and color in bright lights that the original clips to white. |
 
 **Contact Shadows** are a setting of the launcher, next to Resolution and Display, and on by default. They add small, sharp
 shadows where objects touch a surface, and need Contact-Hardening Shadows (PCSS).

@@ -58,7 +58,7 @@ kernel void dd_remember(device Cell *cells [[buffer(1)]], constant DD &k [[buffe
     if (any(q >= k.half_size)) return;
     uint2 s = geo.read(q, 1u).xy;
     float z = geo_z(s);
-    if (s.y == 0u || z < 95.0f) return;                                  // the sky; the weapon
+    if (s.y == 0u || geo_held(s) || z < 30.0f) return;                               // the sky; the weapon
     float3 n = normalize(dd_turn(k.to_world, geo_normal(s))), p = dd_move(k.to_world, geo_pos(float2(q * 2u), z, k));
     int3 c = int3(floor((p - n * 0.15f * k.cell) / k.cell)), o = c - k.cell0.xyz;
     if (any(o < 0) || any(o >= CELLS)) return;
