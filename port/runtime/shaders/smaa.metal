@@ -20,6 +20,10 @@ fragment float4 motion_fs(FV in [[stage_in]], depth2d<float, access::read> zt [[
         if (z >= 1.0f) discard_fragment();
         return float4(0.0f, 0.0f, v.z, v.z);
     }
+    if (z < 0.5f) {                                                      // here too, drawn in front of the walls (geo_held): it stays where it is, unless draw_movers knows better
+        const float near = view_z(unbiased(z), k);
+        return float4(0.0f, 0.0f, near, near);
+    }
     float4 h = float4(v, 1.0f);
     float3 q = float3(dot(k.prev[0], h), dot(k.prev[1], h), dot(k.prev[3], h));
     if (!(q.z > 1e-6f)) return float4(2.0f, 2.0f, v.z, 0.0f);

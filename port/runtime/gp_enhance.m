@@ -97,7 +97,7 @@ static const struct { const char *variable, *name; int max, initial; int *value;
 static _Atomic int wanted[OPTIONS];
 static int contact = 1, volumetric = 1;                    /* not in the game's menu: the launcher has them */
 static int soft = 1, smoke = 1;                            /* always on; lit smoke goes with volumetric light */
-static int blur, calm = 1;                                 /* motion blur: the launcher has it, off; calm highlights: always on */
+static int blur, calm = 1;                                 /* motion blur: the launcher has it, of what moves by itself; calm highlights: always on */
 static int pbr;                                            /* the launcher has it; off, as in the original */
 static int textures;                                       /* the launcher has it; off, as in the original */
 static int hands = 1;                                      /* 1: the weapon has effects of its own; always on, developers can switch it off */
@@ -196,6 +196,11 @@ static void take_options(void)
            !torch_shadows ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off", gp_enh.pbr ? "on" : "off", gp_enh.textures ? "on" : "off");
     gp_log("graphics: light of gunfire %s, temporal MetalFX %s", !gunfire ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)", gp_enh.temporal ? "on" : "off");
 }
+int gp_enh_blur_setting(void)
+{
+    const id v = [NSUserDefaults.standardUserDefaults objectForKey:@GP_BLUR_KEY];
+    return [v isKindOfClass:NSNumber.class] ? MAX(0, MIN(2, [v intValue])) : 1;
+}
 void gp_enh_setup(void)
 {
     contact = ![NSUserDefaults.standardUserDefaults boolForKey:@GP_CONTACT_KEY];
@@ -211,7 +216,7 @@ void gp_enh_setup(void)
     if (getenv("GP_ENH_PBR")) pbr = atoi(getenv("GP_ENH_PBR"));
     textures = [NSUserDefaults.standardUserDefaults boolForKey:@GP_TEXTURES_KEY];
     if (getenv("GP_ENH_TEXTURES")) textures = atoi(getenv("GP_ENH_TEXTURES"));
-    blur = (int)[NSUserDefaults.standardUserDefaults integerForKey:@GP_BLUR_KEY];
+    blur = gp_enh_blur_setting();
     if (getenv("GP_ENH_BLUR")) blur = atoi(getenv("GP_ENH_BLUR"));
     if (getenv("GP_ENH_CALM")) calm = atoi(getenv("GP_ENH_CALM"));
     if (getenv("GP_ENH_SMOKE")) smoke = atoi(getenv("GP_ENH_SMOKE"));
@@ -2305,7 +2310,7 @@ static void swap_scene(void)
     if (whole) full = bb->tex; else small = bb->tex;
 }
 
-typedef struct { float proj[4], prev[4][4]; uint32_t size[2], tile, camera; float open, most, pad[2]; } blur_constants;   /* struct BL of blur.metal */
+typedef struct { float proj[4], prev[4][4]; uint32_t size[2], tile, camera; float open, most; uint32_t held, pad; } blur_constants;   /* struct BL of blur.metal */
 _Static_assert(sizeof(blur_constants) == 112, "blur_constants differs from the shader's struct");
 static double frame_time = 1.0 / 60;                      /* the mean of the last frames, in seconds */
 static void motion_blur(void)
@@ -2323,7 +2328,8 @@ static void motion_blur(void)
     }
     /* the shutter is open for a hundredth of a second, whatever the frame rate; the blur reaches half its length each way, into the next tile at most */
     blur_constants k = { .proj = { (float)world.c.px, (float)world.c.py, (float)world.c.a, (float)world.c.b }, .size = { (uint32_t)w, (uint32_t)h }, .tile = (uint32_t)t,
-                         .camera = gp_enh.blur == 2, .open = (float)fmin(0.01 / frame_time, 1.5), .most = 2.0f * (float)t };
+                         .camera = gp_enh.blur == 2, .open = (float)fmin(0.01 / frame_time, 1.5), .most = 2.0f * (float)t,
+                         .held = geometry && geometry_frame == frame_number + 1 };
     memcpy(k.prev, world.prev, sizeof k.prev);
     gp_d3d9_begin_frame();
     gp_d3d9_end_pass();
@@ -2332,6 +2338,7 @@ static void motion_blur(void)
     [ctable setAddress:gp_transient(&k, sizeof k, 256, NULL) atIndex:0];
     [ctable setTexture:motion[frame_number & 1].gpuResourceID atIndex:0];
     [ctable setTexture:speed.gpuResourceID atIndex:1];
+    [ctable setTexture:(k.held ? geometry : motion[frame_number & 1]).gpuResourceID atIndex:2];       /* not read when it is not known */
     [ce setArgumentTable:ctable];
     [ce setComputePipelineState:kernel("blur_prep", -1)];
     [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];

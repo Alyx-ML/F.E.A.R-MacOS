@@ -151,9 +151,9 @@ None of the game's own models are in this repository or in the app. You need not
 at once, and the app goes on the next time you open it. The result takes about 435 megabytes in
 `~/Library/Application Support/FEAR Native/Models`.
 
-**Motion Blur** is off by default as well. In the launcher, *Moving Objects* blurs people and things that move quickly, and
-*Objects and Camera* also blurs the picture when you turn. Your weapon stays sharp while you turn, and the blur is equally
-long at any frame rate.
+**Motion Blur** is set to *Moving Objects* by default: only what moves by itself is blurred, along its own path on the screen, such as
+enemies, your weapon and arms while you reload, and thrown or fired objects. The room stays sharp when you turn. In the launcher,
+*Objects and Camera* also blurs the picture when you turn, and *Off* turns it off. The blur is equally long at any frame rate.
 
 Highlights on wet floors, metal and tiles are always calmed, so that they sparkle less while you move.
 

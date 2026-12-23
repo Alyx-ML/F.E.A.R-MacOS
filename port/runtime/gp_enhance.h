@@ -43,7 +43,9 @@ typedef struct {
 #define GP_PBR_KEY "PhysicallyBasedLight"
 #define GP_TEXTURES_KEY "SharperTextures"
 #define GP_SOUND_KEY "Sound3D"               /* gp_dsound.m: 0 automatic, 1 headphones, 2 loudspeakers, 3 off */
-#define GP_BLUR_KEY "MotionBlur"             /* gp_enh_options.blur */
+/* gp_enh_options.blur. A new name: up to Preview 4 the launcher wrote "MotionBlur" with every start, also for those who never chose */
+#define GP_BLUR_KEY "MotionBlurOf"
+int gp_enh_blur_setting(void);               /* 1, only what moves by itself, unless the player chose something else */
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 
 /* settings */

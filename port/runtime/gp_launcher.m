@@ -523,9 +523,9 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [self.flash selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_FLASH_KEY] ? 0 : 1];
         self.blur = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         self.blur.accessibilityLabel = @"Motion Blur";
-        self.blur.toolTip = @"Moving Objects blurs people and things that move quickly. Objects and Camera also blurs the picture when you turn. Your weapon stays sharp while you turn.";
+        self.blur.toolTip = @"Moving Objects blurs only what moves by itself, along its own path: enemies, your weapon while you reload, grenades and rockets. The room stays sharp when you turn. Objects and Camera also blurs the picture when you turn.";
         [self.blur addItemsWithTitles:@[@"Off", @"Moving Objects", @"Objects and Camera"]];
-        [self.blur selectItemAtIndex:MAX(0, MIN(2, [NSUserDefaults.standardUserDefaults integerForKey:@GP_BLUR_KEY]))];
+        [self.blur selectItemAtIndex:gp_enh_blur_setting()];
         self.pbr = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         self.pbr.accessibilityLabel = @"Realistic Materials";
         self.pbr.toolTip = @"Metal, concrete, tiles and skin each catch the light in their own way (physically based rendering), and flat surfaces get fine detail. The original game looks different. The detail appears bit by bit the first time you visit a place.";

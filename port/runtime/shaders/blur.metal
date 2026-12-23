@@ -7,19 +7,22 @@
 struct BL {
     float4 proj; float4 prev[4];    // as in MO
     uint2 size; uint tile, camera;  // camera 0: only what moves by itself, not what the turning camera moves
-    float open, most; float2 pad;   // part of the frame's motion that is seen; longest blur in pixels
+    float open, most;               // part of the frame's motion that is seen; longest blur in pixels
+    uint held, pad;                 // 1: geo tells the weapon in the player's hands
 };
 kernel void blur_prep(texture2d<float, access::read> motion [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
-                      constant BL &k [[buffer(0)]], uint2 p [[thread_position_in_grid]])
+                      texture2d<uint, access::read> geo [[texture(2)]], constant BL &k [[buffer(0)]], uint2 p [[thread_position_in_grid]])
 {
-    float4 m = motion.read(p * uint2(motion.get_width(), motion.get_height()) / k.size);     // smaller, if MetalFX has scaled the scene up
+    const uint2 from = p * uint2(motion.get_width(), motion.get_height()) / k.size;          // smaller, if MetalFX has scaled the scene up
+    float4 m = motion.read(from);
     float2 v = m.xy;
-    if (k.camera == 0u) {
+    // The weapon and the arms go with the camera: what they move on the screen is their own motion, such as reloading, also while the player turns.
+    if (k.camera == 0u && !(k.held != 0u && geo_held(geo.read(from).xy))) {
         float4 h = float4(geo_pos(float2(p), m.z, k), 1.0f);
         float3 q = float3(dot(k.prev[0], h), dot(k.prev[1], h), dot(k.prev[3], h));
         float2 own = v;
         if (q.z > 1e-6f) own -= float2(p) / float2(k.size) - float2(q.x / q.z * 0.5f + 0.5f, 0.5f - q.y / q.z * 0.5f);
-        // What the camera follows stays sharp, as it does for the eye; so does the weapon in the player's hands.
+        // What the camera follows stays sharp, as it does for the eye.
         if (dot(own, own) < dot(v, v)) v = own;
     }
     if (any(abs(v) > 0.4f)) v = 0.0f;                                    // a cut, or something that was put elsewhere
