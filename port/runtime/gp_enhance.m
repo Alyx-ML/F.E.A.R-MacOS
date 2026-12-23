@@ -1025,7 +1025,7 @@ static void smooth_mask(id<MTL4ComputeCommandEncoder> ce, kept_mask *m, const do
 
 /* Where the flashlight is, from the eye: in the left hand. From right beside the eye, its shadows would hide behind what casts them. A wall
    beside the player may be nearer than the hand: TORCH_NEAR lets the light through what is that close to it. */
-static const double torch_offset[3] = { -30, -38, 4 };
+static const double torch_offset[3] = { -32, 0, 4 }, torch_down = 55;      /* down in the world, wherever the eye looks */
 static id<MTL4ArgumentTable> ttable;                       /* surfaces with holes in the light of the flashlight */
 static void begin_casters(id<MTL4RenderCommandEncoder> enc, uint32_t res, bool clip)
 {
@@ -1253,12 +1253,14 @@ static bool torch_light(void)
     for (int i = 0; i < 3; i++) at[i] = c.r[i][0] * p[0] + c.r[i][1] * p[1] + c.r[i][2] * p[2] + c.t[i];
     if (at[0] * at[0] + at[1] * at[1] + at[2] * at[2] > IN_HANDS * IN_HANDS) return false;
     torch.seen = frame_number;
+    if (!world_update()) return false;
     if (torch.ready) return true;
     if (!torch.n) return false;                            /* just switched on: the surfaces are kept from the next frame on */
     const typeof(light) game = light;
     light_reset();
     light.casters = torch.casters; light.n = torch.n; light.torch = true; light.directional = false; light.cam = c; light.range = 1.0 / inv;
-    for (int i = 0; i < 3; i++) light.light[i] = at[i] + torch_offset[i];
+    const double up = sqrt(world.c.r[0][1] * world.c.r[0][1] + world.c.r[1][1] * world.c.r[1][1] + world.c.r[2][1] * world.c.r[2][1]);
+    for (int i = 0; i < 3; i++) light.light[i] = at[i] + torch_offset[i] - torch_down * world.c.r[i][1] / up;
     torch.ready = light_resolve();
     light = game;
     if (torch.ready) ran[RAN_TORCH]++;
@@ -1417,7 +1419,7 @@ static void ambient_occlusion(id<MTL4ComputeCommandEncoder> ce, const camera *ca
         .radius = 110.0f, .nbias = (1.0f / p0) / (float)w * sqrtf(2.0f), .mipb = log2f(p5 * (float)h * 0.5f) - 4.0f,
         .islope = 0.25f, .bft = 0.5f, .bfb = 0.0f, .dsens = 128.0f, .nsens = 6.0f, .cpow = contact[gp_enh.ao],
         .mips = (uint32_t)packed.mipmapLevelCount, .da = (float)c.a, .db = (float)c.b, .px = 1.0f / (float)w, .py = 1.0f / (float)h };
-    float mac = (1.0f / p5) * 0.2f * 2.0f;
+    float mac = (1.0f / p5) * 0.5f * 2.0f;                   /* a meter at two meters from the eye: from the floor to the top of a table */
     k.maxc = mac / sqrtf(mac * mac + 1.0f);
     uint32_t x = 0x2545F491u + (frame_number & 63) * 0x9E3779B9u;         /* other noise in each frame: ao_accum takes the mean */
     x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;

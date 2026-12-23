@@ -56,7 +56,7 @@ static float4 edges_of(float z, float l, float r, float t, float b) {
 #define CT_RAYS 16u
 #define CT_GOLDEN 2.3999632297286533
 // contact occlusion: the occluders nearer than CT_NEAR x the sampling radius (their occlusion gets the power cpow too)
-#define CT_NEAR 0.25
+#define CT_NEAR 0.15
 static uint ct_seed(uint2 p) { uint2 q = p * uint2(1719413u * 929u, 140473u * 2467u * 11u); return q.x ^ q.y; }
 static uint ct_hash(uint n) { return n * (n ^ (n >> 15u)); }
 static uint2 ct_hash2(uint2 n) { return n * (n ^ (n >> 15u)); }

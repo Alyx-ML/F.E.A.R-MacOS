@@ -635,7 +635,8 @@ fragment float4 settle_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d
         c = max(mix(c, held, smoothstep(0.04f, 0.15f, own)), before);
     }
     // open surfaces keep all of the light: only corners, gaps and what lies on the floor get darker
-    if ((k.on & 1u) && !geo_held(g)) c = before + (c - before) * pow(mix(1.0f, saturate(visibility.read(p).x / 0.85f), k.shade), 1.0f / 2.2f);
+    const float open = saturate(visibility.read(p).x / 0.85f);
+    if ((k.on & 1u) && !geo_held(g)) c = before + (c - before) * pow(mix(1.0f, open * open, k.shade), 1.0f / 2.2f);
     return float4(c, dst.a);
 }
 
