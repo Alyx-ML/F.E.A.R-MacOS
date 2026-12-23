@@ -380,29 +380,10 @@ static void weave(const uint8_t *color, uint32_t x, uint32_t y, float s[2])
     const bool over = (x / THREAD + y / THREAD) & 1;
     s[0] += cloth * (over ? 0.24f : 0.08f) * u; s[1] += cloth * (over ? 0.08f : 0.24f) * v;
 }
-/* The pores of the skin, in the slopes at pixel x, y: a small dent somewhere in each cell. c: the color there. */
-static float skin_here(const float c[3])
-{
-    const float top = fmaxf(c[0], fmaxf(c[1], c[2])), low = fminf(c[0], fminf(c[1], c[2])), gray = (top - low) / fmaxf(top, 1.0f);
-    return fminf(fmaxf((top - 45.0f) / 45.0f, 0), 1) * fminf(fmaxf((gray - 0.08f) / 0.1f, 0), 1) * fminf(fmaxf((0.7f - gray) / 0.15f, 0), 1) * (c[0] >= c[1] && c[1] >= 0.85f * c[2] ? 1.0f : 0.0f);
-}
-static void pores(uint32_t x, uint32_t y, float strength, float s[2])
-{
-    enum { CELL = 6 };
-    const int cx = (int)(x / CELL), cy = (int)(y / CELL);
-    for (int j = cy - 1; j <= cy + 1; j++) for (int i = cx - 1; i <= cx + 1; i++) {
-        uint32_t h = (uint32_t)i * 73856093u ^ (uint32_t)j * 19349663u;
-        h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
-        const float dx = (float)x + 0.5f - ((float)i + (float)(h & 255) / 255.0f) * CELL, dy = (float)y + 0.5f - ((float)j + (float)(h >> 8 & 255) / 255.0f) * CELL;
-        const float size = 1.1f + (float)(h >> 16 & 255) / 255.0f, g = strength * expf(-(dx * dx + dy * dy) / (size * size));
-        s[0] -= g * dx / size; s[1] -= g * dy / size;
-    }
-}
 /* whose: SURFACE_GUN and SURFACE_ARMS, seen from close by, get more of the network's relief; color: as large as `made` */
 static id<MTLTexture> texture_from(relief made, relief own, int whose, const uint8_t *color)
 {
     uint32_t w = own.p && own.w > made.w ? own.w : made.w, h = own.p && own.h > made.h ? own.h : made.h;
-    if (whose == SURFACE_PERSON) while (w < 1024 && h < 1024) { w *= 2; h *= 2; }          /* room for the pores */
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:YES];
     d.storageMode = MTLStorageModeShared; d.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> t = [gp_mtl newTextureWithDescriptor:d];
@@ -411,18 +392,13 @@ static id<MTLTexture> texture_from(relief made, relief own, int whose, const uin
     double mean[2] = {0};                                  /* the network may see the whole surface as slightly tilted */
     for (size_t i = 0; i < (size_t)made.w * made.h; i++) for (int k = 0; k < 2; k++) mean[k] += made.p[2 * i + (size_t)k];
     for (int k = 0; k < 2; k++) mean[k] = mean[k] / ((double)made.w * made.h) / 127.5 - 1.0;
-    const float strength = !own.p ? 1.0f : whose == SURFACE_GUN || whose == SURFACE_ARMS ? 0.7f : whose == SURFACE_PERSON ? 0.2f : 0.4f;
+    const float strength = !own.p ? 1.0f : whose == SURFACE_GUN || whose == SURFACE_ARMS ? 0.7f : whose == SURFACE_PERSON ? 0.3f : 0.4f;
     for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
         float a[2], b[2] = {0};
         slope(&made, ((float)x + 0.5f) / (float)w, ((float)y + 0.5f) / (float)h, a);
         if (own.p) slope(&own, ((float)x + 0.5f) / (float)w, ((float)y + 0.5f) / (float)h, b);
         for (int k = 0; k < 2; k++) b[k] += strength * (a[k] - (float)mean[k]);
         if (whose == SURFACE_ARMS && w == made.w && h == made.h) weave(color + 4 * ((size_t)y * w + x), x, y, b);
-        if (whose == SURFACE_PERSON) {
-            const uint8_t *q = color + 4 * ((size_t)(y * made.h / h) * made.w + x * made.w / w);
-            const float here = skin_here((const float[3]){ q[0], q[1], q[2] });
-            if (here > 0) pores(x, y, 0.3f * here, b);
-        }
         const float z = 1.0f / sqrtf(1.0f + b[0] * b[0] + b[1] * b[1]);
         uint8_t *q = p + 4 * ((size_t)y * w + x);
         q[0] = (uint8_t)((b[0] * z + 1.0f) * 127.5f + 0.5f); q[1] = (uint8_t)((b[1] * z + 1.0f) * 127.5f + 0.5f); q[2] = (uint8_t)((z + 1.0f) * 127.5f + 0.5f); q[3] = 255;

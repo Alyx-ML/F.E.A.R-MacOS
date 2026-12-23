@@ -121,6 +121,7 @@ bool gp_module_load(gp_module *m, gp_thread *t)
         gp_log("init %s (DllMain 0x%08x)", m->name, m->entry);
         ok = dll_main(m, t, 1 /* DLL_PROCESS_ATTACH */);
         if (!ok) m->loads = 0;
+        else gp_detection_done(m, t);
     }
     pthread_mutex_unlock(&loader_lock);
     return ok;

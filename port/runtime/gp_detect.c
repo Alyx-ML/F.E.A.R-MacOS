@@ -5,8 +5,11 @@
    counts 0 MB.
    The tables are looked up by name. With the names changed in GameClient.dll the detection finds nothing to change, the
    resolution is the player's, and the settings need no memory: there is nothing to warn about. A missing field counts as 0.
+   Where the game has no measurement yet, on the first start and whenever the pages Performance and Display open, it shows a box,
+   "Detecting System Performance", and measures. The object that keeps the result is told that this was done.
    The row "Auto-detect" is taken out of the Performance page after the game has built the page. */
 #include "gp_api.h"
+#include <ctype.h>
 #include <string.h>
 #include <strings.h>
 
@@ -19,7 +22,9 @@ static gaddr find_string(const gp_module *m, const char *s)
 {
     const char *image = (const char *)G(m->base), *p = image;
     const size_t n = strlen(s) + 1;
-    while ((p = memmem(p + 1, m->size - (size_t)(p + 1 - image), s, n))) if (!p[-1]) return m->base + (gaddr)(p - image);
+    /* the start of a string: after the end of another, or at a multiple of 4 after a number; not the end of a longer name */
+    while ((p = memmem(p + 1, m->size - (size_t)(p + 1 - image), s, n)))
+        if (!p[-1] || (!((p - image) & 3) && !isalnum((unsigned char)p[-1]) && p[-1] != '_')) return m->base + (gaddr)(p - image);
     return 0;
 }
 
@@ -80,6 +85,50 @@ static bool hide_row(gp_module *m)
     return true;
 }
 
+static gaddr detector;                                     /* the function that returns the object with the measurements */
+static uint8_t measured_at;                                /* offset of how much it has measured in there; 2: everything */
+
+/* The pages have, before the box:
+     call detector; cmp [eax+measured_at],1 or 2; jge or je past it; mov ecx,screen; push 0; push name; call show
+   The first start has the box in a function of its own, called once:  call function; mov byte [first],0  */
+static bool skip_box(gp_module *m)
+{
+    const uint8_t *image = G(m->base);
+    detector = 0;
+    for (int first = 0; first < 2; first++) {
+        const gaddr name = find_string(m, first ? "PerformanceMessage_FirstTimeAutoDetect" : "PerformanceMessage_DetectVideoMemory");
+        if (!name) return false;
+        uint8_t push[5] = { 0x68 };
+        memcpy(push + 1, &name, 4);
+        const uint8_t *at = memmem(image, m->size, push, 5);
+        if (!at) return false;
+        const int64_t o = at - image;
+        if (!first) {
+            if (o < 32 || at[-19] != 0xe8 || at[-14] != 0x83 || at[-13] != 0x78 || at[-11] != 1 || at[-10] != 0x7d) return false;
+            int32_t to; memcpy(&to, at - 18, 4);
+            const int64_t f = o - 14 + to;
+            if (f < 0 || f >= m->size) return false;
+            measured_at = at[-12]; detector = m->base + (gaddr)f;
+            continue;
+        }
+        for (int64_t i = 0; i + 12 <= m->size; i++) {
+            int32_t to; memcpy(&to, image + i + 1, 4);
+            if (image[i] != 0xe8 || image[i + 5] != 0xc6 || image[i + 6] != 0x05 || image[i + 11] || i + 5 + to > o || i + 5 + to < o - 0x60) continue;
+            uint32_t flag; memcpy(&flag, image + i + 7, 4);
+            if (flag < m->base || flag - m->base >= m->size || *(uint8_t *)G(flag) != 1) continue;
+            *(uint8_t *)G(flag) = 0;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+void gp_detection_done(gp_module *m, gp_thread *t)
+{
+    if (!detector || strcasecmp(m->name, "GameClient.dll")) return;
+    wr32(gp_call_guest(t, detector, 0, NULL) + measured_at, 2);
+}
+
 void gp_no_detection(gp_module *m)
 {
     if (strcasecmp(m->name, "GameClient.dll")) return;
@@ -94,5 +143,6 @@ void gp_no_detection(gp_module *m)
         while ((a = find_string(m, names[i]))) { *(char *)G(a) = '~'; found++; }
         if (!found) gp_log("%s has no %s: the game may change the detail settings by itself or warn about them", m->name, names[i]);
     }
+    if (!skip_box(m)) gp_log("%s: the box \"Detecting System Performance\" was not found: it may still show", m->name);
     if (!hide_row(m)) gp_log("%s: the row \"Auto-detect\" was not found and stays; it changes nothing", m->name);
 }

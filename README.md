@@ -114,7 +114,8 @@ catch the light in their own way. How shiny a surface is comes from the game's o
 game's material files. Walls, floors and objects also get finer relief, which a small neural network makes from the game's
 textures on your Mac. This happens while you play, so the relief appears bit by bit the first time you visit a place; it is
 then kept in `~/Library/Caches/FEAR Native`. Glass, screens and paper keep the game's own relief.
-Faces and hands get pores and a natural sheen, light softens as it goes through the skin, and eyes have a small wet glint.
+Faces, arms and hands get fine pores and a natural sheen, the edge of a shadow turns warm where light goes through the skin, and
+eyes that a lamp reaches have a small wet glint.
 
 The weapon in your hands and your sleeves and gloves get more: finer relief, a weave in the cloth, and worn edges and bare steel
 that shine where polymer and rubber stay matte. With Ambient Occlusion on, the gaps between hand, weapon and sleeve are darker;
@@ -165,7 +166,8 @@ While the larger network is still drawing, a frame takes about 0.8 milliseconds 
 use at most an eighth of the memory that macOS gives to graphics; textures beyond that stay as they are.
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
-**Auto-detect** is gone from the Performance page, and so are the warnings about too little video memory.
+**Auto-detect** is gone from the Performance page, and so are the box "Detecting System Performance" and the warnings about too
+little video memory.
 
 ## Supported
 
