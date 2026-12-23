@@ -12,7 +12,7 @@ struct BL {
 kernel void blur_prep(texture2d<float, access::read> motion [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
                       constant BL &k [[buffer(0)]], uint2 p [[thread_position_in_grid]])
 {
-    float4 m = motion.read(p);
+    float4 m = motion.read(p * uint2(motion.get_width(), motion.get_height()) / k.size);     // smaller, if MetalFX has scaled the scene up
     float2 v = m.xy;
     if (k.camera == 0u) {
         float4 h = float4(geo_pos(float2(p), m.z, k), 1.0f);

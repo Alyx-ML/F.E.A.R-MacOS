@@ -577,7 +577,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         sm_vs_misc vm = {0};
         vm.pos_fixup[0] = 1.0f / ((float)vp.w * kx);                   /* D3D9 pixel centres: +0.5 px right, */
         vm.pos_fixup[1] = -1.0f / ((float)vp.h * ky);                        /* +0.5 px down */
-        if (D.jitter != 0 && D.rt[0] == D.backbuffer && dsr && D.rs[7]) { vm.pos_fixup[0] *= 1.0f + 2.0f * D.jitter; vm.pos_fixup[1] *= 1.0f + 2.0f * D.jitter; }
+        if (D.rt[0] == D.backbuffer && dsr && D.rs[7]) { vm.pos_fixup[0] *= 1.0f + 2.0f * D.jitter[0]; vm.pos_fixup[1] *= 1.0f + 2.0f * D.jitter[1]; }
         for (int i = 0; i < 6; i++) memcpy(vm.clip_planes[i], D.clip_planes[i], 16);
         mover.constants = gp_transient(D.vs_const, sizeof D.vs_const, 256, NULL);
         mover.misc = gp_transient(&vm, sizeof vm, 256, NULL);
@@ -602,7 +602,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
             pm.fog_color[0] = ((fc >> 16) & 255) / 255.0f; pm.fog_color[1] = ((fc >> 8) & 255) / 255.0f; pm.fog_color[2] = (fc & 255) / 255.0f; pm.fog_color[3] = 1;
         }
         for (int s = 0; s < 16; s++) memcpy(&pm.lod_bias[s], &D.ss[s][8], 4);
-        if (scaled) for (int s = 0; s < 16; s++) pm.lod_bias[s] += D.mip_bias;
+        if (D.mip_bias != 0 && D.rt[0] == D.backbuffer) for (int s = 0; s < 16; s++) pm.lod_bias[s] += D.mip_bias;
         pm.spec_power = D.material_power; pm.soft = soft;
         for (int s = 0; s < 8; s++) for (int k = 0; k < 4; k++) memcpy(&pm.bumpenv[s][k], &D.tss[s][7 + k], 4);
         [ftable setAddress:gp_transient(D.ps_const, sizeof D.ps_const, 256, NULL) atIndex:0];
@@ -673,6 +673,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         for (int s = 0; s < 16; s++) if (stream_used & (1u << s)) { mover.addr[s] = streams[s].addr; mover.stride[s] = streams[s].stride; }
         also_mover = true;
     }
+    if (gp_upscale_counter()) gp_upscale_drawn(gp_enh_opaque_texture());
     trace_draw(decl, streams);
     gp_debug_trace("draw");
     D.pass_draws++;

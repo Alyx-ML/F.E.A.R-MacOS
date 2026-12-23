@@ -85,7 +85,7 @@ your player profile.
 | HDR Test Image | Off, On | Off | With HDR on, shows a test image for the two settings above. |
 | Indirect Light | Off, Low, Medium, Maximum | Medium | Lit surfaces softly light what is around them, in their own color. |
 | Reduced Color Banding | Off, On | On | 16 bits per color and dithering, for smooth gradients in fog, smoke and dark rooms. |
-| MetalFX Upscaling | Off, Performance (50%), Balanced (59%), Quality (67%), Full Size | Off | Draws the 3D picture smaller and scales it up; menus and the HUD keep the full resolution. All settings also scale the finished picture to the window, and Full Size does only that. |
+| MetalFX Upscaling | Off, Performance (50%), Balanced (59%), Quality (67%), Full Size | Off | Draws the 3D picture smaller and scales it up; menus and the HUD keep the full resolution. All settings also scale the finished picture to the window, and Full Size does only that. See MetalFX Temporal below. |
 | Screen-Space Reflections | Off, Low, Medium, Maximum | Medium | Polished floors, metal and glass mirror what is on the screen, using the game's own specular maps. |
 | Tone Mapping | Original, GT7 | GT7 | GT7 keeps detail and color in bright lights that the original clips to white. |
 
@@ -99,6 +99,15 @@ under a lamp and dark in the shadow. It needs Contact-Hardening Shadows (PCSS) t
 **Flashlight Shadows** are off by default, because the original game has none. Switch them on in the launcher, and people,
 walls and objects throw moving shadows in the light of your flashlight. They need Contact-Hardening Shadows (PCSS) too.
 
+**Gunfire Light** is off by default as well. In the original game the light of a shot ends after a few meters. Switch it on in the
+launcher, and shots and other flashes light up what is around them about three times as far, with moving shadows. It needs
+Contact-Hardening Shadows (PCSS). The port tells gunfire from lamps by how the light flickers, so a flickering lamp or a passing
+vehicle can now and then light its surroundings for a moment.
+
+**MetalFX Temporal** combines several frames into one, so that fences, blinds and thin edges look cleaner. In the
+launcher, *When Upscaling* (the default) uses it whenever MetalFX Upscaling draws the picture smaller, *Always* also uses it at full
+resolution in place of SMAA, and *Off* never uses it. It costs more than plain MetalFX, see below.
+
 **Realistic Materials** are off by default too, because they change the original look. Switch them on in the launcher, and the
 lamps light every surface by the rules of physically based rendering (PBR): bare metal, paint, concrete, tiles and skin each
 catch the light in their own way. How shiny a surface is comes from the game's own textures, and what it is made of from the
@@ -109,8 +118,9 @@ then kept in `~/Library/Caches/FEAR Native`. Glass, screens, paper and people ke
 **Sharper Textures** are off by default. Switch them on in the launcher, and neural networks made for the textures of old games
 redraw those of the walls, floors, objects and people at twice their size, with more detail and without the stains and blocks of
 their compression. They run on your Mac's Neural Engine while you play, in two rounds: the first time you visit a place, its textures
-get sharper within a minute or two, about one per second. Then a larger network draws finer detail and more contrast into the walls, floors and
-objects, one texture every 3 to 50 seconds. Both rounds are kept in `~/Library/Caches/FEAR Native`, and what is left when you quit
+get sharper within a minute or two, about one per second. Then a larger network draws finer detail and more contrast into the walls, floors,
+objects, uniforms and gear, one texture every 3 to 50 seconds; faces and other skin stay as the first network drew them, because
+the larger one makes skin blotchy. Both rounds begin with what fills most of the screen. Both rounds are kept in `~/Library/Caches/FEAR Native`, and what is left when you quit
 goes on the next time you are there. macOS first prepares the larger network, once, which takes two to three minutes in the background. You notice the difference most up close.
 Effects, menus and the HUD stay as they are.
 
@@ -135,6 +145,10 @@ Volumetric Light was added later and takes about a quarter of a millisecond more
 left out for lights as large as a landscape, such as the sun. Flashlight Shadows take about half a millisecond while the
 flashlight is on, and the light on smoke about a tenth or less while there is smoke (both measured in Docks).
 Motion Blur takes about 0.4 milliseconds for moving objects and 0.6 with the camera (Docks, all on Medium).
+Gunfire Light took about 2.5 milliseconds more while firing in Docks, everything a shot adds included, such as smoke and sparks.
+MetalFX Temporal takes about 5 milliseconds at 1920x1080 and more on larger screens. In Bishop Rescue with everything on Maximum,
+a frame took 13.4 milliseconds at full resolution with SMAA, 9.4 with MetalFX Performance and Temporal, and 5.2 with MetalFX
+Performance alone; if you need every frame, set MetalFX Temporal to Off.
 Realistic Materials take up to about 0.3 milliseconds (Docks and Bishop Rescue), and about 180 megabytes of memory in Docks.
 Sharper Textures take about 0.2 milliseconds and 200 megabytes of memory in Docks; they are compressed to ASTC 4x4.
 While the larger network is still drawing, a frame takes about 0.8 milliseconds more (Bishop Rescue, 7.1 instead of 6.2). They
@@ -161,6 +175,8 @@ The game's own automatic detection is switched off: it took every Mac for a slow
 - Separate button for Activate (doors, items) is not mapped on the controller.
 - Not tested on a Mac without Xcode; tested on one Mac only.
 - MetalFX and HDR have had little checking on real displays.
+- Gunfire Light has been checked with the submachine gun and bullet impacts, not yet with explosions or enemy fire.
+- MetalFX Temporal can leave faint trails behind things that move quickly.
 - The beam of the flashlight shows shadows only while Flashlight Shadows are on.
 - Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion,
   screen-space reflections, indirect light or volumetric light.

@@ -15,6 +15,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
+constexpr sampler s_bloom(filter::linear, address::clamp_to_edge);
 constexpr sampler s_near(filter::nearest, address::clamp_to_edge);
 constexpr sampler s_cmp(filter::linear, address::clamp_to_edge, compare_func::less_equal);
 
@@ -85,7 +86,8 @@ struct PC {
     uint blockers, taps; float texel, limit;   // samples; 1 / map size; largest penumbra (point: of the distance)
     float4 unit;                    // directional: 1 / length of the rows of m (world units per u, v, depth)
     uint2 last;                     // the last cell of pcss_search
-    float shift; uint contact;      // SMAA T2x: the scene is drawn this many pixels further right and down; 1: contact shadows
+    float2 shift;                   // SMAA T2x, temporal MetalFX: the scene is drawn this many pixels further right and down
+    uint contact, pad0, pad1, pad2; // 1: contact shadows
 };
 static float3 to_light(float3 v, constant PC &k)
 {
@@ -576,12 +578,58 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
     return float4(encode(c), dst.a);
 }
 
+// ------------------------------------------------------------------------------------------------ the light of gunfire
+// What a shot or an explosion adds beyond the game's own light, which ends at light.w. The game adds lights without decoding them.
+struct FL { float4 proj; uint2 size; float2 shift; float4 light, color; };     // color.w: how far it reaches here
+fragment float4 flash_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> mask [[texture(0)]], texture2d<uint, access::read> geo [[texture(1)]],
+                         texture2d<float, access::read> color [[texture(2)]], constant FL &k [[buffer(0)]])
+{
+    uint2 p = uint2(in.pos.xy);
+    uint2 g = geo.read(p).xy;
+    if (g.y == 0u) return dst;
+    float3 l = k.light.xyz - geo_pos(float2(p) - k.shift, geo_z(g), k);
+    float d = length(l), near = d / k.light.w, far = saturate(1.0f - (d * d) / (k.color.w * k.color.w));
+    float facing = dot(geo_normal(g), l) / max(d, 1e-3f);
+    if (far <= 0.0f || facing <= 0.0f) return dst;
+    float fall = 0.9f * far * far / (1.0f + near * near) * smoothstep(0.2f, 1.0f, near);
+    return float4(dst.rgb + color.read(p).rgb * k.color.rgb * (fall * facing * mask.read(p).x), dst.a);
+}
+
+// ------------------------------------------------------------------------------------------------ temporal MetalFX
+// motion: from a pixel to its place in the last frame, 0..1; depth: 0 far away; mask: 1 where the last frames say nothing. Smoke, fire
+// and sparks do not move with a surface: where what they add to the scene changes, the scaler is to trust the new frame.
+kernel void scaler_prep(texture2d<float, access::read> motion [[texture(0)]], texture2d<float, access::read> now [[texture(1)]], texture2d<float, access::read> before [[texture(2)]],
+                        texture2d<float> last [[texture(3)]], texture2d<float, access::write> added [[texture(4)]], texture2d<float, access::write> out [[texture(5)]],
+                        texture2d<float, access::write> depth [[texture(6)]], texture2d<float, access::write> mask [[texture(7)]],
+                        constant uint4 &k [[buffer(0)]], uint2 p [[thread_position_in_grid]])
+{
+    float4 m = motion.read(p);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {                // an edge moves with the surface in front
+        float4 n = motion.read(uint2(clamp(int2(p) + int2(x, y), int2(0), int2(k.xy) - 1)));
+        if (n.z < m.z) m = n;
+    }
+    float2 v = -m.xy;
+    float trust = 0.0f;
+    if (any(abs(v) > 1.0f) || m.w <= 0.0f) { v = 0.0f; trust = 1.0f; }
+    if (k.z != 0u) {
+        const float3 w = float3(0.299f, 0.587f, 0.114f);
+        float a = dot(clamp(now.read(p).rgb, 0.0f, 4.0f), w), b = dot(clamp(before.read(p).rgb, 0.0f, 4.0f), w), more = a - b;
+        added.write(float4(more), p);
+        if (k.w != 0u && m.z > 90.0f) {                                          // not the weapon, which is drawn after them
+            float was = last.sample(s_bloom, (float2(p) + 0.5f) / float2(k.xy) + v).x;
+            trust = max(trust, 0.9f * saturate(4.0f * (abs(more - was) / (max(a, b) + 0.1f) - 0.08f)));
+        }
+    }
+    out.write(float4(v, 0.0f, 0.0f), p);
+    depth.write(float4(1.0f / max(m.z, 1.0f)), p);
+    mask.write(float4(trust), p);
+}
+
 // ------------------------------------------------------------------------------------------------ dual Kawase bloom
 // M. Bjorge, "Bandwidth-Efficient Rendering" (SIGGRAPH 2015): a chain of half-size passes down with 5 bilinear samples
 // each, then up again with 8. The first pass keeps what is brighter than the threshold, with weights that stop single
 // bright pixels from flickering (B. Karis).
 struct BP { float2 texel, step; float threshold, knee, scale, pad; };    // 1 / size of the output; sample distance
-constexpr sampler s_bloom(filter::linear, address::clamp_to_edge);
 static float3 bright(texture2d<float> t, float2 uv)
 {
     float3 c = t.sample(s_bloom, uv).rgb;

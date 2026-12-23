@@ -257,6 +257,17 @@ static void read_archive(NSString *path, NSMutableDictionary<NSString *, NSNumbe
     }
     close(fd);
 }
+/* the color textures of people: faces and hands, or their clothes and gear */
+static int kind_of(NSString *c)
+{
+    if (![c hasPrefix:@"chars\\"]) return SURFACE_THING;
+    NSString *name = c.lastPathComponent;
+    for (NSString *part in [c componentsSeparatedByString:@"\\"]) name = part;
+    for (NSString *helmet in @[@"heavyarmorhead", @"player_head"]) if ([name hasPrefix:helmet]) return SURFACE_THING;
+    if ([name hasPrefix:@"deadhostage_"]) return SURFACE_CLOTHED;
+    for (NSString *skin in @[@"head", @"face", @"hand", @"hair", @"alma", @"driver", @"jackowski", @"scientist_d", @"spectral"]) if ([name containsString:skin]) return SURFACE_PERSON;
+    return SURFACE_CLOTHED;
+}
 static void read_types(void)
 {
     static bool done;
@@ -271,7 +282,7 @@ static void read_types(void)
         for (NSString *f in [[fm contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)])
             if ([f.pathExtension caseInsensitiveCompare:@"Arch00"] == NSOrderedSame) read_archive([dir stringByAppendingPathComponent:f], materials, textures, named);
     colors = calloc(named.count + 1, sizeof *colors);
-    for (NSString *c in named) if (textures[c]) colors[ncolors++] = (struct color_of){ [textures[c] unsignedLongLongValue], [c hasPrefix:@"chars\\"] ? SURFACE_PERSON : SURFACE_THING };
+    for (NSString *c in named) if (textures[c]) colors[ncolors++] = (struct color_of){ [textures[c] unsignedLongLongValue], kind_of(c) };
     qsort(colors, ncolors, sizeof *colors, by_color);
     size_t kept = 0;                                       /* the same picture twice: once, of a person if one of them is */
     for (size_t i = 0; i < ncolors; i++) if (!kept || colors[kept - 1].hash != colors[i].hash) colors[kept++] = colors[i];

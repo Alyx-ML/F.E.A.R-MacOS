@@ -182,6 +182,60 @@ void gp_present_scale_scene(id<MTL4CommandBuffer> cmd, id<MTLTexture> src, id<MT
     draw_image(cmd, upscale(cmd, &for_scene, src, dst.width, dst.height, hdr), dst, dst.width, dst.height, hdr ? ENCODE : COPY, 1, 0);
 }
 
+bool gp_present_can_combine(void)
+{
+    static int can = -1;
+    if (can < 0 && gp_mtl) can = [MTLFXTemporalScalerDescriptor supportsMetal4FX:gp_mtl];       /* the options are read before there is a device */
+    return can > 0;
+}
+void gp_present_combine_scene(id<MTL4CommandBuffer> cmd, id<MTLTexture> src, id<MTLTexture> dst, id<MTLTexture> motion, id<MTLTexture> depth, id<MTLTexture> mask,
+                              const float jitter[2], bool first)
+{
+    static id<MTL4FXTemporalScaler> scaler;
+    static id<MTLTexture> color, combined;                     /* in linear light */
+    if (!scaler || scaler.inputWidth != src.width || scaler.inputHeight != src.height || scaler.outputWidth != dst.width || scaler.outputHeight != dst.height) {
+        NSError *e = nil;
+        if (!compiler) compiler = [gp_mtl newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e];
+        if (!compiler) gp_fatal("Metal compiler for MetalFX failed: %s", e.localizedDescription.UTF8String);
+        MTLFXTemporalScalerDescriptor *d = [MTLFXTemporalScalerDescriptor new];
+        d.colorTextureFormat = d.outputTextureFormat = MTLPixelFormatRGBA16Float;
+        d.depthTextureFormat = depth.pixelFormat; d.motionTextureFormat = motion.pixelFormat;
+        d.reactiveMaskTextureEnabled = YES; d.reactiveMaskTextureFormat = mask.pixelFormat;
+        d.inputWidth = src.width; d.inputHeight = src.height; d.outputWidth = dst.width; d.outputHeight = dst.height;
+        static id<MTL4FXTemporalScaler> old[8];                /* frames on their way still use it */
+        static int at;
+        old[at++ % 8] = scaler;
+        scaler = [d newTemporalScalerWithDevice:gp_mtl compiler:compiler];
+        if (!scaler) gp_fatal("MetalFX temporal scaler %lux%lu -> %lux%lu is not supported", (unsigned long)src.width, (unsigned long)src.height, (unsigned long)dst.width, (unsigned long)dst.height);
+        if (color) gp_d3d9_release_texture_later(color);
+        if (combined) gp_d3d9_release_texture_later(combined);
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:src.width height:src.height mipmapped:NO];
+        td.usage = scaler.colorTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        td.storageMode = MTLStorageModePrivate;
+        color = [gp_mtl newTextureWithDescriptor:td];
+        td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:dst.width height:dst.height mipmapped:NO];
+        td.usage = scaler.outputTextureUsage | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModePrivate;
+        combined = [gp_mtl newTextureWithDescriptor:td];
+        if (!color || !combined) gp_fatal("cannot create the MetalFX textures");
+        gp_residency_add(color); gp_residency_add(combined);
+        gp_log("MetalFX: the last frames are combined, %lux%lu to %lux%lu", (unsigned long)src.width, (unsigned long)src.height, (unsigned long)dst.width, (unsigned long)dst.height);
+        first = true;
+    }
+    draw_image(cmd, src, color, src.width, src.height, DECODE, 1, 0);
+    id<MTL4ComputeCommandEncoder> before = [cmd computeCommandEncoder];    /* the scaler must see the finished images */
+    GP_SYNC_BARRIER(before);
+    [before endEncoding];
+    scaler.colorTexture = color; scaler.depthTexture = depth; scaler.motionTexture = motion; scaler.reactiveMaskTexture = mask; scaler.outputTexture = combined;
+    scaler.inputContentWidth = src.width; scaler.inputContentHeight = src.height;
+    scaler.jitterOffsetX = jitter[0]; scaler.jitterOffsetY = jitter[1];
+    scaler.motionVectorScaleX = (float)src.width; scaler.motionVectorScaleY = (float)src.height;
+    scaler.depthReversed = YES;
+    scaler.reset = first;
+    [scaler encodeToCommandBuffer:cmd];
+    draw_image(cmd, combined, dst, dst.width, dst.height, ENCODE, 1, 0);
+}
+
 uint32_t gp_present_width, gp_present_height;                                    /* the game's image, for the pointer */
 void gp_present_encode(id<MTL4CommandBuffer> cmd, id<MTLTexture> bb, id<CAMetalDrawable> drawable)
 {

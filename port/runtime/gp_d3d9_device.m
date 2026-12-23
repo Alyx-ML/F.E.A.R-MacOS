@@ -241,6 +241,8 @@ void gp_d3d9_begin_pass(bool clear_color, uint32_t color, bool clear_depth, floa
         if (!h || dh < h) h = dh;
     }
     if (!w) gp_fatal("render pass without render targets");
+    rp.visibilityResultBuffer = gp_upscale_counter();
+    rp.visibilityResultType = MTLVisibilityResultTypeAccumulate;
     rp.renderTargetWidth = w; rp.renderTargetHeight = h;
     D.pass_w = w; D.pass_h = h;
     D.enc = [D.cmd renderCommandEncoderWithDescriptor:rp];

@@ -1,8 +1,8 @@
 /* Mac graphics enhancements: GT7 tone mapping, HDR (EDR) output and its calibration, PCSS soft shadows, CORTAO ambient
    occlusion, screen-space reflections, indirect light, volumetric light, soft smoke, motion blur, SMAA, bloom, less color banding, MetalFX
-   upscaling. Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's
-   profile keeps; the launcher has the switches for contact shadows, volumetric light, flashlight shadows,
-   physically based light ("Realistic Materials"), sharper textures and motion blur. */
+   upscaling, light of gunfire. Chosen in the game's own options menu (tools/options.py), which sets them as console variables that the player's
+   profile keeps; the launcher has the switches for contact shadows, volumetric light, flashlight shadows, the light
+   of gunfire, temporal MetalFX, physically based light ("Realistic Materials"), sharper textures and motion blur. */
 #ifndef GP_ENHANCE_H
 #define GP_ENHANCE_H
 #include "gp.h"
@@ -33,10 +33,14 @@ typedef struct {
     int pbr;                          /* 1: physically based light on surfaces, normal maps for those without one (launcher) */
     int textures;                     /* 1: sharper color textures (launcher, gp_upscale.m) */
     int torch;                        /* 1: the flashlight throws shadows, with the shadow maps of PCSS (launcher) */
+    int flash;                        /* 1: gunfire and explosions light the room, with shadows, with the shadow maps of PCSS (launcher) */
+    int temporal;                     /* 1: MetalFX combines several frames, in place of its spatial scaler and of SMAA (launcher) */
 } gp_enh_options;
 #define GP_CONTACT_KEY "NoContactShadows"   /* user defaults of the launcher */
 #define GP_VOLUMETRIC_KEY "NoVolumetricLight"
 #define GP_TORCH_KEY "FlashlightShadows"
+#define GP_FLASH_KEY "GunfireLight"
+#define GP_TEMPORAL_KEY "TemporalMetalFX"     /* 0: when the scene is drawn smaller, 1: always, 2: never */
 #define GP_PBR_KEY "PhysicallyBasedLight"
 #define GP_TEXTURES_KEY "SharperTextures"
 #define GP_BLUR_KEY "MotionBlur"             /* gp_enh_options.blur */
@@ -66,6 +70,7 @@ float gp_enh_soft(void);
    nil: none. */
 int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bumps, id<MTLTexture> *normal);
 id<MTLTexture> gp_enh_geometry(void);
+uint32_t gp_enh_opaque_texture(void);                 /* the color texture (resource index) of the opaque surface about to be drawn; 0: it is none */
 typedef struct {
     id<MTLRenderPipelineState> pso;   /* layered, depth only, instance = layer (shader key "shadow") */
     uint32_t streams; uint64_t addr[16]; uint32_t stride[16];

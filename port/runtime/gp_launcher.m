@@ -344,7 +344,7 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, FAILED, READY 
 @property (strong) NSStackView *content;
 @property (strong) LauncherBar *bar;
 @property (strong) NSTextField *status;
-@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *blur, *pbr, *textures;
+@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *temporal, *blur, *pbr, *textures;
 @property (copy) NSString *game, *problem, *details;
 @property (strong) NSTask *task;
 @property (strong) id<NSObject> awake;
@@ -490,6 +490,16 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.torch.toolTip = @"What stands in the light of the flashlight throws long shadows. The original game has none. They need Contact-Hardening Shadows (PCSS), which is on by default in the game's options.";
         [self.torch addItemsWithTitles:@[@"On", @"Off"]];
         [self.torch selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_TORCH_KEY] ? 0 : 1];
+        self.flash = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+        self.flash.accessibilityLabel = @"Gunfire Light";
+        self.flash.toolTip = @"Shots and explosions light up the whole room, and what stands in it throws moving shadows. In the original game their light reaches a few meters. It needs Contact-Hardening Shadows (PCSS), which is on by default in the game's options.";
+        [self.flash addItemsWithTitles:@[@"On", @"Off"]];
+        [self.flash selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_FLASH_KEY] ? 0 : 1];
+        self.temporal = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+        self.temporal.accessibilityLabel = @"MetalFX Temporal";
+        self.temporal.toolTip = @"Combines several frames into one, so that fences, blinds and shiny floors shimmer less when you move. When Upscaling uses it if MetalFX in the game's options draws the scene smaller. Always also uses it at full resolution, in place of SMAA.";
+        [self.temporal addItemsWithTitles:@[@"When Upscaling", @"Always", @"Off"]];
+        [self.temporal selectItemAtIndex:MAX(0, MIN(2, [NSUserDefaults.standardUserDefaults integerForKey:@GP_TEMPORAL_KEY]))];
         self.blur = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         self.blur.accessibilityLabel = @"Motion Blur";
         self.blur.toolTip = @"Moving Objects blurs people and things that move quickly. Objects and Camera also blurs the picture when you turn. Your weapon stays sharp while you turn.";
@@ -502,7 +512,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [self.pbr selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_PBR_KEY] ? 0 : 1];
         self.textures = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         self.textures.accessibilityLabel = @"Sharper Textures";
-        self.textures.toolTip = @"Redraws the game's textures at twice their size with neural networks on your Mac. This happens while you play: the first time you visit a place, its textures get sharper within a minute or two, and then more detailed one by one. The results are kept. Needs more memory.";
+        self.textures.toolTip = @"Redraws the game's textures at twice their size with neural networks on your Mac. This happens while you play: the first time you visit a place, its textures get sharper within a minute or two, and then more detailed one by one, beginning with what fills most of the screen. The results are kept. Needs more memory.";
         [self.textures addItemsWithTitles:@[@"On", @"Off"]];
         [self.textures selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_TEXTURES_KEY] ? 0 : 1];
         NSButton *play = [self button:@"Play" action:@selector(play:) main:YES];
@@ -512,8 +522,10 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [body addObject:[self row:@[text(@"Contact Shadows", 13, NSFontWeightRegular, C_TEXT), self.contact]]];
         [body addObject:[self row:@[text(@"Volumetric Light", 13, NSFontWeightRegular, C_TEXT), self.volumetric]]];
         [body addObject:[self row:@[text(@"Flashlight Shadows", 13, NSFontWeightRegular, C_TEXT), self.torch]]];
+        [body addObject:[self row:@[text(@"Gunfire Light", 13, NSFontWeightRegular, C_TEXT), self.flash]]];
         [body addObject:[self row:@[text(@"Realistic Materials", 13, NSFontWeightRegular, C_TEXT), self.pbr]]];
         [body addObject:[self row:@[text(@"Sharper Textures", 13, NSFontWeightRegular, C_TEXT), self.textures]]];
+        [body addObject:[self row:@[text(@"MetalFX Temporal", 13, NSFontWeightRegular, C_TEXT), self.temporal]]];
         [body addObject:[self row:@[text(@"Motion Blur", 13, NSFontWeightRegular, C_TEXT), self.blur]]];
         [body addObject:play];
         if (self.untested) [body addObject:text(@"This version of F.E.A.R. hasn't been tested with this app. If something doesn't work, please report it on GitHub.", 12, NSFontWeightRegular, C_WARN)];
@@ -525,6 +537,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     [v addObjectsFromArray:body];
     [self.content setViews:v inGravity:NSStackViewGravityTop];
     [self.content setCustomSpacing:18 afterView:v[0]];
+    for (NSView *x in v) if (x != v[0] && [x isKindOfClass:NSStackView.class] && [((NSStackView *)x).views.lastObject isKindOfClass:NSPopUpButton.class]) [self.content setCustomSpacing:5 afterView:x];   /* the settings */
     NSAccessibilityPostNotificationWithUserInfo(self.window, NSAccessibilityAnnouncementRequestedNotification, @{ NSAccessibilityAnnouncementKey: title });
 }
 - (NSView *)folder_row
@@ -871,6 +884,8 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     [NSUserDefaults.standardUserDefaults setBool:self.contact.indexOfSelectedItem == 1 forKey:@GP_CONTACT_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.volumetric.indexOfSelectedItem == 1 forKey:@GP_VOLUMETRIC_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.torch.indexOfSelectedItem == 0 forKey:@GP_TORCH_KEY];
+    [NSUserDefaults.standardUserDefaults setBool:self.flash.indexOfSelectedItem == 0 forKey:@GP_FLASH_KEY];
+    [NSUserDefaults.standardUserDefaults setInteger:self.temporal.indexOfSelectedItem forKey:@GP_TEMPORAL_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.pbr.indexOfSelectedItem == 0 forKey:@GP_PBR_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.textures.indexOfSelectedItem == 0 forKey:@GP_TEXTURES_KEY];
     [NSUserDefaults.standardUserDefaults setInteger:self.blur.indexOfSelectedItem forKey:@GP_BLUR_KEY];

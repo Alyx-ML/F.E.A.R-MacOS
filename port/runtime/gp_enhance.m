@@ -21,6 +21,9 @@
             sprites are brighter or darker by the cell that they are in (gp_sm.c, lit).
    Flashlight: the game gives it no shadows. The surfaces that the camera sees are its casters: they are drawn a second time,
             into a shadow map around it.
+   Gunfire: the light of a shot or an explosion reaches a few meters in the game. Those lights are told from lamps by their flicker,
+            and reach further here: their part beyond the game's radius is added to the opaque scene, with the shadows of all surfaces
+            that the camera sees.
    Motion blur: the models and the rigid objects that moved since the last frame are drawn once more, with the vertex shader constants
             of both frames, into the motion that SMAA 2x also uses. After SMAA, each pixel is smeared along it.
    GT7, HDR the back buffer becomes a floating point texture, so that added lights exceed 1.0 instead of clipping; the
@@ -29,7 +32,9 @@
    SMAA     smooths the edges after the tone mapping, still without the HUD. For SMAA 2x (T2x) the scene is drawn a quarter of
             a pixel aside, the other way in every second frame, and mixed with the last frame along the motion of the camera.
    MetalFX  the scene is drawn into smaller textures that stand in for the back buffer (D.scale_x, D.scale_y) and scaled up
-            after the tone mapping; the HUD is drawn at the game's resolution. */
+            after the tone mapping; the HUD is drawn at the game's resolution. The temporal scaler combines the last frames, each
+            drawn a different part of a pixel aside, along the motion of camera and objects, and takes the place of SMAA. Where
+            translucent things change, a mask tells it to trust the new frame more. */
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #include "gp_api.h"
@@ -42,6 +47,7 @@
 #include "gp_contact.h"
 #include "gp_gputime.h"
 #include "gp_surface.h"
+#include "gp_upscale.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -55,7 +61,7 @@ gaddr gp_fx_applied_texture(const char *name);
 gp_enh_options gp_enh;
 
 /* What was really drawn, for the log: a setting that is on may still find nothing to work with. */
-enum { RAN_AO, RAN_SHADOWS, RAN_GI, RAN_SSR, RAN_BLOOM, RAN_TONEMAP, RAN_SMAA, RAN_METALFX, RAN_VOLUME, RAN_TORCH, RAN_SMOKE, RAN_BLUR, RAN_PBR, RAN_METAL, RAN_COUNT };
+enum { RAN_AO, RAN_SHADOWS, RAN_GI, RAN_SSR, RAN_BLOOM, RAN_TONEMAP, RAN_SMAA, RAN_METALFX, RAN_VOLUME, RAN_TORCH, RAN_SMOKE, RAN_BLUR, RAN_PBR, RAN_METAL, RAN_FLASH, RAN_TEMPORAL, RAN_COUNT };
 static uint32_t ran[RAN_COUNT], ran_frames;
 static CFTimeInterval ran_since;
 static void ran_report(bool scene, bool changed)
@@ -65,7 +71,7 @@ static void ran_report(bool scene, bool changed)
     if (++ran_frames == 20) ran_since = CACurrentMediaTime();               /* the first frames make textures and pipelines */
     if (ran_frames != 120) return;
     gp_log("graphics: drawn in 120 frames of the level: ambient occlusion %u, soft shadows of %u lights, indirect light %u, reflections %u, bloom %u, "
-           "tone mapping %u, SMAA %u, MetalFX %u, light in the air of %u lights, flashlight shadows %u, lit smoke %u, motion blur %u, physically based light on %u surfaces and %u of metal; %.1f ms per frame", ran[RAN_AO], ran[RAN_SHADOWS], ran[RAN_GI], ran[RAN_SSR], ran[RAN_BLOOM], ran[RAN_TONEMAP], ran[RAN_SMAA], ran[RAN_METALFX], ran[RAN_VOLUME], ran[RAN_TORCH], ran[RAN_SMOKE], ran[RAN_BLUR], ran[RAN_PBR], ran[RAN_METAL], (CACurrentMediaTime() - ran_since) * 10.0);
+           "tone mapping %u, SMAA %u, MetalFX %u, light in the air of %u lights, flashlight shadows %u, lit smoke %u, motion blur %u, physically based light on %u surfaces and %u of metal, light of gunfire %u, temporal MetalFX %u; %.1f ms per frame", ran[RAN_AO], ran[RAN_SHADOWS], ran[RAN_GI], ran[RAN_SSR], ran[RAN_BLOOM], ran[RAN_TONEMAP], ran[RAN_SMAA], ran[RAN_METALFX], ran[RAN_VOLUME], ran[RAN_TORCH], ran[RAN_SMOKE], ran[RAN_BLUR], ran[RAN_PBR], ran[RAN_METAL], ran[RAN_FLASH], ran[RAN_TEMPORAL], (CACurrentMediaTime() - ran_since) * 10.0);
 }
 
 /* ================================================================ settings */
@@ -88,6 +94,8 @@ static int blur, calm = 1;                                 /* motion blur: the l
 static int pbr;                                            /* the launcher has it; off, as in the original */
 static int textures;                                       /* the launcher has it; off, as in the original */
 static int torch_shadows;                                  /* the launcher has it; off, as in the original */
+static int gunfire;                                        /* the launcher has it; off, as in the original */
+static int temporal_when;                                  /* the launcher has it: GP_TEMPORAL_KEY */
 static int forced[OPTIONS] = { [0 ... OPTIONS - 1] = -1 };
 
 const char *gp_enh_default(int index, int *value)
@@ -137,11 +145,13 @@ static void take_options(void)
 {
     const gp_enh_options old = gp_enh;
     for (int i = 0; i < OPTIONS; i++) *option[i].value = forced[i] >= 0 ? forced[i] : wanted[i];
-    if (gp_enh.metalfx && gp_enh.metalfx < 33) gp_enh.metalfx = 33;
+    if (gp_enh.metalfx && gp_enh.metalfx < 34) gp_enh.metalfx = 34;       /* a third is the least that the scalers take */
     gp_enh.contact = contact; gp_enh.soft = soft;
     gp_enh.volumetric = volumetric && gp_enh.pcss;         /* its shadows are those of PCSS */
     gp_enh.smoke = smoke && gp_enh.volumetric;
     gp_enh.torch = torch_shadows && gp_enh.pcss;
+    gp_enh.flash = gunfire && gp_enh.pcss;
+    gp_enh.temporal = gp_present_can_combine() && (temporal_when == 1 || (!temporal_when && gp_enh.metalfx && gp_enh.metalfx < 100));
     gp_enh.blur = blur < 0 || blur > 2 ? 0 : blur; gp_enh.calm = calm; gp_enh.pbr = pbr; gp_enh.textures = textures;
     if (!memcmp(&old, &gp_enh, sizeof old)) return;
     static const char *const level[4] = { "off", "low", "medium", "high" };
@@ -152,6 +162,7 @@ static void take_options(void)
            !gp_enh.contact ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)",
            !volumetric ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)",
            !torch_shadows ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off", gp_enh.pbr ? "on" : "off", gp_enh.textures ? "on" : "off");
+    gp_log("graphics: light of gunfire %s, temporal MetalFX %s", !gunfire ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)", gp_enh.temporal ? "on" : "off");
 }
 void gp_enh_setup(void)
 {
@@ -161,6 +172,10 @@ void gp_enh_setup(void)
     if (getenv("GP_ENH_VOLUMETRIC")) volumetric = atoi(getenv("GP_ENH_VOLUMETRIC"));
     torch_shadows = [NSUserDefaults.standardUserDefaults boolForKey:@GP_TORCH_KEY];
     if (getenv("GP_ENH_TORCH")) torch_shadows = atoi(getenv("GP_ENH_TORCH"));
+    gunfire = [NSUserDefaults.standardUserDefaults boolForKey:@GP_FLASH_KEY];
+    if (getenv("GP_ENH_FLASH")) gunfire = atoi(getenv("GP_ENH_FLASH"));
+    temporal_when = (int)[NSUserDefaults.standardUserDefaults integerForKey:@GP_TEMPORAL_KEY];
+    if (getenv("GP_ENH_TEMPORAL")) temporal_when = atoi(getenv("GP_ENH_TEMPORAL"));
     pbr = [NSUserDefaults.standardUserDefaults boolForKey:@GP_PBR_KEY];
     if (getenv("GP_ENH_PBR")) pbr = atoi(getenv("GP_ENH_PBR"));
     textures = [NSUserDefaults.standardUserDefaults boolForKey:@GP_TEXTURES_KEY];
@@ -186,6 +201,8 @@ void gp_enh_override(const char *name, int value)
     if (!strcmp(name, "contact")) { contact = value; return; }
     if (!strcmp(name, "volumetric")) { volumetric = value; return; }
     if (!strcmp(name, "torch")) { torch_shadows = value; return; }
+    if (!strcmp(name, "flash")) { gunfire = value; return; }
+    if (!strcmp(name, "temporal")) { temporal_when = value; return; }
     if (!strcmp(name, "pbr")) { pbr = value; return; }
     if (!strcmp(name, "textures")) { textures = value; return; }
     if (!strcmp(name, "blur")) { blur = value; return; }
@@ -365,6 +382,7 @@ static struct {
     bool material;                    /* the material targets hold this view */
     bool motion;                      /* the motion of the world is known */
     bool geometry;                    /* the geometry texture holds this view */
+    bool opaque_kept;                 /* opaque_scene is of this frame */
     bool glow_clear;                  /* glow_sum is of this frame */
     bool glow;                        /* there is light in the air that is not on the scene yet */
     int ambient;                      /* opaque draws so far */
@@ -484,7 +502,7 @@ static struct {
     gp_enh_draw *casters; int n;      /* of the current light */
     bool directional, ready, usable;  /* ready: the mask holds this light; usable: the light's position is known */
     double light[3], range;           /* point light in view space; radius of influence */
-    bool torch;                       /* the flashlight */
+    bool torch, flash;                /* the flashlight; gunfire, whose shadows come from the same surfaces */
     camera cam;
     bool open, volumes, blurless;     /* open: since the stencil was cleared no light was drawn; volumes: some went into the stencil;
                                          blurless: the game's blur of the stencil was left out */
@@ -499,7 +517,8 @@ typedef struct {
     uint32_t origin[2], size[2];
     uint32_t blockers, taps; float texel, limit;
     float unit[4];
-    uint32_t last[2]; float shift; uint32_t contact;
+    uint32_t last[2]; float shift[2];
+    uint32_t contact, pad[3];
 } mask_constants;
 
 static void light_reset(void) { light.n = 0; light.ready = light.usable = light.open = light.volumes = light.blurless = false; }
@@ -923,7 +942,8 @@ static bool light_resolve(void)
         }
         k.near = 1.0f; k.far = (float)(light.range * 2.1);   /* the game extrudes to twice the light's radius */
         k.light = 5.5f * softness[gp_enh.pcss]; k.limit = 0.16f * softness[gp_enh.pcss]; k.range = (float)light.range;
-        if (light.torch) { k.near = TORCH_NEAR; k.far = (float)(light.range * 1.05); k.light = 1.6f * softness[gp_enh.pcss]; }
+        if (light.flash) { k.near = 12.0f; k.far = (float)(light.range * 1.05); k.light = 3.0f * softness[gp_enh.pcss]; }
+        else if (light.torch) { k.near = TORCH_NEAR; k.far = (float)(light.range * 1.05); k.light = 1.6f * softness[gp_enh.pcss]; }
     }
     for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) k.m[i][j] = (float)v2l[i][j];
 
@@ -939,8 +959,8 @@ static bool light_resolve(void)
     if (!contact_mask) contact_mask = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, sw, sh, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
     if (!found) found = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, (sw + 1) / 2, (sh + 1) / 2, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
     /* the pixels that the light may reach: its scissor rectangle */
-    int32_t rect[4];
-    if (!light_rect(rect)) return true;
+    int32_t rect[4] = { 0, 0, (int32_t)sw, (int32_t)sh };
+    if (!light.flash && !light_rect(rect)) return true;
     const int32_t l = rect[0], t = rect[1], r = rect[2], b = rect[3];
     uint32_t faces = 0;
     const uint32_t layers = light.directional ? 1 : visible_faces(rect, sw, sh, v2l, k.limit, &faces);
@@ -1004,14 +1024,14 @@ static bool light_resolve(void)
     /* 2. the mask */
     k.proj[0] = (float)light.cam.px; k.proj[1] = (float)light.cam.py; k.proj[2] = (float)light.cam.a; k.proj[3] = (float)light.cam.b;
     k.origin[0] = (uint32_t)l; k.origin[1] = (uint32_t)t; k.size[0] = sw; k.size[1] = sh;
-    k.shift = D.jitter; k.blockers = blockers; k.taps = taps; k.texel = 1.0f / (float)res;
+    k.shift[0] = D.jitter[0]; k.shift[1] = D.jitter[1]; k.blockers = blockers; k.taps = taps; k.texel = 1.0f / (float)res;
     id<MTL4ComputeCommandEncoder> ce = [D.cmd computeCommandEncoder];
     GP_SYNC_BARRIER(ce);
     k.last[0] = (uint32_t)(r - 1) / 2; k.last[1] = (uint32_t)(b - 1) / 2;
-    k.contact = gp_enh.contact != 0;
+    k.contact = gp_enh.contact && !light.flash;
     /* What does not need each other runs side by side: the search and the clearing; contact shadows and the light in the air. */
     volume v = {0};
-    const bool known = gp_enh.volumetric && view.index == view.main && light_volume(&v, rect, *map, &k);
+    const bool known = gp_enh.volumetric && !light.flash && view.index == view.main && light_volume(&v, rect, *map, &k);
     const bool air = known && v.extent <= 6000, puffs = known && smoke_wanted() && smoke_new_light(v.k.light);
     if (air) clear_glow(ce);
     if (puffs) clear_smoke(ce);
@@ -1090,6 +1110,111 @@ static bool torch_light(void)
     light = game;
     if (torch.ready) ran[RAN_TORCH]++;
     return torch.ready;
+}
+
+/* ---------------------------------------------------------------- the light of gunfire */
+/* A flash of the player's own weapon is known by its place in front of the camera, any other by its light, which changes from frame to
+   frame. What shines steadily, for long, flickers again and again, or comes back in the same place is a lamp, and is remembered as one.
+   So is what flickers but never gets dark, even if it moves: the lights of vehicles. */
+typedef struct { float at[3], first[3], view[3], color[3], bright, low, high, range; double born, seen; uint32_t frame; int rises; bool changed, lamp, own; } flash;
+enum { FLASHES = 96 };
+static flash flashes[FLASHES];
+static double apart(const float *a, const float *b) { return sqrt(((double)a[0] - b[0]) * ((double)a[0] - b[0]) + ((double)a[1] - b[1]) * ((double)a[1] - b[1]) + ((double)a[2] - b[2]) * ((double)a[2] - b[2])); }
+static void see_light(void)
+{
+    static float lamps[256][3];
+    static int nlamps;
+    static struct { float range, color[3]; } kinds[16];       /* of the lamps that move: the next one is known at once */
+    static int nkinds;
+    float m[16], p[3], color[3], inv;
+    camera c, w;
+    if (!gp_enh.flash || view.index != view.main || strcmp(gp_fx_last_technique, "Point") || !gp_fx_applied_param("mObjectToClip", 4, 4, m) || !camera_of(m, &c) ||
+        !gp_fx_applied_param("vObjectSpaceLightPos", 1, 3, p) || !gp_fx_applied_param("fInvLightRadius", 1, 1, &inv) || !(inv > 0) ||
+        !gp_fx_applied_param("vObjectLightColor", 1, 3, color) || !world_camera(&w)) return;
+    flash now = { .bright = fmaxf(color[0], fmaxf(color[1], color[2])), .range = 1.0f / inv, .frame = frame_number };
+    for (int i = 0; i < 3; i++) { now.view[i] = (float)(c.r[i][0] * p[0] + c.r[i][1] * p[1] + c.r[i][2] * p[2] + c.t[i]); now.color[i] = color[i]; }
+    const double s2 = w.r[2][0] * w.r[2][0] + w.r[2][1] * w.r[2][1] + w.r[2][2] * w.r[2][2];
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) now.at[i] += (float)(w.r[j][i] * (now.view[j] - w.t[j]) / s2);
+    if (!(now.bright > 0) || now.range > 1500) return;
+    now.own = fabsf(now.view[0]) < 80 && now.view[1] > -100 && now.view[1] < 40 && now.view[2] > 20 && now.view[2] < 330;
+    const double time = CACurrentMediaTime();
+    flash *was = NULL, *oldest = &flashes[0];
+    double nearest = 60;
+    bool back = false;
+    for (int i = 0; i < FLASHES; i++) {
+        flash *f = &flashes[i];
+        if (f->seen < oldest->seen) oldest = f;
+        if (!f->seen || fabsf(f->range / now.range - 1) > 0.02f) continue;
+        const double d = apart(f->at, now.at);
+        if (f->frame == frame_number && d < 1) return;       /* another surface of the same light */
+        if (f->frame != frame_number && time - f->seen < 0.3 && d < (f->lamp ? 5 * nearest : nearest)) { was = f; nearest = fmin(d, 60); }
+        if (!f->own && !now.own && time - f->seen >= 0.3 && d < 1) back = true;
+    }
+    now.seen = time;
+    now.low = was ? fminf(was->low, now.bright) : now.bright;
+    now.high = was ? fmaxf(was->high, now.bright) : now.bright;
+    if (was) {
+        now.born = was->born; now.changed = was->changed || fabsf(now.bright / was->bright - 1) > 0.02f;
+        now.rises = was->rises + (now.bright > 1.15f * was->bright); now.lamp = was->lamp;
+        memcpy(now.first, was->first, sizeof now.first);
+        const bool stays = apart(now.first, now.at) < 2;
+        const double age = time - now.born;
+        if (!now.lamp && ((stays && age > 0.25 && !now.changed) || (stays && age > 0.4 && now.rises > 1) || (!now.own && age > 3) ||
+                          (!now.own && age > 0.2 && now.low > 0.6f * now.high && (now.rises > 1 || age > 0.5)))) {
+            now.lamp = true;
+            if (stays) memcpy(lamps[nlamps++ % 256], now.at, sizeof lamps[0]);
+            else if (!now.own && now.low > 0.6f * now.high) {
+                kinds[nkinds % 16].range = now.range;
+                for (int k = 0; k < 3; k++) kinds[nkinds % 16].color[k] = now.color[k] / now.bright;
+                nkinds++;
+            }
+        }
+        *was = now;
+    } else {
+        now.born = time;
+        memcpy(now.first, now.at, sizeof now.first);
+        for (int i = 0; i < MIN(nlamps, 256) && !now.lamp; i++) now.lamp = apart(lamps[i], now.at) < 2;
+        for (int i = 0; i < MIN(nkinds, 16) && !now.lamp && !now.own; i++)
+            now.lamp = fabsf(kinds[i].range / now.range - 1) < 0.01f && fabsf(kinds[i].color[0] - now.color[0] / now.bright) < 0.02f &&
+                       fabsf(kinds[i].color[1] - now.color[1] / now.bright) < 0.02f && fabsf(kinds[i].color[2] - now.color[2] / now.bright) < 0.02f;
+        if (back && !now.lamp) { now.lamp = true; memcpy(lamps[nlamps++ % 256], now.at, sizeof lamps[0]); }
+        *oldest = now;
+    }
+    if (gp_debug_tracing()) gp_log("T gunfire? at %.0f %.0f %.0f bright %.2f age %.2f rises %d%s%s%s", now.view[0], now.view[1], now.view[2], now.bright, time - now.born, now.rises, now.own ? " own" : "", now.changed ? " changed" : "", now.lamp ? " lamp" : "");
+}
+typedef struct { float proj[4]; uint32_t size[2]; float shift[2], light[4], color[4]; } flash_constants;      /* struct FL of enhance.metal */
+_Static_assert(sizeof(flash_constants) == 64, "flash_constants differs from the shader's struct");
+static id<MTLTexture> surface_color;
+static void light_of_gunfire(void)
+{
+    if (!gp_enh.flash || !view.material || !torch.n) return;
+    flash *best[2] = { NULL, NULL };                       /* of many at once, the two that light the most */
+#define POWER(f) ((f)->bright * (f)->range)
+    for (int i = 0; i < FLASHES; i++) {
+        flash *f = &flashes[i];
+        if (!f->seen || f->frame != frame_number || f->lamp || !(f->own || f->changed)) continue;
+        if (!best[0] || POWER(f) > POWER(best[0])) { best[1] = best[0]; best[0] = f; }
+        else if (!best[1] || POWER(f) > POWER(best[1])) best[1] = f;
+    }
+#undef POWER
+    gp_res *bb = gp_res_at(D.backbuffer);
+    for (int i = 0; i < 2 && best[i]; i++) {
+        const float reach = fminf(best[i]->range * 3.0f, 1800.0f);
+        const typeof(light) game = light;
+        light_reset();
+        light.casters = torch.casters; light.n = torch.n; light.torch = light.flash = true; light.directional = false; light.cam = world.c; light.range = reach;
+        for (int k = 0; k < 3; k++) light.light[k] = best[i]->view[k];
+        const bool ready = light_resolve();
+        light = game;
+        torch.ready = false;                                /* the mask was the flashlight's */
+        if (!ready) return;
+        flash_constants k = { .proj = { (float)world.c.px, (float)world.c.py, (float)world.c.a, (float)world.c.b }, .size = { (uint32_t)bb->tex.width, (uint32_t)bb->tex.height },
+                              .shift = { D.jitter[0], D.jitter[1] }, .light = { best[i]->view[0], best[i]->view[1], best[i]->view[2], best[i]->range },
+                              .color = { best[i]->color[0], best[i]->color[1], best[i]->color[2], reach } };
+        bind_extra(1, geometry); bind_extra(2, surface_color);
+        full_screen(@"flash_fs", mask, bb->tex, OVER, &k, sizeof k);
+        ran[RAN_FLASH]++;
+    }
 }
 
 /* ================================================================ CORTAO (third_party/CORTAO) */
@@ -1175,7 +1300,7 @@ typedef struct {
     float maxd, pad[3];
 } ssr_constants;                                          /* struct SR of enhance.metal */
 _Static_assert(sizeof(ssr_constants) == 128, "ssr_constants differs from the shader's struct");
-static id<MTLTexture> material, surface_color;            /* specular color, gloss; diffuse color */
+static id<MTLTexture> material;                           /* specular color, gloss; surface_color: diffuse color */
 
 /* the maps of the material about to be drawn into the opaque scene */
 static void take_material(void)
@@ -1372,7 +1497,7 @@ static void draw_motion(const camera *c, bool overlay)
 static void world_done(void)
 {
     gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.auto_depth);
-    if (!(gp_enh.smaa || gp_enh.blur) || view.motion || !view.ambient || view.index != view.main || !ds || !world_update()) return;
+    if (!(gp_enh.smaa || gp_enh.blur || gp_enh.temporal) || view.motion || !view.ambient || view.index != view.main || !ds || !world_update()) return;
     const NSUInteger w = bb->tex.width, h = bb->tex.height;
     if (ds->tex.width != w || ds->tex.height != h) return;
     if (motion[0] && (motion[0].width != w || motion[0].height != h)) for (int i = 0; i < 2; i++) drop(&motion[i]);
@@ -1402,7 +1527,7 @@ static struct { mover *list; int n; } movers[2];          /* of the even and the
 
 int gp_enh_moves(void)
 {
-    if (!gp_enh.blur || !view.scene || view.index < view.main || D.rt[0] != D.backbuffer || strcmp(gp_fx_last_technique, "Ambient") || !D.rs[14] || !on_backbuffer()) return -1;
+    if (!(gp_enh.blur || gp_enh.temporal) || !view.scene || view.index < view.main || D.rt[0] != D.backbuffer || strcmp(gp_fx_last_technique, "Ambient") || !D.rs[14] || !on_backbuffer()) return -1;
     const gp_res *vb = gp_res_at(D.streams[0].vb);
     if (!vb || (vb->usage & 0x200)) return -1;             /* D3DUSAGE_DYNAMIC: the last frame's vertices are gone */
     const int n = movers[frame_number & 1].n;
@@ -1440,7 +1565,7 @@ static void draw_movers(bool hands)
 {
     typeof(movers[0]) *now = &movers[frame_number & 1], *last = &movers[(frame_number & 1) ^ 1];
     gp_res *ds = gp_res_at(D.auto_depth);
-    if (!gp_enh.blur || !world.valid || !now->n || !ds) return;
+    if (!(gp_enh.blur || gp_enh.temporal) || !world.valid || !now->n || !ds) return;
     id<MTL4RenderCommandEncoder> enc = nil;
     int drawn = 0;
     for (int i = 0; i < now->n; i++) {
@@ -1548,17 +1673,17 @@ static void smaa(void)
     bind_extra(1, known ? speed : weights);
     full_screen(@"smaa_edges", bb->tex, edges, REPLACE, &known, sizeof known);
     /* the area textures know the offsets of both frames */
-    const int32_t set = D.jitter > 0 ? 1 : D.jitter < 0 ? 2 : 0, sets[4] = { set, set, set, 0 };
+    const int32_t set = D.jitter[0] > 0 ? 1 : D.jitter[0] < 0 ? 2 : 0, sets[4] = { set, set, set, 0 };
     bind_extra(1, diag); bind_extra(2, ortho);
     full_screen(@"smaa_weights", edges, weights, REPLACE, sets, sizeof sets);
     const uint32_t temporal = gp_enh.smaa == 2 && known;
     bind_extra(1, weights); bind_extra(2, speed);
     full_screen(@"smaa_blend", bb->tex, blended[at], REPLACE, &temporal, sizeof temporal);
-    const uint32_t history = temporal && world.valid && last_frame && last_frame + 1 == frame_number && D.jitter != 0 && last_jitter == -D.jitter;
+    const uint32_t history = temporal && world.valid && last_frame && last_frame + 1 == frame_number && D.jitter[0] != 0 && last_jitter == -D.jitter[0];
     bind_extra(1, blended[at ^ 1]); bind_extra(2, speed); bind_extra(3, known ? motion[at ^ 1] : edges);
     full_screen(@"smaa_resolve", blended[at], bb->tex, REPLACE, &history, sizeof history);
     last_frame = temporal ? frame_number : 0;
-    last_jitter = D.jitter;
+    last_jitter = D.jitter[0];
 }
 
 /* ================================================================ bloom */
@@ -1593,7 +1718,8 @@ static id<MTLTexture> bloom(id<MTLTexture> scene, bloom_constants *out)
 /* ================================================================ tone mapping, the size of the scene */
 /* The back buffer's texture. `full` has the game's resolution. While the scene is drawn smaller (MetalFX), `small` and
    `small_depth` take its place, until the scene is scaled up into `full` before the first HUD draw. */
-static id<MTLTexture> full, full_depth, small, small_depth, spare;   /* spare: the scene is mapped from one texture into the other */
+static id<MTLTexture> full, full_depth, small, small_depth, spares[2];   /* spares: the scene is mapped from one texture into the other, small and full */
+#define spare spares[gp_res_at(D.backbuffer)->tex == full]
 static uint32_t last_copy;                                /* a copy of the unmapped scene that nothing was drawn after */
 
 MTLPixelFormat gp_enh_backbuffer_format(void)
@@ -1653,9 +1779,10 @@ static void need_spare(void)
 static void swap_scene(void)
 {
     gp_res *bb = gp_res_at(D.backbuffer);
+    const bool whole = bb->tex == full;
     id<MTLTexture> t = bb->tex;
-    if (t == full) full = spare; else small = spare;
-    bb->tex = spare; spare = t;
+    bb->tex = spares[whole]; spares[whole] = t;
+    if (whole) full = bb->tex; else small = bb->tex;
 }
 
 typedef struct { float proj[4], prev[4][4]; uint32_t size[2], tile, camera; float open, most, pad[2]; } blur_constants;   /* struct BL of blur.metal */
@@ -1707,6 +1834,62 @@ static void motion_blur(void)
     ran[RAN_BLUR]++;
 }
 
+/* ---------------------------------------------------------------- temporal MetalFX: what the scaler needs besides the image */
+static id<MTLTexture> opaque_scene, added[2], scaler_motion, scaler_depth, scaler_mask;
+/* the scene before the first translucent surface */
+static void keep_opaque(void)
+{
+    gp_res *bb = gp_res_at(D.backbuffer);
+    if (opaque_scene && (opaque_scene.width != bb->tex.width || opaque_scene.height != bb->tex.height)) drop(&opaque_scene);
+    if (!opaque_scene) opaque_scene = texture(MTLTextureType2D, MTLPixelFormatRG11B10Float, bb->tex.width, bb->tex.height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    const float one = 1.0f;
+    full_screen(@"copy_fs", bb->tex, opaque_scene, REPLACE, &one, sizeof one);
+    view.opaque_kept = true;
+}
+static bool prepare_scaler(void)
+{
+    static uint32_t last_frame;
+    gp_res *bb = gp_res_at(D.backbuffer);
+    const NSUInteger w = bb->tex.width, h = bb->tex.height;
+    if (!view.motion || !world.valid || motion[0].width != w || motion[0].height != h) return false;
+    if (scaler_motion && (scaler_motion.width != w || scaler_motion.height != h)) { drop(&scaler_motion); drop(&scaler_depth); drop(&scaler_mask); drop(&added[0]); drop(&added[1]); last_frame = 0; }
+    if (!scaler_motion) {
+        const MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        scaler_motion = texture(MTLTextureType2D, MTLPixelFormatRG16Float, w, h, 1, rw);
+        scaler_depth = texture(MTLTextureType2D, MTLPixelFormatR32Float, w, h, 1, rw);
+        scaler_mask = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, w, h, 1, rw);
+        for (int i = 0; i < 2; i++) added[i] = texture(MTLTextureType2D, MTLPixelFormatR16Float, w, h, 1, rw);
+    }
+    const bool kept = view.opaque_kept && opaque_scene.width == w && opaque_scene.height == h;
+    const uint32_t k[4] = { (uint32_t)w, (uint32_t)h, kept, kept && last_frame && last_frame + 1 == frame_number };
+    last_frame = kept ? frame_number : 0;
+    gp_d3d9_begin_frame();
+    gp_d3d9_end_pass();
+    id<MTL4ComputeCommandEncoder> ce = [D.cmd computeCommandEncoder];
+    GP_SYNC_BARRIER(ce);
+    id<MTLTexture> const t[8] = { motion[frame_number & 1], bb->tex, kept ? opaque_scene : bb->tex, added[(frame_number & 1) ^ 1], added[frame_number & 1], scaler_motion, scaler_depth, scaler_mask };
+    for (NSUInteger i = 0; i < 8; i++) [ctable setTexture:t[i].gpuResourceID atIndex:i];
+    [ctable setAddress:gp_transient(k, sizeof k, 256, NULL) atIndex:0];
+    [ce setArgumentTable:ctable];
+    [ce setComputePipelineState:kernel("scaler_prep", -1)];
+    [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [ce endEncoding];
+    gp_gputime_mark("scaler_prep");
+    D.pass_invalid = true;
+    return true;
+}
+/* The part of a pixel by which frame n is drawn aside, -0.5 to 0.5: Halton's sequence. The smaller the scene, the longer it is. */
+static void aside(uint32_t n, float scale, float out[2])
+{
+    n = n % (uint32_t)ceilf(8.0f / (scale * scale)) + 1;
+    for (uint32_t k = 0; k < 2; k++) {
+        const uint32_t base = 2 + k;
+        float f = 1, x = 0;
+        for (uint32_t i = n; i; i /= base) { f /= (float)base; x += f * (float)(i % base); }
+        out[k] = x - 0.5f;
+    }
+}
+
 /* the end of the 3D scene: bloom, tone mapping, MetalFX. Without a scene the smaller image is only scaled up. */
 static void map_scene(void)
 {
@@ -1714,6 +1897,7 @@ static void map_scene(void)
     const bool scene = view.scene;
     if (scene) { world_done(); hands_done(); }
     view.mapped = true;
+    const bool combine = scene && gp_enh.temporal && prepare_scaler();
     bloom_constants glow = {0};
     id<MTLTexture> glow_map = nil;
     if (scene && gp_enh.bloom && MIN(bb->tex.width, bb->tex.height) >= 128) { glow_map = bloom(bb->tex, &glow); ran[RAN_BLOOM]++; }
@@ -1729,19 +1913,34 @@ static void map_scene(void)
         ran[RAN_TONEMAP]++;
         swap_scene();
     }
-    if (scene && gp_enh.smaa) { smaa(); ran[RAN_SMAA]++; }
-    if (scene && gp_enh.blur) motion_blur();
-    D.jitter = 0;
-    if (bb->tex == small && small) {
+    if (scene && gp_enh.smaa && !gp_enh.temporal) { smaa(); ran[RAN_SMAA]++; }
+    if (scene && gp_enh.blur && !combine) motion_blur();
+    const float jitter[2] = { D.jitter[0], D.jitter[1] };
+    D.jitter[0] = D.jitter[1] = D.mip_bias = 0;
+    const bool smaller = small && bb->tex == small;
+    if (combine) {
+        static uint32_t last_frame;
         gp_d3d9_begin_frame();
         gp_d3d9_end_pass();
-        gp_present_scale_scene(D.cmd, small, full, gp_enh.hdr);
+        gp_present_combine_scene(D.cmd, bb->tex, full, scaler_motion, scaler_depth, scaler_mask, jitter, last_frame + 1 != frame_number);
+        last_frame = frame_number;
+        ran[RAN_TEMPORAL]++;
+        gp_gputime_mark("temporal MetalFX");
+        D.pass_invalid = true;
+    }
+    if (smaller) {
+        if (!combine) {
+            gp_d3d9_begin_frame();
+            gp_d3d9_end_pass();
+            gp_present_scale_scene(D.cmd, small, full, gp_enh.hdr);
+        }
         ran[RAN_METALFX]++;
         bb->tex = full;
         if (ds && full_depth) { ds->tex = full_depth; clear_depth(full_depth); }
         D.scale_x = D.scale_y = 1; D.mip_bias = 0;
         D.pass_invalid = true;
     }
+    if (combine && gp_enh.blur) motion_blur();
     gp_res *copy = gp_res_at(last_copy);                  /* the game's copy of the finished scene, for its overlays */
     float one = 1.0f;
     if (copy && copy->tex) full_screen(@"copy_fs", bb->tex, copy->tex, REPLACE, &one, sizeof one);
@@ -1749,7 +1948,7 @@ static void map_scene(void)
 }
 
 /* the textures of the next frame */
-static void set_targets(bool smaller)
+static void set_targets(bool smaller, bool scene)
 {
     gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.auto_depth);
     if (!bb) return;
@@ -1759,7 +1958,8 @@ static void set_targets(bool smaller)
         drop(&full);
         full = texture(MTLTextureType2D, f, bb->width, bb->height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     }
-    if (spare && spare.pixelFormat != f) drop(&spare);
+    for (int i = 0; i < 2; i++) if (spares[i] && spares[i].pixelFormat != f) drop(&spares[i]);
+    if (!smaller) drop(&spares[0]);
     const NSUInteger w = MAX((bb->width * (uint32_t)gp_enh.metalfx + 50) / 100, 64u), h = MAX((bb->height * (uint32_t)gp_enh.metalfx + 50) / 100, 64u);
     if (small && (!smaller || small.width != w || small.height != h || small.pixelFormat != f)) { drop(&small); drop(&small_depth); }
     if (smaller && !small) {
@@ -1771,12 +1971,12 @@ static void set_targets(bool smaller)
     if (ds) ds->tex = smaller ? small_depth : full_depth;
     D.scale_x = smaller ? (float)w / (float)bb->width : 1.0f;
     D.scale_y = smaller ? (float)h / (float)bb->height : 1.0f;
-    D.mip_bias = smaller ? log2f(D.scale_x) : 0.0f;       /* the texture detail of the full resolution */
+    D.mip_bias = (smaller ? log2f(D.scale_x) : 0.0f) - (gp_enh.temporal && scene ? 0.5f : 0.0f);       /* the texture detail of the full resolution; several frames show more */
     D.pass_invalid = true;
 }
 /* new back buffers: a 3D scene may follow before the next Present, and map_scene has to know which texture is the full one */
-void gp_enh_new_targets(void) { set_targets(false); }
-void gp_enh_reset(void) { drop(&full); drop(&full_depth); drop(&small); drop(&small_depth); drop(&spare); last_copy = 0; }
+void gp_enh_new_targets(void) { set_targets(false, false); }
+void gp_enh_reset(void) { drop(&full); drop(&full_depth); drop(&small); drop(&small_depth); drop(&spares[0]); drop(&spares[1]); last_copy = 0; }
 
 /* ================================================================ HDR calibration image */
 static id<MTLTexture> panel_text(int peak, int paper, int width, int height)
@@ -1857,13 +2057,15 @@ static void surface_effects(void)
 /* the opaque scene of the world is finished */
 static void opaque_done(void)
 {
-    if (view.opaque_done || !(gp_enh.ao || gp_enh.ssr || gp_enh.gi || gp_enh.soft || view.glow) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
+    if (view.opaque_done || !(gp_enh.ao || gp_enh.ssr || gp_enh.gi || gp_enh.soft || gp_enh.flash || gp_enh.temporal || view.glow) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
     view.opaque_done = true;
     if (!world_update()) return;
     if (gp_enh.soft) need_geometry(&world.c);
     finish_smoke();
+    light_of_gunfire();
     surface_effects();
     apply_volumetric();
+    if (gp_enh.temporal) keep_opaque();
 }
 
 int gp_enh_draw_begin(void)
@@ -1894,9 +2096,10 @@ int gp_enh_draw_begin(void)
         view.scene = true;
         view.ambient++;
         view.geometry = false;
-        if (gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.smaa || gp_enh.soft || gp_enh.torch || gp_enh.blur) vote_for();
-        if ((gp_enh.ssr || gp_enh.gi) && view.index == view.main) take_material();
-        torch.casts = gp_enh.torch && torch.seen && frame_number - torch.seen <= 1 && view.index == view.main;
+        if (gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.smaa || gp_enh.soft || gp_enh.torch || gp_enh.flash || gp_enh.blur || gp_enh.temporal) vote_for();
+        if ((gp_enh.ssr || gp_enh.gi || gp_enh.flash) && view.index == view.main) take_material();
+        /* gunfire comes without a warning */
+        torch.casts = (gp_enh.flash || (gp_enh.torch && torch.seen && frame_number - torch.seen <= 1)) && view.index == view.main;
         return GP_ENH_PLAIN;
     }
     if (gp_enh.pcss && D.rs[52] && !color && shadow_technique()) {
@@ -1905,6 +2108,7 @@ int gp_enh_draw_begin(void)
         if (!light.usable) light.volumes = true;
         return light.usable ? GP_ENH_CASTER : GP_ENH_PLAIN;
     }
+    if (color && light_technique()) see_light();
     if (!strcmp(gp_fx_last_technique, "Translucent") && color) opaque_done();
     else if (light_technique() && ((D.rs[52] && D.rs[56] == 3) || (D.rs[27] && D.rs[19] == 7))) {
         /* a light with shadows: the stencil test, or the blurred stencil in the destination alpha */
@@ -1927,6 +2131,10 @@ static uint32_t applied_map(const char *name)
     const gaddr map = gp_fx_applied_texture(name);
     gp_res *r = map ? gp_res_at(rd32(map + 8)) : NULL;
     return r && r->kind == R_TEXTURE && r->tex ? rd32(map + 8) : 0;
+}
+uint32_t gp_enh_opaque_texture(void)
+{
+    return D.rt[0] == D.backbuffer && D.rs[14] && view.index == view.main && !strcmp(gp_fx_last_technique, "Ambient") ? applied_map("tDiffuseMap") : 0;
 }
 int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bumps, id<MTLTexture> *normal)
 {
@@ -2022,7 +2230,9 @@ void gp_enh_frame_start(void)
     take_options();
     ran_report(scene, memcmp(&old, &gp_enh, sizeof old) != 0);
     /* menus are drawn at the full resolution: only a frame after one with a 3D scene starts smaller */
-    set_targets(scene && gp_enh.metalfx && gp_enh.metalfx < 100);
-    D.jitter = scene && gp_enh.smaa == 2 ? (frame_number & 1 ? 0.25f : -0.25f) : 0.0f;
+    set_targets(scene && gp_enh.metalfx && gp_enh.metalfx < 100, scene);
+    D.jitter[0] = D.jitter[1] = scene && gp_enh.smaa == 2 ? (frame_number & 1 ? 0.25f : -0.25f) : 0.0f;
+    if (gp_enh.temporal && scene) aside(frame_number, D.scale_x, D.jitter);
+    gp_upscale_frame();
     if ((old.hdr != gp_enh.hdr || !old.metalfx != !gp_enh.metalfx) && D.layer) gp_present_setup(D.layer, D.width, D.height);
 }

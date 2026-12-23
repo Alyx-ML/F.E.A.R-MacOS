@@ -1,8 +1,8 @@
 /* Sharper color textures. The game's textures are small by today's standards, and their compression left blocks and stains. Two networks
    for the textures of old games, PBRify by Kim2091 (third_party/PBRify), redraw them at four times their size on the player's own Mac.
    Version 3 takes a second for a texture and is used first. Version 4 draws more detail but takes thirteen times as long: it replaces
-   the textures one after the other while the game is played, except those of people, whose skin it makes blotchy;
-   half of that is kept, because a texture of four times the size takes sixteen times the memory. In memory they are ASTC (gp_astc.m).
+   the textures one after the other while the game is played, but not skin, which it makes blotchy. Both begin with what fills most
+   of the screen: about once a second the GPU counts the pixels of each surface. Half of the new size is kept, because a texture of four times the size takes sixteen times the memory. In memory they are ASTC (gp_astc.m).
    Only the color textures of materials are redrawn: no effects, menus, or pictures of the HUD. A texture is drawn as it is until its
    sharper version is ready. The results are kept as JPEG files in the caches folder, under a hash of the texture's pixels; the
    transparency comes from the game's texture each time. */
@@ -10,11 +10,13 @@
 #import <CoreML/CoreML.h>
 #import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 #include <os/lock.h>
 #include "gp_upscale.h"
 #include "gp_astc.h"
 #include "gp_surface.h"
 #include "gp_d3d9_state.h"
+#include "gp_enhance.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -257,6 +259,26 @@ static uint8_t *redraw(network *net, const uint8_t *rgba, uint32_t w, uint32_t h
     return result;
 }
 
+/* Where the clothes of a person show skin, version 3 (soft: the same size as p) stays: skin by its color in the game's texture */
+static bool keep_skin(uint8_t *p, const uint8_t *soft, const uint8_t *rgba, uint32_t w, uint32_t h)
+{
+    const size_t n = (size_t)w * h;
+    float *skin = malloc(3 * n * sizeof *skin), *wide = skin + n;
+    if (!skin) return false;
+    for (size_t i = 0; i < n; i++) {
+        const float r = rgba[4 * i], g = rgba[4 * i + 1] / fmaxf(r, 1), b = rgba[4 * i + 2] / fmaxf(r, 1);
+        skin[i] = r > 76 && g > 0.52f && g < 0.87f && b > 0.38f && b < 0.88f && b < 1.12f * g;
+    }
+    soften(skin, wide, skin + 2 * n, w, h, 5.0f);
+    for (uint32_t y = 0; y < 2 * h; y++) for (uint32_t x = 0; x < 2 * w; x++) {
+        const float f = fminf(fmaxf(wide[(size_t)(y / 2) * w + x / 2] * 2.5f - 0.5f, 0), 1);
+        const size_t i = 4 * ((size_t)y * 2 * w + x);
+        for (size_t k = 0; f > 0 && k < 3; k++) p[i + k] = (uint8_t)((float)p[i + k] * (1 - f) + (float)soft[i + k] * f + 0.5f);
+    }
+    free(skin);
+    return true;
+}
+
 /* ------------------------------------------------------------- files */
 static CGColorSpaceRef colors(void) { static CGColorSpaceRef c; if (!c) c = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); return c; }
 static CGContextRef drawing(uint8_t *p, uint32_t w, uint32_t h) { return CGBitmapContextCreate(p, w, h, 8, 4 * (size_t)w, colors(), (CGBitmapInfo)kCGImageAlphaNoneSkipLast); }
@@ -343,6 +365,22 @@ static uint32_t waiting, made, kept, refused, improving, improved;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static atomic_bool news;
 static dispatch_queue_t upscaler, improver;
+/* A texture that waits for a network. seen: the pixels of the screen that it covered lately */
+@interface GPRedraw : NSObject { @public id<MTLTexture> t; id<MTLBuffer> pixels; uint32_t index, since, w, h; uint64_t hash; int kind; float seen; } @end
+@implementation GPRedraw @end
+static NSMutableArray<GPRedraw *> *first_round, *second_round;               /* under the lock */
+/* under the lock: the one that improves most of the screen in a second; the oldest of several alike */
+static GPRedraw *next_of(NSMutableArray<GPRedraw *> *round)
+{
+    GPRedraw *best = nil;
+    float most = -1;
+    for (GPRedraw *x in round) {
+        const float tiles = (float)(((x->w + INNER - 1) / INNER) * ((x->h + INNER - 1) / INNER)), use = x->seen / tiles;
+        if (use > most) { most = use; best = x; }
+    }
+    if (best) [round removeObjectIdenticalTo:best];
+    return best;
+}
 /* gp_res.fine: 0 not asked yet, 1 seen, 2 asked, 3 stays as it is, 4 and more: a picture's place + 4 */
 enum { FRESH, SEEN, ASKED, PLAIN, PICTURE };
 
@@ -399,19 +437,31 @@ static NSURL *file_of(uint64_t hash, uint32_t w, uint32_t h, int round)
     dispatch_once(&once, ^{ folder = gp_surface_folder(@"Sharper Textures"); });
     return [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx-%ux%u-%d.jpg", hash, w, h, round]]];
 }
-static void improve(id<MTLTexture> t, uint32_t w, uint32_t h, uint64_t hash)
+/* one of the second round, on the improver thread */
+static void improve_next(void)
 {
-    os_unfair_lock_lock(&lock);
-    improving++;
-    os_unfair_lock_unlock(&lock);
-    dispatch_async(improver, ^{ @autoreleasepool {
+    for (;;) {                                             /* the first round goes first */
+        os_unfair_lock_lock(&lock);
+        const bool wait = waiting != 0;
+        GPRedraw *x = wait ? nil : next_of(second_round);
+        os_unfair_lock_unlock(&lock);
+        if (wait) { usleep(50000); continue; }
+        if (!x) return;
+        const uint32_t w = x->w, h = x->h;
+        const uint64_t hash = x->hash;
         /* read again: the pixels of all that wait would take much memory. The game may have changed them */
-        __attribute__((objc_precise_lifetime)) id<MTLBuffer> pixels = may_go_on(hash) ? gp_surface_pixels(t, 0) : nil;
+        __attribute__((objc_precise_lifetime)) id<MTLBuffer> pixels = may_go_on(hash) ? gp_surface_pixels(x->t, 0) : nil;
         const uint64_t now = pixels ? gp_surface_hash(pixels.contents, (size_t)w * h * 4, w, h) : 0;
         const bool same = pixels && (now ? now : 1) == hash;
         uint8_t *q = same ? read_file(file_of(hash, w, h, 2), 2 * w, 2 * h) : NULL;       /* made since, if the picture left the game and came back */
-        if (same && !q && (q = redraw(&detailed, pixels.contents, w, h, hash))) write_file(file_of(hash, w, h, 2), q, 2 * w, 2 * h);
-        id<MTLTexture> n = q ? texture_from(q, t, pixels.contents) : nil;
+        if (same && !q) {
+            uint8_t *soft = x->kind == SURFACE_CLOTHED ? read_file(file_of(hash, w, h, 1), 2 * w, 2 * h) : NULL;
+            if (x->kind != SURFACE_CLOTHED || soft) q = redraw(&detailed, pixels.contents, w, h, hash);
+            if (q && soft && !keep_skin(q, soft, pixels.contents, w, h)) { free(q); q = NULL; }
+            free(soft);
+            if (q) write_file(file_of(hash, w, h, 2), q, 2 * w, 2 * h);
+        }
+        id<MTLTexture> n = q ? texture_from(q, x->t, pixels.contents) : nil;
         free(q);
         os_unfair_lock_lock(&lock);
         const uint32_t i = place_of(hash), left = --improving, done = improved += n != nil;
@@ -419,7 +469,33 @@ static void improve(id<MTLTexture> t, uint32_t w, uint32_t h, uint64_t hash)
         os_unfair_lock_unlock(&lock);
         atomic_store(&news, true);
         if (n && (!left || done % 10 == 0)) gp_log("sharper textures: %u improved by PBRify 4, %u to go", done, left);
-    } });
+        return;
+    }
+}
+static void improve(id<MTLTexture> t, uint32_t w, uint32_t h, uint64_t hash, int kind, float seen)
+{
+    GPRedraw *x = [GPRedraw new];
+    x->t = t; x->w = w; x->h = h; x->hash = hash; x->kind = kind; x->seen = seen;
+    os_unfair_lock_lock(&lock);
+    improving++;
+    [second_round addObject:x];
+    os_unfair_lock_unlock(&lock);
+    dispatch_async(improver, ^{ @autoreleasepool { improve_next(); } });
+}
+/* one of the first round, on the upscaler thread */
+static void redraw_next(void)
+{
+    os_unfair_lock_lock(&lock);
+    GPRedraw *x = next_of(first_round);
+    os_unfair_lock_unlock(&lock);
+    if (!x || settled(x->t, x->index, x->since, x->hash)) return;
+    __attribute__((objc_precise_lifetime)) id<MTLBuffer> pixels = x->pixels;
+    const uint32_t w = x->w, h = x->h;
+    uint8_t *q = redraw(&quick, pixels.contents, w, h, x->hash);
+    id<MTLTexture> n = nil;
+    if (q) { write_file(file_of(x->hash, w, h, 1), q, 2 * w, 2 * h); n = texture_from(q, x->t, pixels.contents); free(q); made++; }
+    answer_with(x->index, x->since, n ? x->hash : 0, n);
+    if (n && x->kind != SURFACE_PERSON) improve(x->t, w, h, x->hash, x->kind, x->seen);
 }
 static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
 {
@@ -433,7 +509,7 @@ static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
         if (!px) { answer_with(index, since, 0, nil); return; }
         const uint64_t x = gp_surface_hash(px.contents, (size_t)w * h * 4, w, h), hash = x ? x : 1;
         if (settled(t, index, since, hash)) return;
-        uint8_t *p = kind == SURFACE_THING ? read_file(file_of(hash, w, h, 2), 2 * w, 2 * h) : NULL;
+        uint8_t *p = kind != SURFACE_PERSON ? read_file(file_of(hash, w, h, 2), 2 * w, 2 * h) : NULL;
         const bool best = p || kind == SURFACE_PERSON;
         if (!p) p = read_file(file_of(hash, w, h, 1), 2 * w, 2 * h);
         if (p) {
@@ -441,19 +517,71 @@ static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
             id<MTLTexture> n = texture_from(p, t, px.contents);
             free(p);
             answer_with(index, since, n ? hash : 0, n);
-            if (n && !best) improve(t, w, h, hash);
+            if (n && !best) improve(t, w, h, hash, kind, 0);
             return;
         }
-        dispatch_async(upscaler, ^{ @autoreleasepool {       /* takes seconds: not in the way of what only has to be read */
-            __attribute__((objc_precise_lifetime)) id<MTLBuffer> pixels = px;
-            if (settled(t, index, since, hash)) return;
-            uint8_t *q = redraw(&quick, pixels.contents, w, h, hash);
-            id<MTLTexture> n = nil;
-            if (q) { write_file(file_of(hash, w, h, 1), q, 2 * w, 2 * h); n = texture_from(q, t, pixels.contents); free(q); made++; }
-            answer_with(index, since, n ? hash : 0, n);
-            if (n && !best) improve(t, w, h, hash);
-        } });
+        GPRedraw *r = [GPRedraw new];                        /* takes seconds: not in the way of what only has to be read */
+        r->t = t; r->pixels = px; r->index = index; r->since = since; r->w = w; r->h = h; r->hash = hash; r->kind = kind;
+        os_unfair_lock_lock(&lock);
+        [first_round addObject:r];
+        os_unfair_lock_unlock(&lock);
+        dispatch_async(upscaler, ^{ @autoreleasepool { redraw_next(); } });
     } });
+}
+
+/* ------------------------------------------------------------- what fills the screen */
+enum { COUNTS = 4096 };
+static struct {
+    id<MTLBuffer> pixels;                                  /* what the GPU counted, for each draw */
+    uint32_t *texture, n;                                  /* the draw's texture (resource number) */
+    bool now; uint32_t at;                                 /* this frame is counted; the frame that was, 0: none waits to be read */
+    double next;
+} count;
+id<MTLBuffer> gp_upscale_counter(void) { return count.now ? count.pixels : nil; }
+void gp_upscale_drawn(uint32_t index)
+{
+    gp_res *r = count.now ? gp_res_at(index) : NULL;
+    const bool of_use = r && count.n < COUNTS && (r->fine == ASKED || r->fine >= PICTURE);
+    [D.enc setVisibilityResultMode:of_use ? MTLVisibilityResultModeCounting : MTLVisibilityResultModeDisabled offset:of_use ? 8 * count.n : 0];
+    if (of_use) count.texture[count.n++] = index;
+}
+void gp_upscale_frame(void)
+{
+    const uint32_t frame = (uint32_t)D.frame_serial;
+    if (count.now) { count.now = false; count.at = frame ? frame : 1; }
+    if (count.at && frame - count.at > 8) {                  /* the GPU has finished it */
+        const uint64_t *pixels = count.pixels.contents;
+        os_unfair_lock_lock(&lock);
+        float *of = calloc(npictures + 1, sizeof *of);
+        for (GPRedraw *x in first_round) x->seen *= 0.9f;       /* what was seen before still counts, less and less */
+        for (uint32_t i = 0; of && i < count.n; i++) {
+            const gp_res *r = gp_res_at(count.texture[i]);
+            if (r && r->fine >= PICTURE && r->fine - PICTURE < npictures) of[r->fine - PICTURE] += (float)pixels[i];
+            else if (r && r->fine == ASKED) for (GPRedraw *x in first_round) if (x->index == count.texture[i]) { x->seen += 0.1f * (float)pixels[i]; break; }
+        }
+        for (GPRedraw *x in second_round) {
+            const uint32_t i = place_of(x->hash);
+            x->seen = 0.9f * x->seen + (of && i != PICTURES ? 0.1f * of[i] : 0);
+        }
+        os_unfair_lock_unlock(&lock);
+        free(of);
+        count.at = 0;
+    }
+    if (count.at || !upscaler || !gp_enh.textures || CACurrentMediaTime() < count.next) return;
+    os_unfair_lock_lock(&lock);
+    const bool of_use = first_round.count + second_round.count > 1;
+    os_unfair_lock_unlock(&lock);
+    if (!of_use) return;
+    if (!count.pixels) {
+        count.pixels = [gp_mtl newBufferWithLength:8 * COUNTS options:MTLResourceStorageModeShared];
+        count.texture = calloc(COUNTS, sizeof *count.texture);
+        if (!count.pixels || !count.texture) { count.next = INFINITY; return; }
+        gp_residency_add(count.pixels);
+    }
+    memset(count.pixels.contents, 0, 8 * COUNTS);
+    count.n = 0;
+    count.now = true;
+    count.next = CACurrentMediaTime() + 0.5;
 }
 static void drop(uint32_t i)                               /* under the lock */
 {
@@ -517,6 +645,7 @@ id<MTLTexture> gp_upscaled(gp_res *r, uint32_t index)
         static uint32_t number;
         if (!pictures) {
             pictures = (picture *)calloc(PICTURES, sizeof *pictures); answers = calloc(ANSWERS, sizeof *answers);
+            first_round = [NSMutableArray new]; second_round = [NSMutableArray new];
             upscaler = dispatch_queue_create("upscaler", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
             improver = dispatch_queue_create("improver", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         }
