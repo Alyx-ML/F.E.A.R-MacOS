@@ -112,6 +112,18 @@ def four_colors(b):
         t = best[2] / 3.; a, m, z = ((1 - t) ** 2).sum(1), (t * (1 - t)).sum(1), (t ** 2).sum(1); det = a * z - m * m; ok = det > 1e-3; det[~ok] = 1
         x, y = ((1 - t)[..., None] * b).sum(1), (t[..., None] * b).sum(1); n = pick((x * z[:, None] - y * m[:, None]) / det[:, None], (y * a[:, None] - x * m[:, None]) / det[:, None]); better = ok & (n[3] < best[3])
         best = tuple(np.where(better.reshape(-1, *[1] * (k.ndim - 1)), g, k) for g, k in zip(n, best))
+    def nearby(i, j, t):
+        """the steps of 16 bits are coarse where it is dark, and a gray turns green or red: of the colors next to these, those whose mean is right, too"""
+        f = np.array([31, 63, 31]); u = t / 3.; i, j = i.copy(), j.copy(); total = 0
+        for k in range(3):
+            x = b[..., k]; sx, sxu, su, suu = x.sum(1), (x * u).sum(1), u.sum(1), (u * u).sum(1); xx = (x * x).sum(1); low = np.full(len(b), 1e18); bi, bj = i[:, k].copy(), j[:, k].copy()
+            for m in (-1, 0, 1):
+                for n in (-1, 0, 1):
+                    q, r = (i[:, k] + m).clip(0, f[k]), (j[:, k] + n).clip(0, f[k]); y, z = q * 255. / f[k], r * 255. / f[k]; e = z - y                # the sum of (x - y - e u) squared, and of the mean of it
+                    err = xx + 16 * y * y + e * e * suu - 2 * y * sx - 2 * e * sxu + 2 * y * e * su + 2 * (sx - 16 * y - e * su) ** 2 / 16; go = err < low - 1e-9; low = np.where(go, err, low); bi, bj = np.where(go, q, bi), np.where(go, r, bj)
+            i[:, k], j[:, k] = bi, bj; total = total + low
+        return i, j, t, total
+    best = nearby(*best[:3]); even = np.round(mid[:, 0] / 255 * (31, 63, 31)).astype(int); even = nearby(even, even, np.ones_like(best[2])); better = even[3] < best[3]; best = tuple(np.where(better.reshape(-1, *[1] * (k.ndim - 1)), g, k) for g, k in zip(even, best))
     i, j, t, _ = best; word = lambda k: k[:, 0] << 11 | k[:, 1] << 5 | k[:, 2]; p, q = word(i), word(j); swap = p < q; p, q = np.where(swap, q, p), np.where(swap, p, q); t = np.where(swap[:, None], 3 - t, t); t[p == q] = 0
     code = np.array([0, 2, 3, 1])[t]; return p.astype('<u2'), q.astype('<u2'), (code << (2 * np.arange(16))).sum(1).astype('<u4')
 

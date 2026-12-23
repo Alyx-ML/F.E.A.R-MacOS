@@ -17,14 +17,18 @@ def receiver(x, y, z, fine):
     half = np.interp(y, [.9, 2.5, 4.5, 8.5, 10.4, 11], [1.65, 1.68, 1.7, 1.6, 1.42, 1.38]).astype('f4'); swell = (np.clip((z - 4.5) / 11, 0, 1) * np.interp(y, [1.6, 3.7, 5.9, 9.4], [0, .95, .85, 0])).astype('f4')
     d = both(side, both(-(x - MID) - half, x - MID - half - swell, .1), .14)
     tube = both(circle(x, y, -.88, 6.42, 1.72), slab(z, -2.9, 17), .18); d = either(d, tube, .12)
-    d = engraved(d, both(np.abs(z + 1.35) - .06, both(x + 1.2, slab(y, 4.6, 8.2))), .12, .04)
+    d = either(d, both(circle(x, y, -.88, 6.42, 1.86), slab(z, -2.95, -1.3), .12), .05)
+    d = either(d, both(both(slab(y, 8.1, 9.52), (-x - 2.86 + .94 * np.abs(z - .2)) * .73, .06), both(-x - 2.7, x + 1), .06), .05)          # a wedge at the left
     d = without(d, both(both(x - .75, 7.0 - y, .1), 5.15 - z), .06)                                    # the bolt lies open
     if fine:
+        down = -.835 * (z + 5.35) - .55 * (y - 10.62); on = both(ax - .86, slab(down, .75, 6.6)); d = engraved(d, on, .13, .06)
+        d = raised(d, both(both(ax - .62, np.minimum(slab(down, 1.05, 2.05), slab(down, 2.45, 6.6)), .06), on), .1, .05)
         l, r = x + 1.1, 1 - x
         for w in (l, r): d = rivet(d, z, y, w, -7.4, 6.2, .8); d = engraved(d, both(np.abs(circle(z, y, -7.4, 6.2, 1.15)) - .05, w), .1, .03); d = seam(d, flat([(-3.3, 1.2), (4.7, 1.2), (4.7, 3.9), (.6, 4.3), (-6.5, 4.3)], .3)(z, y), w, .05, .09)
         d = engraved(d, both(capsule(z, y, -6.8, -3.3, 7.65, .55), l), .16, .06); d = raised(d, both(capsule(z, y, -6.4, -3.7, 7.65, .28), l), .02, .02)
         d = rivet(d, z, y, l, -4.6, 3.35, .32); d = raised(d, both(capsule(z, y, 1.6, 4.4, 2.1, .5), 1 - ax), .12, .04); d = rivet(d, z, y, 1 - ax, 2.2, 2.1, .3)
         d = seam(d, y - 8.4, both(slab(z, -5, 5), 1 - ax), .04, .08); d = seam(d, z - 4.9, both(1 - ax, 8.6 - y), .05, .09)
+        d = raised(d, both(flat([(5.0, 8.55), (5.0, 10.2), (-1.9, 10.2), (-1.9, 8.55)], .15)(z, y), l), .06, .04); d = engraved(d, both(both(np.abs(side + .42) - .05, z + 3.6), w * 0 + both(1 - ax, 7.6 - y - 9 * (z < -4.4))), .07, .04)
         d = engraved(d, both(both(bars(z, 6.6, .95, 8, .16), slab(y, 7.75, 8.45), .08), 1 - x), .1, .04)
     return d
 
@@ -82,26 +86,34 @@ def silencer(x, y, z, fine):
 
 def carry(x, y, z, fine):
     ax = np.abs(x - MID)
-    side = flat([(-4.4, 10.9), (-4.4, 12.3), (-3.1, 14.2), (44.6, 14.2), (45.5, 12.3), (27.55, 11.6), (27.05, 11.0), (27.05, 10.3), (23.45, 10.3), (23.45, 11.0), (22.7, 12.1), (21.3, 12.1), (20.9, 11.6), (16.7, 11.6), (16.2, 12), (11.2, 12), (9.5, 10.7), (5.1, 10.6)], .1)(z, y)
+    side = flat([(-4.36, 10.9), (-4.37, 12.34), (-4.13, 12.7), (-3.8, 12.88), (-3.52, 13.25), (-3.45, 13.72), (-3.1, 14.2), (44.6, 14.2), (45.5, 12.3), (27.55, 11.6), (27.05, 11.0), (27.05, 10.3), (23.45, 10.3), (23.45, 11.0), (22.7, 12.1), (21.3, 12.1), (20.9, 11.6), (16.7, 11.6), (16.2, 12), (11.2, 12), (9.5, 10.7), (5.1, 10.6)], .1)(z, y)
     d = both(side, flat([(-4, 9), (1.46, 9), (1.46, 13.75), (.88, 14.2), (-4, 14.2)], .08)(ax, y), .08)
-    d = engraved(d, both(both(slab(y, 12.92, 13.24), slab(z, -3.6, 2.2)), 1 - ax), .36, .05)
+    d = without(d, both(slab(y, 12.88, 13.25), both(slab(z, -6, 1.85), np.minimum(1.07 - ax, z + 3.3))), .04)                    # the slot under the rail, open to the rear
+    d = np.minimum(d, both(circle(x, y, MID, 13.06, .3), slab(z, -3.76, -3.0), .06))
     top = np.minimum(np.minimum(bars(z, 31.4, 1.8, 5, .42), bars(z, 13.4, 1.8, 9, .42)), bars(z, -.5, 1.8, 3, .42)); d = engraved(d, both(top, 13.55 - y), .2, .05)
-    ears = both(flat([(38.75, 13.6), (39.6, 15.95), (41.3, 16.2), (41.9, 16.1), (43.7, 14.6), (44.3, 13.6)], .14)(z, y), ax - 1.38 + np.maximum(0, y - 14) * .2, .1); d = either(d, without(ears, both(ax - .6, 15.35 - y), .05), .08)
+    ears = both(flat([(38.75, 13.6), (39.6, 15.95), (41.3, 16.2), (41.9, 16.1), (43.7, 14.6), (44.3, 13.6)], .14)(z, y), ax - 1.38 + np.maximum(0, y - 14) * .2, .1); d = either(d, without(ears, both(ax - .6, 15.35 - y), .05), .08); d = either(d, both(both(ax - .11 - .1 * np.maximum(15.4 - y, 0), slab(y, 14, 15.98)), slab(z, 40.4, 41.0), .04), .04)
     if fine:
         w = 1 - ax
         for u, v, r in ((2.0, 11.85, .42), (-1.7, 11.85, .42), (41.1, 14.15, .42), (42.6, 13.5, .36)): d = rivet(d, z, y, w, u, v, r)
+        rear = both(z + 4.0, slab(y, 11.0, 12.9)); d = seam(d, ax - .55, rear, .05, .08); d = engraved(d, both(ax - .27, both(z + 2.75, 13.3 - y)), .09, .04); d = engraved(d, both(circle(x, y, MID, 13.06, .13), z + 3.6), .1, .03)
         d = seam(d, y - 12.75, both(w, slab(z, 8, 40)), .04, .07); d = engraved(d, both(both(bars(z, 40.0, .3, 6, .06), 15.2 - y), slab(ax, .62, 1.2)), .05, .02); d = seam(d, z - 5.6, w, .04, .07)
     return d
 
 
 def sight(x, y, z, fine):
-    ax = np.abs(x - MID); side = flat([(3.2, 12.55), (3.0, 13), (3.0, 14.7), (3.5, 15), (3.4, 15.8), (4.8, 16.4), (5.6, 16.45), (6.6, 17), (7.8, 16.85), (8.1, 16.45), (8.7, 16.4), (8.9, 15.4), (8.8, 13), (8.5, 12.55)], .12)(z, y)
-    d = both(side, flat([(-4, 12), (1.95, 12), (1.98, 14.45), (2.24, 14.85), (2.24, 17), (1.5, 17.2), (-4, 17.2)], .12)(ax, y), .1); d = without(d, both(ax - .78, 16.1 - y, .06), .06); d = without(d, both(ax - 1.44, y - 14.1), .04)
-    drum = both(circle(z, y, 6.75, 15.62, 1.22), ax - 2.36, .1); d = either(d, drum, .06)
-    ring = both(circle(x, y, MID, 17.0, .88), slab(z, 6.45, 7.0), .1); ring = either(ring, both(both(ax - .3, slab(y, 15.8, 16.6)), slab(z, 6.45, 7.0))); d = either(d, ring, .06); d = without(d, circle(x, y, MID, 17.0, .42), .05)
+    ax = np.abs(x - MID)
+    foot = both(flat([(3.35, 12.54), (8.5, 12.54), (8.85, 13.05), (8.83, 14.05), (8.6, 14.3), (3.04, 14.3), (3.04, 13.02)], .06)(z, y), ax - 2.02 + .62 * np.clip(3.55 - z, 0, 1) + .55 * np.maximum(y - 13.85, 0), .08)
+    top = both(flat([(3.04, 13.5), (3.04, 14.68), (3.5, 14.95), (3.5, 15.74), (4.77, 16.4), (8.6, 16.4), (8.86, 15.43), (8.86, 13.5)], .06)(z, y), flat([(-4, 12), (1.55, 12), (1.55, 15.15), (1.28, 15.85), (.98, 16.42), (-4, 16.42)], .06)(ax, y), .08); d = either(foot, top, .05)
+    half = np.interp(z, [3.4, 5.8], [.56, .76]).astype('f4'); floor = np.interp(z, [3.5, 5.77, 6.6], [15.1, 15.9, 16.3]).astype('f4')
+    drum = both(circle(z, y, 6.92, 15.6, 1.41), slab(ax, .86, 2.26), .16); d = either(d, drum, .05); d = without(d, both(both(ax - half, floor - y), slab(z, 2, 8.4)), .05)                 # a channel between the drums
+    d = without(d, both(both(ax - 1.44, y - 14.1), slab(z, 2, 10)), .04)
+    q = np.hypot(x - MID, y - 17.03); ring = both(both(q - .84, slab(z, 6.45, 7.0), .1), .33 + .5 * np.maximum(6.78 - z, 0) - q, .03); post = both(both(ax - .34, slab(y, 15.9, 16.5)), slab(z, 6.45, 7.0), .04); d = np.minimum(d, either(ring, both(post, .5 - q), .05))
     if fine:
-        w = 1.4 - ax; t = np.arctan2(y - 15.62, z - 6.75); q = np.hypot(z - 6.75, y - 15.62)
-        d = engraved(d, both(both(np.abs(((t / (2 * np.pi) * 18) % 1) - .5) * .38 - .045, slab(q, .92, 1.3)), w), .07, .02); d = rivet(d, z, y, w, 6.75, 15.62, .5); d = rivet(d, z, y, w, 3.8, 13.7, .32); d = rivet(d, z, y, w, 8.1, 13.6, .3); d = seam(d, y - 14.4, both(w, slab(z, 4.6, 8.9)), .04, .07)
+        w = 1.8 - ax; r = np.hypot(z - 6.92, y - 15.6); t = np.arctan2(y - 15.6, z - 6.92); d = engraved(d, both(np.abs(r - 1.02) - .05, w), .09, .04); d = raised(d, both(r - .95, w), .05, .05); d = engraved(d, both(np.abs(r - .5) - .04, w), .06, .03)
+        d = engraved(d, both(both(np.abs(((t / (2 * np.pi) * 24) % 1) - .5) * .33 - .05, 1.2 - r), slab(ax, 1.15, 1.95)), .05, .02)                                      # the grip of the drums
+        d = rivet(d, z, y, 1.3 - ax, 4.25, 14.62, .34); d = rivet(d, z, y, w, 3.95, 13.35, .3); d = rivet(d, z, y, w, 8.15, 13.35, .3); d = seam(d, y - 12.95, both(w, slab(z, 3.4, 8.6)), .04, .06)
+        rear = z - 3.3; d = seam(d, y - 14.05, rear, .05, .08); d = seam(d, ax - .98, both(rear, slab(y, 12.6, 14.05)), .04, .07); d = engraved(d, both(both(ax - .3, slab(y, 14.35, 14.72)), rear), .1, .03)
+        for h in (4.3, 4.75, 5.2): d = engraved(d, both(both(np.abs(z - h) - .06, ax - .42), 14.8 - y), .05, .03)
     return d
 
 
@@ -118,7 +130,7 @@ def stock(x, y, z, fine):
 
 
 def cheek(x, y, z, fine):
-    ax = np.abs(x - MID); d = both(flat([(-14.5, 9.3), (-27.4, 9.3), (-27.4, 5.1), (-14.9, 5.1), (-14.5, 5.6)], .2)(z, y), ax - 1.76, .55)
+    ax = np.abs(x - MID); d = both(both(flat([(-14.5, 9.4), (-27.4, 9.4), (-27.4, 5.1), (-14.9, 5.1), (-14.5, 5.6)], .12)(z, y), (y - 9.28 + .36 * ax) * .94, .12), (ax - 1.8 + .07 * np.maximum(y - 6.3, 0)), .2)
     if fine: d = rivet(d, z, y, 1 - ax, -25.2, 6.1, .55); d = rivet(d, z, y, 1 - ax, -16.2, 6.1, .3); d = seam(d, flat([(-15.1, 11), (-26.8, 11), (-26.8, 5.6), (-15.1, 5.6)], .3)(z, y), 1 - ax, .04, .07)
     return d
 
@@ -152,10 +164,10 @@ def catch(x, y, z, fine):
 HAND, MAG = 'Offset_Assault', 'Magazine_Assaut'
 PARTS = [('receiver', receiver, HAND, 1.1), ('selector', selector, HAND, 1.4), ('carrier', carrier, 'Bolt1_Assault', .9), ('bolt', bolt, 'Bolt2_Assault', .9), ('handguard', handguard, HAND, 1.), ('cap', cap, HAND, .9), ('silencer', silencer, HAND, .8),
          ('carry', carry, HAND, 1.05), ('sight', sight, HAND, 1.5), ('stock', stock, HAND, .85), ('cheek', cheek, HAND, .9), ('magazine', magazine, MAG, .85), ('lower', lower, HAND, .8), ('trigger', trigger, HAND, .9), ('catch', catch, HAND, .9)]
-BOX = dict(receiver=((-2.85, .7, -10.9), (2.9, 11.2, 18.1)), selector=((-2.2, 1.8, -2.6), (-1.4, 3.7, .1)), carrier=((-2.5, 6.8, 5.2), (1.3, 9, 22.1)), bolt=((-3.6, 8.4, 4.8), (1.3, 10.4, 21.1)), handguard=((-3.2, -1, 14.8), (2.95, 11.6, 49.4)),
-           cap=((-1.8, .3, 20.6), (1.5, 10.3, 50.8)), silencer=((-2, 5.5, 49.3), (1.7, 9.1, 66.4)), carry=((-1.8, 10.1, -4.6), (1.5, 16.4, 45.7)), sight=((-2.7, 12.4, 2.8), (2.4, 18.1, 9.1)), stock=((-2, -7, -34.2), (1.7, 7.5, -2.1)),
+BOX = dict(receiver=((-3.1, .7, -10.9), (2.9, 11.2, 18.1)), selector=((-2.2, 1.8, -2.6), (-1.4, 3.7, .1)), carrier=((-2.5, 6.8, 5.2), (1.3, 9, 22.1)), bolt=((-3.6, 8.4, 4.8), (1.3, 10.4, 21.1)), handguard=((-3.2, -1, 14.8), (2.95, 11.6, 49.4)),
+           cap=((-1.8, .3, 20.6), (1.5, 10.3, 50.8)), silencer=((-2, 5.5, 49.3), (1.7, 9.1, 66.4)), carry=((-1.8, 10.1, -4.6), (1.5, 16.4, 45.7)), sight=((-2.7, 12.3, 2.8), (2.4, 18.1, 9.1)), stock=((-2, -7, -34.2), (1.7, 7.5, -2.1)),
            cheek=((-2.1, 4.9, -27.6), (1.8, 9.5, -14.3)), magazine=((-8.3, -5.3, 3.7), (8.1, 4.4, 15.1)), lower=((-1.8, -2.6, -4.2), (1.5, 1.5, 5.1)), trigger=((-.6, -1.8, -2.9), (.4, 2.6, -.9)), catch=((-1.2, -4.6, 1.9), (1, 0, 4.4)))
-COUNT = dict(receiver=(4200, 700, 150), selector=(420, 60, 0), carrier=(700, 130, 40), bolt=(900, 150, 40), handguard=(4600, 700, 160), cap=(1100, 190, 50), silencer=(1100, 190, 60), carry=(3400, 560, 120), sight=(2400, 380, 60),
+COUNT = dict(receiver=(4600, 740, 150), selector=(420, 60, 0), carrier=(700, 130, 40), bolt=(900, 150, 40), handguard=(4600, 700, 160), cap=(1100, 190, 50), silencer=(1100, 190, 60), carry=(3600, 580, 120), sight=(3000, 460, 80),
              stock=(2100, 420, 120), cheek=(420, 90, 24), magazine=(3300, 620, 130), lower=(700, 140, 30), trigger=(360, 60, 14), catch=(360, 60, 14))
 GREY = ((60, 61, 64), (68, 69, 73), 154, 'ground')
 LOOKS = dict(receiver=GREY, selector=BLACK, carrier=((96, 97, 99), (86, 87, 90), 166, 'steel'), bolt=((112, 112, 114), (96, 97, 100), 174, 'ground'), handguard=((58, 68, 40), (44, 48, 38), 112, 'paint'), cap=BLACK, silencer=((50, 52, 56), (62, 64, 70), 158, 'steel'),
@@ -169,5 +181,5 @@ def shade(name, x, y, z):
     ax = np.abs(x - MID)
     if name == 'silencer': return 1 - .92 * (np.hypot(x - MID, y - BORE) < .56) * np.clip((66.0 - z) / .5, 0, 1)
     if name == 'handguard': return 1 - .92 * np.clip(.5 - both(np.hypot(np.maximum(np.abs(z - 29.5 - np.clip(np.round((z - 29.5) / 2.4), 0, 4) * 2.4) - .55, 0), y - 8.6) - .2, 1.2 - ax) / .03, 0, 1)
-    if name == 'carry': return 1 - .88 * np.clip(.5 - both(both(slab(y, 12.92, 13.24), slab(z, -3.6, 2.2)), 1 - ax) / .03, 0, 1)
+    if name == 'carry': return 1 - .7 * np.clip(.5 - both(both(slab(y, 12.86, 13.26), slab(z, -3.4, 1.9)), 1 - ax) / .03, 0, 1)
     return 1.

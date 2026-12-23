@@ -495,8 +495,9 @@ def whole(gun):
     return lambda x, y, z: map_coordinates(g, (np.stack([x, y, z]) - lo[:, None]) / step, order=1, mode='nearest')
 
 
-def maps(gun, size=2048, finer=2):
-    """color, specular color with gloss as alpha, normal map, light of its own: as float pictures 0..255; all computed at the surface's own places"""
+def maps(gun, size=2048, finer=2, old=None):
+    """color, specular color with gloss as alpha, normal map, light of its own: as float pictures 0..255; all computed at the surface's own places. old:
+    the finish of the weapon that this one replaces (finish.py)"""
     import cv2
     from scipy.ndimage import distance_transform_edt
     z = np.load(os.path.join(HERE, gun.NAME + '.npz')); full = size * finer; near = whole(gun); k = scale(gun); out = np.zeros((full, full, 13), 'f4'); have = np.zeros((full, full), bool)
@@ -517,7 +518,7 @@ def maps(gun, size=2048, finer=2):
             cut = np.clip((many(c, p) + .006 * k) / (-.05 * k), 0, 1)                                     # how deep in a groove of the maps
             inner = base - even * .17; hole = np.clip(many(g, inner) / .03, 0, 1) * (many(c, inner) < -.05)             # holes and slots, not engraved lines
             e = .045 * k; sharp = sum(many(c, base + e * d) for d in np.concatenate([np.eye(3), -np.eye(3)])) / e           # 0 on a plane, large on an edge
-            look(gun, result, m, name, p, even, open_ * (1 - .55 * cut), 1 - .92 * hole, np.clip((sharp - .12) / .5, 0, 1), np.stack([(n * T).sum(1), (n * B).sum(1), (n * N).sum(1)], 1))
+            look(gun, result, m, name, p, even, open_ * (1 - .55 * cut), 1 - .92 * hole, np.clip((sharp - .12) / .5, 0, 1), np.stack([(n * T).sum(1), (n * B).sum(1), (n * N).sum(1)], 1), old and old(base, even))
         out[at] = result; have[at] = True
     i = distance_transform_edt(~have, return_distances=False, return_indices=True); out = out[i[0], i[1]]
     spec, color, n, light = (cv2.resize(out[..., a:b], (size, size), interpolation=cv2.INTER_AREA) for a, b in ((0, 4), (4, 7), (7, 10), (10, 13))); n = n / np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-6)
@@ -539,31 +540,41 @@ PLASTIC, RUBBER, GLASS, BRASS = ((33, 33, 35), (32, 32, 34), 74, 'plastic'), ((2
 WHITE = (200, 201, 198)
 
 
-def look(gun, result, m, name, p, n, shade, dark, edge, normal):
+def look(gun, result, m, name, p, n, shade, dark, edge, normal, old=None):
     color, spec, gloss, kind = gun.LOOKS[name]; color, spec = np.array(color, float), np.array(spec, float); x, y, z = p.T; k = scale(gun)
     metal = kind not in ('plastic', 'rubber', 'glass', 'lamp'); f = k ** .7
     soft, fine = cloud(p, 1.7 * f, 1) * .6 + cloud(p, .6 * f, 2) * .4, cloud(p, .035 * k, 3) * .6 + cloud(p, .02 * k, 4) * .4
+    wear = getattr(gun, 'WEAR', .7); bare_c, bare_s = np.array((140, 142, 145.)), np.array((124, 125, 127.)); chips = 0
+    if old and kind not in ('glass', 'lamp'):                                                   # as dark and as dull as the game's own, and worn in the same places
+        from finish import LIGHT, MIRROR, SHARP
+        c0, s0, g0, more = old; calm = getattr(gun, 'EVEN', 0.); c0, s0 = (v * (1 - calm) + np.median(v, axis=0) * calm for v in (c0, s0)); color, spec = c0 * LIGHT, getattr(gun, 'SHEEN', 1.) * s0 * (MIRROR[0] + MIRROR[1] * np.clip((g0 - 61) / 102, 0, 1))[:, None] + 2; bare_c, bare_s = np.minimum(bare_c, 46 + 2.2 * c0.mean(1, keepdims=True)), 62 + .5 * s0.mean(1, keepdims=True); edge = edge * wear * np.clip(.6 + .6 * cloud(p, .45 * f, 33), 0, 1)
+        gloss = np.minimum(SHARP[0] + SHARP[1] * g0, gloss) if metal else np.minimum(gloss, 40 + .5 * g0); grit = .55 * cloud(p, .11 * f, 31) + .45 * cloud(p, .045 * f, 32); chips = np.clip((more / 46 + .30 * grit - .52) / .22, 0, 1) * wear * (.8 if metal else .3)
+        for d, *_ in gun.marks(name, x, y, z, n): chips = chips * (d > .3 * k)                                 # letters are drawn below
     if kind == 'worn': kind = 'ground'; stain = .5 * cloud(p, 1.5 * f, 21) + .35 * cloud(p, .5 * f, 22) + .25 * cloud(p, .16 * f, 23)
     else: stain = None
     if kind in ('ground', 'bright'): fine = fine * .5 + cloud(p * (1, 1, .03 if kind == 'ground' else 1), .03 * k, 5)
     if kind in ('glass', 'lamp'): soft, fine = soft * .2, fine * 0
-    c = color * (1 + .022 * soft + (.010 if metal else .05) * fine)[:, None]; s = spec * (1 + .03 * soft + (.010 if metal else .10) * fine)[:, None]; g = gloss * (1 + .035 * soft + .004 * fine)
+    c = color * (1 + (.022 if old is None else .07) * soft + (.010 if metal else .05) * fine)[:, None]; s = spec * (1 + .03 * soft + (.010 if metal else .10) * fine)[:, None]; g = gloss * (1 + .035 * soft + .004 * fine)
     if stain is not None:                                                                    # stains, dull spots, a little rust, chips at the edges
-        rust = np.clip(cloud(p, .8 * f, 24) + .5 * cloud(p, .2 * f, 25) - .75, 0, 1)[:, None]; c = c * (1 + .13 * stain)[:, None]; c = c * (1 - .16 * rust) + np.array((96, 78, 60.)) * .16 * rust
+        rust = np.clip(cloud(p, .8 * f, 24) + .5 * cloud(p, .2 * f, 25) - .75, 0, 1)[:, None]; c = c * (1 + .13 * stain)[:, None]; c = c * (1 - .16 * rust) + np.array((96, 78, 60.)) * (1 if old is None else np.clip(color.mean(1, keepdims=True) / 70, .2, 1)) * .16 * rust
         s = s * (1 + .12 * stain)[:, None] * (1 - .16 * rust); g = g * (1 + .07 * stain) - 10 * rust[:, 0]; edge = np.clip(edge * (1.15 + .8 * cloud(p, .22 * f, 26)), 0, 1)
     rub = edge * (np.clip(.75 + .35 * soft, .35, 1) if metal else .5)
-    if kind in ('ground', 'steel'): bare = (.62 * rub)[:, None]; c = c * (1 - bare) + np.array((140, 142, 145.)) * bare; s = s * (1 - bare) + np.array((124, 125, 127.)) * bare
+    if kind in ('ground', 'steel'): bare = (.62 * rub)[:, None]; bare = np.maximum(bare, np.reshape(chips, (-1, 1))); c = c * (1 - bare) + bare_c * bare; s = s * (1 - bare) + bare_s * bare
     elif kind == 'paint':
-        chip = np.clip((edge * 1.1 + .5 * cloud(p, .5 * f, 6) + .3 * cloud(p, .16 * f, 7) - .85) / .12, 0, 1); bare = (.85 * chip)[:, None]; c = c * (1 + .28 * rub)[:, None]
-        c = c * (1 - bare) + np.array((104, 105, 106.)) * bare; s = s * (1 - bare) + np.array((96, 97, 99.)) * bare; g = g * (1 - bare[:, 0]) + 168 * bare[:, 0]
-    elif kind in ('plastic', 'rubber'): bare = (.35 * rub)[:, None]; c = c * (1 - bare) + (color.max() + 41) * bare; s = s * (1 + .9 * bare)
+        chip = np.clip((edge * 1.1 + .5 * cloud(p, .5 * f, 6) + .3 * cloud(p, .16 * f, 7) - (.85 if old is None else 1.)) / .12, 0, 1) * (1 if old is None else .8 * wear); bare = np.maximum(.85 * chip, chips)[:, None]; c = c * (1 + .28 * rub)[:, None]
+        c = c * (1 - bare) + np.minimum((104, 105, 106.), bare_c if old is None else .8 * bare_c) * bare; s = s * (1 - bare) + np.array((96, 97, 99.)) * bare; g = g * (1 - bare[:, 0]) + 168 * bare[:, 0]
+    elif kind in ('plastic', 'rubber'): bare = (.35 * rub)[:, None]; c = c * (1 - bare) + (color.max(-1, keepdims=True) + (41 if old is None else 22)) * bare; s = s * (1 + .9 * bare)
+    if old and metal: g = np.maximum(g, 87)
     light = np.zeros_like(c); shade = np.clip(shade, 0, 1); dark = dark * gun.shade(name, x, y, z)          # shade: corners; dark: holes
     for d, tint, much, *rest in gun.marks(name, x, y, z, n):                                                  # paint: distance, color, how dense[, shines]
         w = (np.clip(.5 - d / (.014 * k), 0, 1) * much)[:, None]; c = c * (1 - w) + np.array(tint, float) * w; s = s * (1 - w) + 24 * w; g = g * (1 - w[:, 0]) + 80 * w[:, 0]
         shade, dark = np.maximum(shade, .8 * w[:, 0]), np.maximum(dark, .8 * w[:, 0])                                                  # paint is not dimmed by its own engraving
         if rest: light = light * (1 - w) + np.array(tint, float) * w * rest[0]
     if kind == 'lamp': light = light + color * .8
-    result[m, :3] = s * ((.12 + .88 * shade) * dark)[:, None]; result[m, 3] = g; result[m, 4:7] = c * ((.28 + .72 * shade) * dark)[:, None]; result[m, 7:10] = normal; result[m, 10:] = light
+    s = s * ((.12 + .88 * shade) * dark)[:, None]
+    if old and kind not in ('glass', 'lamp'):                                                   # the game leaves out mirrors below .02: around that, dark metal would show patches
+        t = np.clip((g / 255 - .24) / .4, 0, 1); t = t * t * (3 - 2 * t); s = np.maximum(s, np.where(t > .12, .029 * 255 / np.maximum(t, .12), 0)[:, None] * np.clip(3 * dark, 0, 1)[:, None])
+    result[m, :3] = s; result[m, 3] = g; result[m, 4:7] = c * ((.28 + .72 * shade) * dark)[:, None]; result[m, 7:10] = normal; result[m, 10:] = light
 
 
 def scale(gun): return getattr(gun, 'SCALE', 1.)

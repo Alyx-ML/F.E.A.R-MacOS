@@ -169,9 +169,9 @@ LOOKS = dict(rear=DARK, well=GREEN, handle=DARK, core=((66, 66, 66), (62, 63, 65
 
 def marks(name, x, y, z, n):
     if name not in ('cover', 'well', 'sight'): return []
-    p = np.stack([x, y, z], 1); spots = (.42 - (cloud(p, 2.6, 21) * .62 + cloud(p, 1.1, 22) * .3)) * .5; out = [(spots, (112, 117, 111), .6)]; ax = np.abs(x)
-    if name == 'cover': out += [(both(box(z, y, x, (44.7, 9.75, -99), (49.3, 10.85, 99), .1), 3 - ax), (122, 118, 74), .9), (both(both(bars(y, 10.05, .28, 3, .06), slab(z, 45.2, 48.8)), 3 - ax), (46, 46, 34), .8), (both(both(circle(z, y, 41.0, 10.2, .4), 3 - ax), 0 * z - 1), (16, 17, 17), 1.), (both(both(ax - 9, slab(z, 50.6, 53.8)), 12.4 - y), (62, 64, 62), .9)]
-    if name == 'well': out.append((np.minimum(both(wide(-z, y, 'M3-D46', (-22.3, 9.75), (1.9, 1.35), 2.2, .17), x), both(wide(z, y, 'M3-D46', (8.9, 9.75), (1.9, 1.35), 2.2, .17), -x)), (178, 184, 178), .7))
+    p = np.stack([x, y, z], 1); spots = (.42 - (cloud(p, 2.6, 21) * .62 + cloud(p, 1.1, 22) * .3)) * .5; out = [(spots, (46, 45, 41), .6)]; ax = np.abs(x)
+    if name == 'cover': out += [(both(box(z, y, x, (44.7, 9.75, -99), (49.3, 10.85, 99), .1), 3 - ax), (84, 80, 46), .9), (both(both(bars(y, 10.05, .28, 3, .06), slab(z, 45.2, 48.8)), 3 - ax), (46, 46, 34), .8), (both(both(circle(z, y, 41.0, 10.2, .4), 3 - ax), 0 * z - 1), (16, 17, 17), 1.), (both(both(ax - 9, slab(z, 50.6, 53.8)), 12.4 - y), (30, 31, 30), .9)]
+    if name == 'well': out.append((np.minimum(both(wide(-z, y, 'M3-D46', (-22.3, 9.75), (1.9, 1.35), 2.2, .17), x), both(wide(z, y, 'M3-D46', (8.9, 9.75), (1.9, 1.35), 2.2, .17), -x)), (104, 107, 102), .7))
     return out
 
 

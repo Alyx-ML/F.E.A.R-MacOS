@@ -71,7 +71,7 @@ LOOKS = dict(panel=((64, 64, 63), (60, 61, 61), 140, 'steel'), armor=((66, 82, 6
 
 def marks(name, x, y, z, n):
     if name != 'disc': return []
-    r, a = np.hypot(x, z), np.degrees(np.arctan2(z, x)); gap = 14 - np.abs((a - 25 + 90) % 180 - 90); return [(both(both(np.abs(r - 2.0) - .47, gap / 57 * r), 4 - y), (172, 192, 184), .92), (both(r - .62, 4 - y), (74, 26, 25), .9)]
+    r, a = np.hypot(x, z), np.degrees(np.arctan2(z, x)); gap = 14 - np.abs((a - 25 + 90) % 180 - 90); return [(both(both(np.abs(r - 2.0) - .47, gap / 57 * r), 4 - y), (120, 134, 128), .92), (both(r - .62, 4 - y), (74, 26, 25), .9)]
 
 
 def shade(name, x, y, z): return 1 - .6 * ((np.hypot(x, z) < 1.33) & (np.hypot(x, z) > .75) & (y < 4.68)) if name == 'disc' else 1.

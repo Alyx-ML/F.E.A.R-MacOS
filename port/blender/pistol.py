@@ -181,6 +181,7 @@ BOX = dict(slide=((-2.3, 2.1, -13), (2.3, 7.35, 12.4)), frame=((-2.1, -10.8, -14
 # triangles of the three levels of detail
 COUNT = dict(slide=(9000, 1500, 260), frame=(10500, 1700, 330), hammer=(1300, 220, 40), trigger=(700, 120, 24), magazine=(1500, 260, 60), cartridge=(260, 60, 0), barrel=(1500, 260, 50),
              catch=(1100, 160, 30), safety=(1300, 180, 30), sights=(700, 160, 40), rod=(400, 60, 16))
+WEAR, EVEN, SHEEN = .25, .85, 1.6                              # a well kept one: few scratches, one tone for each part, more of a mirror than the old one
 LOOKS = dict(slide=STEEL, frame=PLASTIC, hammer=((56, 59, 66), (74, 78, 87), 174, 'ground'), trigger=((44, 46, 50), (60, 62, 67), 160, 'steel'), magazine=((33, 33, 35), (32, 32, 34), 78, 'plastic'),
              cartridge=BRASS, barrel=BRIGHT, catch=BLUED, safety=BLUED, sights=((36, 37, 40), (44, 46, 51), 146, 'steel'), rod=((92, 92, 91), (84, 84, 82), 174, 'plain'))
 
