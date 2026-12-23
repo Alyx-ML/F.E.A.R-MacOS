@@ -1810,6 +1810,7 @@ static void near_depth(id<MTL4ComputeCommandEncoder> ce, int part)       /* 0, a
     [ce dispatchThreads:MTLSizeMake(w >> 3 * part, h >> 3 * part, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 }
 
+static id<MTLTexture> slant;                              /* the Fresnel term of what reflects, at half size */
 /* returns the reflected light of this frame */
 static id<MTLTexture> reflections(id<MTL4ComputeCommandEncoder> ce, uint32_t before, id<MTLTexture> light_map)
 {
@@ -1821,10 +1822,11 @@ static id<MTLTexture> reflections(id<MTL4ComputeCommandEncoder> ce, uint32_t bef
     const camera c = world.c;
     gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.ds);
     const NSUInteger w = bb->tex.width, h = bb->tex.height, div = quality[gp_enh.ssr].div, tw = (w + div - 1) / div, th = (h + div - 1) / div;
-    if (now && (now.width != tw || now.height != th)) { drop(&now); for (int i = 0; i < 2; i++) { drop(&hist[i]); drop(&zhist[i]); } last_frame = 0; }
+    if (now && (now.width != tw || now.height != th)) { drop(&now); for (int i = 0; i < 2; i++) { drop(&hist[i]); drop(&zhist[i]); } drop(&slant); last_frame = 0; }
     if (!now) {
         const MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         now = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, tw, th, 1, rw);
+        slant = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, tw, th, 1, rw);
         for (int i = 0; i < 2; i++) { hist[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, tw, th, 1, rw); zhist[i] = texture(MTLTextureType2D, MTLPixelFormatR32Float, tw, th, 1, rw); }
     }
     static const float strength[4] = { 0, 1.2f, 1.8f, 2.6f };
@@ -1846,8 +1848,8 @@ static id<MTLTexture> reflections(id<MTL4ComputeCommandEncoder> ce, uint32_t bef
     [ctable setTexture:nearest_depth.gpuResourceID atIndex:5];
     [ctable setTexture:relief.gpuResourceID atIndex:6];
     [ce setArgumentTable:ctable];
-    [ce setComputePipelineState:kernel("ssr_trace", -1)];
-    [ce dispatchThreads:MTLSizeMake(tw, th, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [ce setComputePipelineState:kernel("ssr_trace", -1)];                /* every second pixel, the others in the next frame */
+    [ce dispatchThreads:MTLSizeMake((tw + 1) / 2, th, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     between_dispatches(ce);
     gp_gputime_mark_in(ce, "ssr_trace");
     [ctable setTexture:now.gpuResourceID atIndex:0];
@@ -1855,6 +1857,8 @@ static id<MTLTexture> reflections(id<MTL4ComputeCommandEncoder> ce, uint32_t bef
     [ctable setTexture:zhist[cur].gpuResourceID atIndex:2];
     [ctable setTexture:geometry.gpuResourceID atIndex:3];
     [ctable setTexture:material.gpuResourceID atIndex:6];
+    [ctable setTexture:slant.gpuResourceID atIndex:7];
+    [ctable setTexture:relief.gpuResourceID atIndex:8];
     cur ^= 1;
     [ctable setTexture:hist[cur].gpuResourceID atIndex:4];
     [ctable setTexture:zhist[cur].gpuResourceID atIndex:5];
@@ -2597,7 +2601,7 @@ static void surface_effects(void)
     onto.on = on | (gp_enh.ao ? ON_AO : 0) | (uint32_t)(show == SHOW_AO && !gp_enh.ao ? 0 : show);
     id<MTLTexture> const none = geometry_level[3];
     bind_extra(1, geometry); bind_extra(2, light_map ? light_map : none); bind_extra(3, on & ON_GI ? surface_color : none);
-    bind_extra(4, mirrored ? mirrored : none); bind_extra(5, on & ON_SSR ? material : none); bind_extra(6, air ? glow_map : none); bind_extra(7, on & ON_SSR ? relief : none);
+    bind_extra(4, mirrored ? mirrored : none); bind_extra(5, on & ON_SSR ? material : none); bind_extra(6, air ? glow_map : none); bind_extra(7, on & ON_SSR ? slant : none);
     full_screen(@"apply_fs", gp_enh.ao ? visibility : none, bb->tex, OVER, &onto, sizeof onto);
 }
 

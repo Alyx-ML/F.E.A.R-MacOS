@@ -327,7 +327,9 @@ static float3 encode(float3 c)                  // sRGB, continued above 1 and m
 //   near_prep   the nearest depth in tiles of 4x4 to 256x256 pixels, in which a ray skips empty space
 //   ssr_trace   one ray per pixel (or per 2x2 pixels) through the depth buffer, refined by bisection. The color comes from
 //               a mip level of the scene as wide as the lobe of the surface at the hit.
-//   ssr_accum   mean over the last frames, at the place the surface had then, limited to what this frame sees around it
+//               In each frame every second pixel sends one, like the squares of one color on a chessboard.
+//   ssr_accum   mean over the last frames, at the place the surface had then, limited to what this frame sees around it.
+//               slant: the Fresnel term, 0 where nothing mirrors
 //   apply_fs    adds the result to the scene: Fresnel term, specular color, gloss
 // The march and the history follow the author's port of Singularity (d3d9_enhance.m), rewritten for these inputs.
 struct SR {
@@ -340,13 +342,19 @@ struct SR {
 constant float RAY_SPREAD = 0.7f, BUMP_MIRROR = 0.4f;          // how much of the normal map's detail a reflection shows
 // The mean normal of the pixels around p. The detail of the normal map changes from pixel to pixel: rays sent off by single ones of them go
 // their own ways, some find nothing, and the reflection is full of grain. The mean gets shorter the more the normals differ.
-template <typename G> static float3 even_bump(texture2d<float, access::read> bump, G geo, int2 p, float3 N, int2 hi, int from, int to)
+// 2 * quads by 2 * quads pixels, the first at p + from; the sky (geo 0) faces away from the camera and never passes for the same face.
+static float3 even_bump(texture2d<float> bump, texture2d<uint> geo, int2 p, float3 N, int from, int quads)
 {
+    constexpr sampler s(coord::pixel, filter::nearest, address::clamp_to_edge);
     float3 sum = 0.0f; float n = 0.0f;
-    for (int y = from; y <= to; y++) for (int x = from; x <= to; x++) {
-        const uint2 q = uint2(clamp(p + int2(x, y), int2(0), hi)), o = geo.read(q).xy;
-        if (o.y == 0u || dot(geo_normal(o), N) < 0.9f) continue;         // another face
-        sum += geo_bumped(bump.read(q).xy, N, BUMP_MIRROR); n += 1.0f;
+    for (int i = 0; i < quads * quads; i++) {
+        const float2 c = float2(p + from + int2(i % quads, i / quads) * 2) + 1.0f;                    // where four pixels meet
+        const uint4 o = geo.gather(s, c);
+        const float4 x = bump.gather(s, c, int2(0), component::x), y = bump.gather(s, c, int2(0), component::y);
+        for (uint j = 0u; j < 4u; j++) {
+            if (dot(geo_normal(uint2(o[j], 0u)), N) < 0.9f) continue;    // another face
+            sum += geo_bumped(float2(x[j], y[j]), N, BUMP_MIRROR); n += 1.0f;
+        }
     }
     return n > 0.0f ? sum / n : N;
 }
@@ -394,17 +402,19 @@ kernel void near_next(texture2d<float, access::read> in [[texture(0)]], array<te
 
 kernel void ssr_trace(depth2d<float, access::read> zt [[texture(0)]], texture2d<float> scene [[texture(1)]],
                       texture2d<float, access::read> mat [[texture(2)]], texture2d<float, access::write> out [[texture(3)]],
-                      texture2d<uint, access::read> geo [[texture(4)]], texture2d<float, access::read> tiles [[texture(5)]],
-                      texture2d<float, access::read> bump [[texture(6)]], constant SR &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+                      texture2d<uint> geo [[texture(4)]], texture2d<float, access::read> tiles [[texture(5)]],
+                      texture2d<float> bump [[texture(6)]], constant SR &k [[buffer(0)]], uint2 half_g [[thread_position_in_grid]])
 {
     constexpr sampler tri(filter::linear, mip_filter::linear, address::clamp_to_edge);
-    out.write(float4(0.0f), g);
+    const uint2 g = uint2(half_g.x * 2u + ((half_g.y + k.frame) & 1u), half_g.y);        // the pixels of one color of a chessboard
+    if (g.x >= k.traced.x) return;
     uint2 p = min(g * k.div, k.size - 1u);
     float4 m = mat.read(p);
-    if (!mirrors(m)) return;
     uint2 gp = geo.read(p).xy;
-    if (gp.y == 0u) return;
-    float3 v = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp), I = normalize(v), even = even_bump(bump, geo, int2(p), N, int2(k.size) - 1, -1, 2), R = reflect(I, normalize(even));
+    const bool any_ray = gp.y != 0u && mirrors(m);
+    out.write(float4(0.0f, 0.0f, 0.0f, any_ray ? 0.0f : -1.0f), g);
+    if (!any_ray) return;
+    float3 v = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp), I = normalize(v), even = even_bump(bump, geo, int2(p), N, -1, 2), R = reflect(I, normalize(even));
     if (dot(R, N) < 0.02f) R = normalize(R + N * (0.02f - dot(R, N)));   // not into the surface
     // A surface that is not smooth spreads its rays: the mean over the frames gives a reflection that gets softer with the distance to
     // what it shows, at its edges as well.
@@ -488,31 +498,38 @@ struct Plane {
     float operator()(float2 p, float z) const { return z * (a + dot(b, p)) - d; }
 };
 kernel void ssr_accum(texture2d<float, access::read> now [[texture(0)]], texture2d<float> hist [[texture(1)]],
-                      texture2d<float> zhist [[texture(2)]], texture2d<uint, access::read> geo [[texture(3)]],
+                      texture2d<float> zhist [[texture(2)]], texture2d<uint> geo [[texture(3)]],
                       texture2d<float, access::write> out [[texture(4)]], texture2d<float, access::write> zout [[texture(5)]],
-                      texture2d<float, access::read> mat [[texture(6)]], constant SR &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+                      texture2d<float, access::read> mat [[texture(6)]], texture2d<float, access::write> slant [[texture(7)]],
+                      texture2d<float> bump [[texture(8)]], constant SR &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
 {
     constexpr sampler lin(filter::linear, address::clamp_to_edge);
     uint2 p = min(g * k.div, k.size - 1u), gp = geo.read(p).xy;
+    const float4 m = mat.read(p);
     zout.write(float4(gp.y == 0u ? 1.0e9f : geo_z(gp)), g);
-    if (gp.y == 0u || !mirrors(mat.read(p))) { out.write(float4(0.0f), g); return; }
-    float4 c = now.read(g);
+    if (gp.y == 0u || !mirrors(m)) { out.write(float4(0.0f), g); slant.write(float4(0.0f), g); return; }
+    const float3 at = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp);
+    const float away = 1.0f - saturate(dot(normalize(even_bump(bump, geo, int2(p), N, 0, 1)), -normalize(at)));
+    slant.write(float4(max(away * away * away * away, 1.0f / 255.0f)), g);
+    // A few rays find nothing where those next to them do. Unless the surface is a clean mirror, the mean over its nearest pixels is taken.
+    const float side = 0.8f * (1.0f - smoothstep(0.7f, 0.95f, m.a));
+    const bool own = ((g.x + g.y + k.frame) & 1u) == 0u;                 // this pixel has sent a ray in this frame
+    float4 c = own ? max(now.read(g), 0.0f) : float4(0.0f);
+    float n = own ? 1.0f : 0.0f;
     {
-        // A few rays find nothing where those next to them do. Unless the surface is a clean mirror, the mean over its nearest pixels is taken.
-        const float side = 0.8f * (1.0f - smoothstep(0.7f, 0.95f, mat.read(p).a));
-        const float3 at = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp);
         const Plane beside(at, N, k);
         const float same = 1.0f / (0.5f + 0.004f * at.z);
-        float n = 1.0f;
-        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-            const int2 q = int2(g) + int2(x, y);
-            if ((x == 0 && y == 0) || any(q < 0) || any(q >= int2(k.traced))) continue;
+        for (int i = 0; i < 4; i++) {                                    // the pixels with a ray: at the corners of one that has its own, else at the sides
+            const int2 q = int2(g) + (own ? int2(i & 1, i >> 1) * 2 - 1 : (i < 2 ? int2(i * 2 - 1, 0) : int2(0, i * 2 - 5)));
+            if (any(q < 0) || any(q >= int2(k.traced))) continue;
+            const float4 s = now.read(uint2(q));
+            if (s.a < 0.0f) continue;                                    // mirrors nothing
             const uint2 full = min(uint2(q) * k.div, k.size - 1u), o = geo.read(full).xy;
-            if (o.y == 0u || dot(geo_normal(o), N) < 0.9f || !mirrors(mat.read(full))) continue;
-            const float w = side * (x == 0 || y == 0 ? 1.0f : 0.7f) * exp(-abs(beside(float2(full), geo_z(o))) * same);
-            c += now.read(uint2(q)) * w; n += w;
+            if (dot(geo_normal(o), N) < 0.9f) continue;
+            const float w = (own ? side : 1.0f) * exp(-abs(beside(float2(full), geo_z(o))) * same);
+            c += s * w; n += w;
         }
-        c /= n;
+        c = n > 0.01f ? c / n : 0.0f;
     }
     if (k.valid != 0u) {
         int2 top = int2(k.traced) - 1;
@@ -523,13 +540,16 @@ kernel void ssr_accum(texture2d<float, access::read> now [[texture(0)]], texture
         if (q.z > 0.0f && all(uv > 0.0f) && all(uv < 1.0f) && abs(zhist.sample(s_near, uv).r - q.z) < 1.0f + 0.02f * q.z) {
             float4 m1 = 0.0f, m2 = 0.0f;
             for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-                float4 s = now.read(uint2(clamp(int2(g) + int2(x, y) * 2, int2(0), top)));
+                const int2 o = int2(x * 2 + (own ? 0 : (y & 1) * 2 - 1), y * 2);         // these have sent a ray as well
+                float4 s = max(now.read(uint2(clamp(int2(g) + o, int2(0), top))), 0.0f);
                 m1 += s; m2 += s * s;
             }
             m1 /= 9.0f;
             float4 dev = sqrt(max(m2 / 9.0f - m1 * m1, 0.0f)) * 1.5f + 0.004f;
             float moved = length((uv - 0.5f / float2(k.traced)) * float2(k.size) - float2(p));
-            c = mix(clamp(hist.sample(lin, uv), m1 - dev, m1 + dev), c, mix(0.08f, 0.3f, saturate(moved / 12.0f)));
+            // without a ray of its own a clean mirror stays with what it had, which is sharper than its neighbors' mean
+            const float fresh = own ? 1.0f : n > 0.01f ? max(side / 0.8f, 0.1f) : 0.0f;
+            c = mix(clamp(hist.sample(lin, uv), m1 - dev, m1 + dev), c, fresh * mix(0.08f, 0.3f, saturate(moved / 12.0f)));
         }
     }
     out.write(c, g);
@@ -589,10 +609,10 @@ kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, a
 fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> visibility [[texture(0)]],
                          texture2d<uint> geo [[texture(1)]], texture2d<float, access::read> light [[texture(2)]],
                          texture2d<float, access::read> albedo [[texture(3)]], texture2d<float, access::read> refl [[texture(4)]],
-                         texture2d<float, access::read> mat [[texture(5)]], texture2d<float, access::read> glow [[texture(6)]], texture2d<float, access::read> bump [[texture(7)]], constant AP &k [[buffer(0)]])
+                         texture2d<float, access::read> mat [[texture(5)]], texture2d<float, access::read> glow [[texture(6)]], texture2d<float, access::read> slant [[texture(7)]], constant AP &k [[buffer(0)]])
 {
-    int2 p = int2(in.pos.xy), hi = int2(k.size) - 1;
-    uint2 g = geo.read(uint2(p)).xy;
+    const int2 p = int2(in.pos.xy);
+    const uint2 g = geo.read(uint2(p)).xy;
     const float3 air = k.on & ON_GLOW ? glow_at(glow, uint2(p), g) : float3(0.0f);          // volumetric.metal
     if (g.y == 0u) return (k.on & SHOW) ? float4(0.0f, 0.0f, 0.0f, dst.a) : max3(air.r, air.g, air.b) < 2e-5f ? dst : float4(encode(decode(max(dst.rgb, 0.0f)) + air), dst.a);
     const float z = geo_z(g);
@@ -602,43 +622,46 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
     c = decode(c);
     const float same = 1.0f / (0.5f + 0.004f * z);                       // how far the samples may lie beside the surface
     const Plane beside(v, N, k);
-    if (k.on & ON_GI) {
-        int2 b = p >> 1, top = int2(k.half_size) - 1;
-        float2 f = float2(p & 1) * 0.5f;
-        float3 sum = 0.0f; float n = 0.0f;
-        for (int i = 0; i < 4; i++) {                                    // the nearby samples that lie on the same surface
-            int2 o = int2(i & 1, i >> 1), q = min(b + o, top);
-            float4 s = light.read(uint2(q));
+    const bool lit = (k.on & ON_GI) != 0u;
+    float4 m = 0.0f;
+    if (k.on & ON_SSR) m = mat.read(uint2(p));
+    if (k.on & SHOW_MAT) return m;
+    const bool shines = mirrors(m);
+    if (lit || shines) {
+        // Both are at half size: the nearby samples that lie on the same surface. A pixel that has a sample of its own takes that one,
+        // the others lie between two of them. Only where both belong to another surface the remaining two are read.
+        const int2 b = p >> 1, top = int2(k.half_size) - 1, odd = p & 1;
+        bool found = false;
+        float3 sum = 0.0f; float n = 0.0f, slope = 0.0f, rn = 0.0f;
+        float4 r = 0.0f;
+        for (int i = 0; i < 4; i++) {
+            if ((i == 1 && all(odd == 0)) || (i == 2 && (found || any(odd == 0)))) break;
+            const uint2 q = uint2(min(b + (i == 0 ? int2(0) : i == 1 ? odd : i == 2 ? int2(1, 0) : int2(0, 1)), top));
+            const float4 s = lit ? light.read(q) : float4(0.0f, 0.0f, 0.0f, geo_z(geo.read(q, 1u).xy));
             if (s.a <= 0.0f) continue;
-            float w = ((o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) + 0.01f) * (exp(-abs(beside(float2(q * 2), s.a)) * same) + 1e-4f);
-            sum += s.rgb * w; n += w;
-        }
-        float3 e = n > 0.0f ? bounced(sum / n, k.light, c) : float3(0.0f);
-        if (k.on & ON_AO) e *= mix(1.0f, saturate(visibility.read(uint2(p)).x), 0.85f);     // corners stay dark: the bounced light does not get there either
-        if (k.on & SHOW_GI) return float4(encode(e), dst.a);
-        c += e * decode(albedo.read(uint2(p)).rgb);
-    }
-    if (k.on & ON_SSR) {
-        float4 m = mat.read(uint2(p));
-        if (k.on & SHOW_MAT) return m;
-        if (mirrors(m)) {
-            float4 r = 0.0f;
-            if (k.div == 1u) r = refl.read(uint2(p));
-            else {
-                float2 h = float2(p) / float(k.div);
-                int2 b = int2(h), top = int2(k.traced) - 1;
-                float2 f = h - float2(b);
-                float sum = 0.0f;
-                for (int i = 0; i < 4; i++) {
-                    int2 o = int2(i & 1, i >> 1), q = min(b + o, top), full = min(q * int(k.div), hi);
-                    float w = (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y) * saturate(1.0f - abs(beside(float2(full), geo_z(geo.read(uint2(full)).xy))) * same) * (mirrors(mat.read(uint2(full))) ? 1.0f : 0.0f) + 1e-5f;       // what mirrors nothing has no reflection to give
-                    r += refl.read(uint2(q)) * w; sum += w;
-                }
-                r /= sum;
+            const float off = abs(beside(float2(q * 2u), s.a)) * same;
+            found |= off < 1.0f;
+            if (lit) {
+                const float w = exp(-off) + 1e-4f;
+                sum += s.rgb * w; n += w;
             }
+            if (shines) {
+                const float t = slant.read(q).x;
+                if (t == 0.0f) continue;                                 // what mirrors nothing has no reflection to give
+                const float w = saturate(1.0f - off) + 1e-5f;
+                r += refl.read(q) * w; slope += t * w; rn += w;
+            }
+        }
+        if (lit) {
+            float3 e = n > 0.0f ? bounced(sum / n, k.light, c) : float3(0.0f);
+            if (k.on & ON_AO) e *= mix(1.0f, saturate(visibility.read(uint2(p)).x), 0.85f);     // corners stay dark: the bounced light does not get there either
+            if (k.on & SHOW_GI) return float4(encode(e), dst.a);
+            c += e * decode(albedo.read(uint2(p)).rgb);
+        }
+        if (rn > 0.0f) {
+            r /= rn;
             if (k.on & SHOW_SSR) return r;
-            float fresnel = r.a < 0.002f ? 0.0f : pow(1.0f - saturate(dot(normalize(even_bump(bump, geo, p, N, hi, -1, 1)), -normalize(v))), 4.0f);
-            float3 F = saturate(saturate(m.rgb) * mirror(m.a) * (0.22f + 0.78f * fresnel) * k.mirror);
+            const float3 F = saturate(saturate(m.rgb) * mirror(m.a) * (0.22f + 0.78f * slope / rn) * k.mirror);
             c = c * (1.0f - F * r.a) + r.rgb * F;
         }
     }
