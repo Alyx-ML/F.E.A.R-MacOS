@@ -98,21 +98,23 @@ static NSString *game_folder_from(NSString *path)
     return found.firstObject;
 }
 
-static NSTask *converter_task(NSArray *args, id out)
+static NSTask *python_task(NSString *script, NSArray *args, id out)
 {
     NSString *converter = converter_dir();
     NSTask *t = [NSTask new];
     t.executableURL = [NSURL fileURLWithPath:[converter stringByAppendingPathComponent:@"toolchain/python/bin/python3"]];
-    t.arguments = [@[@"-B", [converter stringByAppendingPathComponent:@"tools/convert.py"]] arrayByAddingObjectsFromArray:args];
+    t.arguments = [@[@"-B", [converter stringByAppendingPathComponent:script]] arrayByAddingObjectsFromArray:args];
     t.standardOutput = out; t.standardError = out;
     t.currentDirectoryURL = [NSURL fileURLWithPath:converter];
     /* Python's cache files would break the seal of the app's signature; a player's own Python settings do not apply */
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
     for (NSString *key in env.allKeys) if ([key hasPrefix:@"PYTHON"]) [env removeObjectForKey:key];
     env[@"PYTHONDONTWRITEBYTECODE"] = @"1";
+    env[@"PYTHONPATH"] = [converter stringByAppendingPathComponent:@"weapon-libs"];
     t.environment = env;
     return t;
 }
+static NSTask *converter_task(NSArray *args, id out) { return python_task(@"tools/convert.py", args, out); }
 /* why a folder with FEAR.exe cannot be used, in the player's words; nil when it can. Every version of the game is accepted
    whose files can be converted (tools/gamecheck.py); *tested tells whether it is the one the port is tested with. */
 static NSString *folder_problem(NSString *dir, bool *tested)
@@ -203,6 +205,17 @@ static bool cache_is_valid(NSString *game)
     if (!is_file([cache_dir() stringByAppendingPathComponent:@"manifest.json"])) return false;
     NSTask *t = converter_task(@[@"--check", game, cache_dir()], NSFileHandle.fileHandleWithNullDevice);
     if (![t launchAndReturnError:nil]) return false;           /* the setup that follows reports why */
+    [t waitUntilExit];
+    return t.terminationStatus == 0;
+}
+/* The new weapons, gloves and sleeves (port/blender) are made on the player's Mac, because they take their colors and movements
+   from the game. They lie beside the cache, which a new conversion empties. */
+static NSString *weapons_path(void) { return [support_dir() stringByAppendingPathComponent:@"Models/FEARMacModels.Arch00"]; }
+static bool weapons_are_made(NSString *game)
+{
+    if (!is_file(weapons_path())) return false;
+    NSTask *t = python_task(@"blender/pack.py", @[game, weapons_path()], NSFileHandle.fileHandleWithNullDevice);
+    if (![t launchAndReturnError:nil]) return false;
     [t waitUntilExit];
     return t.terminationStatus == 0;
 }
@@ -330,7 +343,7 @@ static NSTextField *heading(NSString *s, CGFloat size, unsigned color)
 - (void)highlight:(BOOL)on { [super highlight:on]; self.layer.backgroundColor = rgb(on ? 0x8E1010u : C_RED, 1).CGColor; }
 @end
 
-typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, FAILED, READY };
+typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, WEAPONS, FAILED, READY };
 
 @class LauncherController;
 @interface LauncherView : NSView                        /* the whole window takes a dropped game folder */
@@ -345,15 +358,15 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, FAILED, READY 
 @property (strong) NSStackView *content;
 @property (strong) LauncherBar *bar;
 @property (strong) NSTextField *status;
-@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *temporal, *blur, *pbr, *textures, *models, *sound;
-@property (copy) NSString *game, *problem, *details;
+@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *temporal, *blur, *pbr, *textures, *sound;
+@property (copy) NSString *game, *problem, *details, *weapons_problem;
 @property (strong) NSTask *task, *sharpener;                /* sharpener: gp_upscale_all() */
 @property (strong) NSButton *sharpen_all;
 @property (strong) NSTextField *hint;
 @property (strong) id<NSObject> awake;
 @property launcher_state state;
 @property int run;                                      /* counts searches and setups: results of an older one are ignored */
-@property BOOL play, quit, untested;
+@property BOOL play, quit, untested, weapons_made;
 - (void)use:(NSString *)path;
 @end
 
@@ -455,6 +468,16 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [body addObject:text(@"This happens once and takes several minutes. You can use your Mac in the meantime. If you quit, setup continues where it stopped.", 12, NSFontWeightRegular, C_HINT)];
         [body addObject:[self folder_row]];
         break;
+    case WEAPONS:
+        title = @"Making the weapons";
+        self.bar = [LauncherBar new];
+        self.status = text(@"Making the weapons", 13, NSFontWeightMedium, C_TEXT);
+        [body addObject:self.bar];
+        [body addObject:self.status];
+        [body addObject:text(@"Your weapons, gloves and sleeves are made anew from your copy of the game, with far more detail. This happens once and takes 10 minutes or more. You can use your Mac in the meantime. If you quit or play now, it continues the next time you open this app.", 12, NSFontWeightRegular, C_HINT)];
+        [body addObject:[self button:@"Play Now with the Old Weapons" action:@selector(skip_weapons:) main:NO]];
+        [body addObject:[self folder_row]];
+        break;
     case FAILED:
         title = @"Setup didn't finish";
         [body addObject:text(self.problem, 13, NSFontWeightMedium, C_WARN)];
@@ -523,15 +546,6 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.sound.toolTip = @"Places every sound around you, muffles it behind walls, and works out the echo of the room you are in from the shape of the level (Steam Audio). Automatic asks your Mac whether you wear headphones. Off is the plain stereo of the original game.";
         [self.sound addItemsWithTitles:@[@"Automatic", @"Headphones", @"Speakers", @"Off"]];
         [self.sound selectItemAtIndex:MAX(0, MIN(3, [NSUserDefaults.standardUserDefaults integerForKey:@GP_SOUND_KEY]))];
-        char models[PATH_MAX];
-        self.models = nil;
-        if (gp_files_models(cache_dir().fileSystemRepresentation, models, sizeof models)) {        /* made with port/blender */
-            self.models = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-            self.models.accessibilityLabel = @"Weapon and Hands";
-            self.models.toolTip = @"Detailed uses the finer pistol, gloves and sleeves made from your copy of the game.";
-            [self.models addItemsWithTitles:@[@"Detailed", @"Original"]];
-            [self.models selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_MODELS_KEY] ? 1 : 0];
-        }
         NSButton *play = [self button:@"Play" action:@selector(play:) main:YES];
         [play.widthAnchor constraintEqualToConstant:TEXT_W].active = YES;
         [body addObject:[self row:@[text(@"Resolution", 13, NSFontWeightRegular, C_TEXT), self.resolution]]];
@@ -544,13 +558,12 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.sharpen_all = [NSButton buttonWithTitle:@"Do All Now" target:self action:@selector(sharpen:)];
         self.sharpen_all.toolTip = @"Sharpens the textures of the whole game while this window is open. It takes hours, mostly on the Neural Engine, and is faster while nobody uses the Mac. You can stop at any time and go on later; what is done is kept.";
         [body addObject:[self row:@[text(@"Sharper Textures", 13, NSFontWeightRegular, C_TEXT), self.textures, self.sharpen_all]]];
-        if (self.models) [body addObject:[self row:@[text(@"Weapon and Hands", 13, NSFontWeightRegular, C_TEXT), self.models]]];
         [body addObject:[self row:@[text(@"MetalFX Temporal", 13, NSFontWeightRegular, C_TEXT), self.temporal]]];
         [body addObject:[self row:@[text(@"Motion Blur", 13, NSFontWeightRegular, C_TEXT), self.blur]]];
         [body addObject:[self row:@[text(@"3D Sound", 13, NSFontWeightRegular, C_TEXT), self.sound]]];
         [body addObject:play];
         if (self.untested) [body addObject:text(@"This version of F.E.A.R. hasn't been tested with this app. If something doesn't work, please report it on GitHub.", 12, NSFontWeightRegular, C_WARN)];
-        self.hint = text(HINT, 12, NSFontWeightRegular, C_HINT);
+        self.hint = text(self.weapons_problem ?: HINT, 12, NSFontWeightRegular, self.weapons_problem ? C_WARN : C_HINT);
         [body addObject:self.hint];
         [body addObject:[self folder_row]];
         break; }
@@ -758,16 +771,18 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     int run = ++self.run;
     self.game = game;
     self.problem = nil;
+    self.weapons_problem = nil;
     [NSUserDefaults.standardUserDefaults setObject:game forKey:DEFAULTS_KEY];
     [self show_art];
     [self show:SETUP];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        bool ready = cache_is_valid(game), tested = true;
+        bool ready = cache_is_valid(game), tested = true, weapons = weapons_are_made(game);
         folder_problem(game, &tested);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (run != self.run) return;
             self.untested = !tested;
-            if (ready) [self show:READY]; else [self convert];
+            self.weapons_made = weapons;
+            if (ready) [self make_weapons]; else [self convert];
         });
     });
 }
@@ -839,19 +854,13 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     self.details = details;
     [self show:FAILED];
 }
-- (void)convert
+/* Runs a script that prints its PROGRESS, and shows it. even: from where on it runs at an even pace; settled: how much of that
+   it takes for an estimate. done gets how it ended and what else it printed, unless the player went elsewhere meanwhile. */
+- (void)run:(NSTask *)t output:(NSPipe *)out even:(double)even settled:(double)settled reason:(NSString *)reason done:(void (^)(int status, NSString *details))done
 {
     int run = self.run;
-    NSNumber *space = nil;
-    [[NSURL fileURLWithPath:support_dir()] getResourceValue:&space forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
-    if (space && space.longLongValue < SETUP_FREE_BYTES) {
-        [self fail:[NSString stringWithFormat:@"Setup needs %lld GB of free disk space for a while. Free some space and try again.", SETUP_FREE_BYTES >> 30] details:nil];
-        return;
-    }
     self.bar.value = 0;
-    self.awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityIdleSystemSleepDisabled reason:@"Setting up the game"];
-    NSPipe *out = [NSPipe pipe];
-    NSTask *t = converter_task(@[self.game, cache_dir()], out);
+    self.awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityIdleSystemSleepDisabled reason:reason];
     NSMutableString *other = [NSMutableString string];             /* output that is not progress: error details */
     NSMutableData *partial = [NSMutableData data];
     __block double first = -1, last = 0;                           /* where and when the time estimate starts */
@@ -861,13 +870,13 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         NSScanner *s = [NSScanner scannerWithString:[line substringFromIndex:9]];
         double p = 0;
         if (![s scanDouble:&p]) return;
-        /* the conversion (from 0.1 on) runs at an even pace; what an earlier setup left done passes in a moment */
+        /* what an earlier setup left done passes in a moment */
         double now = CACurrentMediaTime();
-        if (p >= 0.1 && (first < 0 || (p > last && now - begun < 3))) { first = p; begun = now; }
+        if (p >= even && (first < 0 || (p > last && now - begun < 3))) { first = p; begun = now; }
         last = p;
         NSString *what = [[s.string substringFromIndex:s.scanLocation] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
         double spent = now - begun;
-        if (first >= 0 && p - first > 0.05 && spent > 15 && p < 0.95) {
+        if (first >= 0 && p - first > settled && spent > 15 && p < 0.95) {
             int minutes = (int)ceil(spent / (p - first) * (1 - p) / 60);
             what = [what stringByAppendingFormat:minutes > 1 ? @" · about %d minutes left" : @" · about a minute left", minutes];
         }
@@ -878,14 +887,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [t waitUntilExit];
         if (run != self.run) return;
         [self stop_task];
-        if (t.terminationStatus == 0) {
-            [self show:READY];
-            if (!NSApp.isActive) [NSApp requestUserAttention:NSInformationalRequest];
-            return;
-        }
-        NSString *tail = other.length > 6000 ? [other substringFromIndex:other.length - 6000] : other;
-        [self fail:@"Something went wrong while the game was converted. Try again; setup continues where it stopped. If it happens again, use Copy Details and report the problem on GitHub."
-           details:tail.length ? tail : @"The converter stopped without a message."];
+        done(t.terminationStatus, other.length > 6000 ? [other substringFromIndex:other.length - 6000] : other);
     };
     out.fileHandleForReading.readabilityHandler = ^(NSFileHandle *h) {
         NSData *data = h.availableData;
@@ -906,8 +908,61 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         out.fileHandleForReading.readabilityHandler = nil;
         self.task = nil;
         [self stop_task];
-        [self fail:@"The converter in this app can't be started. Download the app again." details:err.localizedDescription];
+        done(-1, err.localizedDescription);
     }
+}
+static bool has_space(void)
+{
+    NSNumber *space = nil;
+    [[NSURL fileURLWithPath:support_dir()] getResourceValue:&space forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
+    return !space || space.longLongValue >= SETUP_FREE_BYTES;
+}
+- (void)convert
+{
+    if (!has_space()) {
+        [self fail:[NSString stringWithFormat:@"Setup needs %lld GB of free disk space for a while. Free some space and try again.", SETUP_FREE_BYTES >> 30] details:nil];
+        return;
+    }
+    NSPipe *out = [NSPipe pipe];
+    [self run:converter_task(@[self.game, cache_dir()], out) output:out even:0.1 settled:0.05 reason:@"Setting up the game" done:^(int status, NSString *details) {
+        if (status == 0) [self make_weapons];
+        else if (status < 0) [self fail:@"The converter in this app can't be started. Download the app again." details:details];
+        else [self fail:@"Something went wrong while the game was converted. Try again; setup continues where it stopped. If it happens again, use Copy Details and report the problem on GitHub."
+                details:details.length ? details : @"The converter stopped without a message."];
+    }];
+}
+/* Without them the game has its own weapons, so nothing here keeps the player from playing. */
+- (void)make_weapons
+{
+    if (self.weapons_made) { [self ready]; return; }
+    if (!has_space()) {
+        self.weapons_problem = [NSString stringWithFormat:@"The new weapons need %lld GB of free disk space for a while. Until then the game shows its old ones.", SETUP_FREE_BYTES >> 30];
+        [self ready];
+        return;
+    }
+    [self show:WEAPONS];
+    NSPipe *out = [NSPipe pipe];
+    [self run:python_task(@"blender/make.py", @[@"--progress", self.game, weapons_path()], out) output:out even:0 settled:0.2 reason:@"Making the weapons" done:^(int status, NSString *details) {
+        self.weapons_made = status == 0;
+        if (status) {
+            NSLog(@"the weapons could not be made (%d): %@", status, details);
+            self.weapons_problem = @"The new weapons couldn't be made, so the game shows its old ones. This app tries again the next time you open it.";
+        }
+        [self ready];
+    }];
+}
+- (void)ready
+{
+    const bool waited = self.state == SETUP || self.state == WEAPONS;
+    [self show:READY];
+    if (waited && !NSApp.isActive) [NSApp requestUserAttention:NSInformationalRequest];
+}
+- (IBAction)skip_weapons:(id)sender
+{
+    (void)sender;
+    self.run++;
+    [self stop_task];
+    [self show:READY];
 }
 
 /* ---- buttons */
@@ -964,7 +1019,6 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     [NSUserDefaults.standardUserDefaults setBool:self.textures.indexOfSelectedItem == 0 forKey:@GP_TEXTURES_KEY];
     [NSUserDefaults.standardUserDefaults setInteger:self.blur.indexOfSelectedItem forKey:@GP_BLUR_KEY];
     [NSUserDefaults.standardUserDefaults setInteger:self.sound.indexOfSelectedItem forKey:@GP_SOUND_KEY];
-    if (self.models) [NSUserDefaults.standardUserDefaults setBool:self.models.indexOfSelectedItem == 1 forKey:@GP_MODELS_KEY];
     self.play = YES;
     [self wake];
 }

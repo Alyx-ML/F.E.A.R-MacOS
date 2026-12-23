@@ -31,6 +31,11 @@ strip -S "$CONV/build/srw/srw" "$CONV/build/llasm"
 cp "$PORT"/runtime/llasm/*.llinc "$CONV/runtime/llasm/"
 cp "$PORT"/third_party/SR/SR/llasm-support/*.llinc "$PORT"/third_party/SR/SR/llasm-support/*.h "$CONV/third_party/SR/SR/llasm-support/"
 cp -R "$PORT/.pydeps/capstone" "$PORT/.pydeps/ordlookup" "$PORT/.pydeps/pefile.py" "$PORT/.pydeps/peutils.py" "$CONV/pydeps/"
+# what makes the new weapons on the player's Mac, with the libraries it needs
+[ -d "$PORT/.pydeps/weapons" ] || "$PORT/tools/weapon_libs.sh" "$PORT/.pydeps/weapons"
+mkdir -p "$CONV/blender"
+cp "$PORT"/blender/*.py "$PORT"/blender/*.npz "$CONV/blender/"; rm "$CONV/blender/scene.py"        # that one is for Blender
+cp -R "$PORT/.pydeps/weapons" "$CONV/weapon-libs"
 find "$CONV" -name __pycache__ -prune -exec rm -rf {} +
 
 # the app icon is our own drawing; the game's art is only ever read from the player's copy (gp_launcher_art.m)
@@ -45,6 +50,9 @@ mkdir -p "$RES/licenses"
 cp "$CONV"/toolchain/licenses/*.txt "$RES/licenses/"
 cp "$PORT/.pydeps/capstone-5.0.9.dist-info/LICENSE.TXT" "$RES/licenses/capstone-LICENSE.txt"
 cp "$PORT/.pydeps/pefile-2024.8.26.dist-info/LICENSE" "$RES/licenses/pefile-LICENSE.txt"
+for l in numpy:numpy-*/licenses/LICENSE.txt scipy:scipy-*/LICENSE.txt OpenCV:opencv*/LICENSE.txt OpenCV-3RD-PARTY:opencv*/LICENSE-3RD-PARTY.txt Pillow:pillow-*/licenses/LICENSE; do
+  cp "$PORT"/.pydeps/weapons/${l#*:} "$RES/licenses/${l%%:*}-LICENSE.txt"
+done
 cp "$PORT/third_party/SR/SR/README.md" "$RES/licenses/SR-README.md" 2>/dev/null || true
 cp "$PORT"/third_party/licenses/*.txt "$PORT"/third_party/CORTAO/LICENSE-*.txt "$RES/licenses/"
 cp "$PORT/third_party/SteamAudio/THIRDPARTY.md" "$RES/licenses/SteamAudio-THIRDPARTY.md"
@@ -54,6 +62,8 @@ Game controllers use SDL3 (zlib licence).
 Graphics: CORTAO and XeGTAO (MIT) for ambient occlusion, vwa-code and UnityPCSS (MIT) for PCSS shadows, GT7 tone mapping
 by Polyphony Digital (MIT), SMAA by Jorge Jimenez and others (MIT) for anti-aliasing, Screen Space Shadows by Bend Studio (Apache-2.0,
 Copyright 2023 Sony Interactive Entertainment; changed) for contact shadows.
+The weapons are made with NumPy and SciPy (BSD), Pillow (MIT-CMU) and OpenCV (Apache-2.0; its package holds FFmpeg, LGPL 2.1, as separate
+libraries), all unchanged.
 Sound: Steam Audio by Valve (Apache-2.0), unchanged, with the third-party code named in SteamAudio-THIRDPARTY.md.
 The first-launch converter bundles LLVM/LLD (Apache-2.0 with LLVM exception), zstd (BSD), z3 (MIT) and CPython (PSF licence).
 The app contains no game files and no code derived from the game. The converted game code is created on the

@@ -23,7 +23,8 @@ none and is the one the port is tested with. See [Supported copies](#supported-c
    - Open **System Settings > Privacy & Security** and scroll down to the message about FEAR Native.
    - Click **Open Anyway** and confirm.
 4. **Wait for the setup, then press Play.** The launcher finds your game folder and sets the game up by itself. This takes
-   about 6 minutes on an M4 Pro, longer on a slower Mac, and happens only once.
+   about 6 minutes on an M4 Pro, longer on a slower Mac, and happens only once. Then it makes the new weapons, which takes
+   several minutes more; you can also play first and leave that for later.
 
 From then on, open the app and press **Play**. The launcher also lets you choose the resolution and **Full Screen** or
 **Window**. Control-Command-F switches between the two during the game.
@@ -64,7 +65,7 @@ Many disc and Steam copies are protected. The launcher checks your copy first an
 ### What the setup does
 
 The setup converts the game's code for your Mac's processor. It needs 2 GB of free disk space while it runs and keeps about
-90 MB in `~/Library/Application Support/FEAR Native/`. Nothing else has to be installed, and your game folder is not
+90 MB in `~/Library/Application Support/FEAR Native/`, and another 435 MB for the new weapons. Nothing else has to be installed, and your game folder is not
 changed. If you quit during the setup, it continues where it stopped. It runs again by itself after an update of the app.
 
 ## Graphics options
@@ -141,15 +142,15 @@ about 550 megabytes on the disk. Smoke, fire and flashes stay as they are, becau
 skies that are cube maps, pictures smaller than 16 pixels, and the maps that hold numbers instead of colors, such as shininess;
 Realistic Materials takes care of the relief.
 
-**Weapon and Hands** appears in the launcher once you have made finer models of the weapons, the gloves and the sleeves, on the game's
-own animations. Every weapon keeps the shape, the parts, the markings and the colors that it has in the game, but is made again from
-scratch with 14 to 29 times the triangles: round barrels, real screws, seams, vents and checkering, engraved lettering, and
-surfaces that tell bare steel, paint, polymer and rubber apart. There are 13: the pistol, also when you carry two, the submachine gun,
-the assault rifle, the shotgun, the semi-automatic rifle, the nail gun, the particle weapon, the repeating cannon, the rocket
-launcher, the grenade, the proximity mine, the remote bomb and its detonator. A script puts them together with your copy of the game in
-15 to 20 minutes; none of the game's own models are in this repository or in the app. It needs Python 3 with numpy, scipy,
-opencv-python and Pillow. From a copy of this repository, run `python3 port/blender/make.py "<your game folder>"`. *Original* in the
-launcher switches back to the game's own models.
+**New weapons, gloves and sleeves** are part of the game for everyone, on the game's own animations. Every weapon keeps the shape, the parts,
+the markings and the colors that it has in the game, but is made again from scratch with 14 to 34 times the triangles: round barrels, real
+screws, seams, vents and checkering, engraved lettering, and surfaces that tell bare steel, paint, polymer and rubber apart. There are 13:
+the pistol, also when you carry two, the submachine gun, the assault rifle, the shotgun, the semi-automatic rifle, the nail gun, the
+particle weapon, the repeating cannon, the rocket launcher, the grenade, the proximity mine, the remote bomb and its detonator. They take
+their tone and wear from your copy of the game, so the app makes them on your Mac: once, at the end of the setup.
+None of the game's own models are in this repository or in the app. You need not wait: **Play Now with the Old Weapons** starts the game
+at once, and the app goes on the next time you open it. The result takes about 435 megabytes in
+`~/Library/Application Support/FEAR Native/Models`.
 
 **Motion Blur** is off by default as well. In the launcher, *Moving Objects* blurs people and things that move quickly, and
 *Objects and Camera* also blurs the picture when you turn. Your weapon stays sharp while you turn, and the blur is equally

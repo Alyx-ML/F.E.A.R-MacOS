@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Makes new weapons and finer gloves and sleeves for a player's own copy of F.E.A.R., as an archive that the port loads after the
-game's. Nothing of the game is in this folder, but what this writes holds the game's artwork: keep it on your Mac.
+game's. Nothing of the game is in this folder, but what this writes holds the game's artwork: keep it on your Mac. The app does this by itself when
+it is set up.
 
     python3 make.py <game folder> [output archive]
 
 Needs numpy, scipy, opencv-python and Pillow. model00p.py reads and writes the models, solid.py makes the weapons from the files named after them,
 refine.py the shapes of the hands, detail.py their maps, and scene.py shows the results in Blender. Without an output archive it goes where the app
 looks for it: ~/Library/Application Support/FEAR Native/Models/FEARMacModels.Arch00"""
-import importlib, io, os, re, sys
-from concurrent.futures import ProcessPoolExecutor
+import importlib, io, os, re, shutil, sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 from PIL import Image
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools')]
-import archive, detail, finish, ltar, model00p, refine, solid
+import archive, detail, finish, ltar, model00p, pack, refine, solid
 
 PLAYER, ARMS, SKIN, HH = 'chars/models/player.model00p', 'chars/skins/player_new_%s.dds', 'guns/skins_pv/%s_%s.dds', 'guns/models_hh/%s.model00p'
 
@@ -141,12 +142,30 @@ def arms(game):
     return [(PLAYER, m.with_meshes(new)), (ARMS % 'n', detail.dds(np.dstack([n, like(maps[ARMS % 'n'][..., 3], n.shape)]))), (ARMS % 's', detail.dds(s))]
 
 
+def part(job):
+    """one weapon, or the arms, into an archive of its own: what is done stays done if the player quits"""
+    name, game, path = job
+    if not os.path.exists(path): archive.write(path, arms(game) if name == 'arms' else weapon((name, game)))
+    return name
+
+
+def workers():
+    """each needs up to four processors and three gigabytes"""
+    return max(1, min(4, os.cpu_count() // 4, os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') // (6 << 30)))
+
+
 def main():
-    if len(sys.argv) not in (2, 3): raise SystemExit(__doc__)
-    path = sys.argv[2] if len(sys.argv) == 3 else os.path.expanduser('~/Library/Application Support/FEAR Native/Models/FEARMacModels.Arch00')
-    with ProcessPoolExecutor(2) as pool: made = arms(sys.argv[1]) + [f for part in pool.map(weapon, [(w, sys.argv[1]) for w in WEAPONS]) for f in part]
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    archive.write(path, made)
+    args = [a for a in sys.argv[1:] if a != '--progress']; told = len(args) < len(sys.argv) - 1            # --progress: for the launcher
+    if len(args) not in (1, 2): raise SystemExit(__doc__)
+    game = args[0]; path = os.path.abspath(args[1] if len(args) == 2 else os.path.expanduser('~/Library/Application Support/FEAR Native/Models/FEARMacModels.Arch00'))
+    parts = '%s.parts-%s' % (path, pack.stamp(game)); os.makedirs(parts, exist_ok=True); names = ['arms', *WEAPONS]; at = lambda n: os.path.join(parts, n + '.Arch00')
+    say = lambda n: told and print('PROGRESS %.3f Making the weapons: %d of %d' % (n / (len(names) + .2), min(n + 1, len(names)), len(names)), flush=True)
+    os.nice(10); say(0)                                                                                    # the Mac stays usable meanwhile
+    with ProcessPoolExecutor(workers()) as pool:
+        for n, f in enumerate(as_completed([pool.submit(part, (n, game, at(n))) for n in names]), 1): f.result(); say(n)
+    made = []
+    for n in names: f, entries = ltar.read(at(n)); made += [(e[0], ltar.data(f, e)) for e in entries]
+    archive.write(path, made); pack.finished(game, path); shutil.rmtree(parts)
     print('%s: %d files, %.1f MB' % (path, len(made), os.path.getsize(path) / 1e6))
 
 

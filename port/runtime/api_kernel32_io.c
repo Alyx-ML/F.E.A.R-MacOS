@@ -170,7 +170,7 @@ const char *gp_user_root(void) { return user_root(); }
 #define MAC_ARCHIVE "FEARMac.Arch00"
 #define ARCHIVE_LIST "Default.archcfg"
 static char overlay_dir[PATH_MAX];
-/* Finer models of the weapon and the player's arms, if the player has made them from their own copy of the game (port/blender). They
+/* Finer models of the weapon and the player's arms, which the launcher makes from the player's own copy of the game (port/blender). They
    are a second extra archive, in a folder beside the cache, because a new conversion empties the cache. */
 #define MODELS_ARCHIVE "FEARMacModels.Arch00"
 static char models_archive[PATH_MAX];                      /* empty: the game's own models */
@@ -183,7 +183,7 @@ const char *gp_files_models_used(void) { return models_archive; }
 static bool wants_models(void)
 {
     const char *v = getenv("GP_MODELS");                   /* developers: 0 for the game's own */
-    return v ? atoi(v) != 0 : !CFPreferencesGetAppBooleanValue(CFSTR(GP_MODELS_KEY), kCFPreferencesCurrentApplication, NULL);
+    return !v || atoi(v) != 0;
 }
 /* HDR is on unless the player turns it off. The menu that the converter wrote has 0 for its Off, which is also what profiles
    hold whose player never chose. Off becomes -1, as with the other options of that kind (gp_enhance.m). Changing the
