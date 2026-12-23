@@ -34,6 +34,7 @@ cp -R "$PORT/.pydeps/capstone" "$PORT/.pydeps/ordlookup" "$PORT/.pydeps/pefile.p
 # what makes the new weapons on the player's Mac, with the libraries it needs
 [ -d "$PORT/.pydeps/weapons" ] || "$PORT/tools/weapon_libs.sh" "$PORT/.pydeps/weapons"
 mkdir -p "$CONV/blender"
+mkdir -p "$CONV/menu"; cp "$PORT/menu/menu.py" "$CONV/menu/"        # newer choices in the game's options; not part of the converter's id
 cp "$PORT"/blender/*.py "$PORT"/blender/*.npz "$CONV/blender/"; rm "$CONV/blender/scene.py"        # that one is for Blender
 cp -R "$PORT/.pydeps/weapons" "$CONV/weapon-libs"
 find "$CONV" -name __pycache__ -prune -exec rm -rf {} +

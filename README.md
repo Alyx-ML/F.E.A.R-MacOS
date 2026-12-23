@@ -76,7 +76,7 @@ your player profile.
 
 | Option | Values | Default | What it does |
 |---|---|---|---|
-| Anti-Aliasing (SMAA) | Off, SMAA 1x, SMAA 2x | SMAA 2x | Smooths jagged edges. SMAA 2x also combines two frames, which calms fine lines that flicker. |
+| Anti-Aliasing | Off, SMAA 1x, MetalFX Temporal, SMAA 2x | SMAA 2x | Smooths jagged edges. SMAA 2x (T2x) also combines two frames, which calms fine lines that flicker. MetalFX Temporal combines many and takes the place of SMAA. |
 | Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Medium | Keeps bounced light out of corners, creases and the places where objects touch, down to the relief of a surface. Direct light stays clean, and colored surfaces tint their own corners. |
 | Bloom (Dual Kawase) | Off, Low, Medium, Maximum | Low | Bright lights glow softly. |
 | Contact-Hardening Shadows (PCSS) | Off, Low, Medium, Maximum | Medium | Shadows are sharp at the point of contact and soften with distance, more so under large lamps. The game's fill lamps, which have no shadows in the original, get them too. Off uses the original stencil shadows. |
@@ -105,9 +105,8 @@ launcher, and shots and other flashes light up what is around them about three t
 Contact-Hardening Shadows (PCSS). The port tells gunfire from lamps by how the light flickers, so a flickering lamp or a passing
 vehicle can now and then light its surroundings for a moment.
 
-**MetalFX Temporal** combines several frames into one, so that fences, blinds and thin edges look cleaner. In the
-launcher, *When Upscaling* (the default) uses it whenever MetalFX Upscaling draws the picture smaller, *Always* also uses it at full
-resolution in place of SMAA, and *Off* never uses it. It costs more than plain MetalFX, see below.
+**MetalFX Temporal**, in the game's Anti-Aliasing option, combines several frames into one, so that fences, blinds and thin edges look
+cleaner. It takes the place of SMAA, and with MetalFX Upscaling also of the plain scaler. It costs more than SMAA, see below.
 
 **Realistic Materials** are off by default too, because they change the original look. Switch them on in the launcher, and the
 lamps light every surface by the rules of physically based rendering (PBR): bare metal, paint, concrete, tiles and skin each
@@ -161,7 +160,7 @@ Highlights on wet floors, metal and tiles are always calmed, so that they sparkl
 Smoke, dust and sparks always fade out where they meet a wall or the floor, instead of being cut off in a straight line.
 
 16x anisotropic texture filtering is always on, whatever the game's own texture filtering option says. The game's own
-anti-aliasing option has no effect; use Anti-Aliasing (SMAA).
+anti-aliasing option has no effect; use Anti-Aliasing.
 
 To calibrate HDR, turn on HDR Display Output and the HDR Test Image, then raise HDR Peak Brightness until the disc in the
 white square just disappears while the ring around it stays visible. macOS does not report the brightness of the screen in
@@ -176,7 +175,7 @@ Motion Blur takes about 0.4 milliseconds for moving objects and 0.6 with the cam
 Gunfire Light took about 2.5 milliseconds more while firing in Docks, everything a shot adds included, such as smoke and sparks.
 MetalFX Temporal takes about 5 milliseconds at 1920x1080 and more on larger screens. In Bishop Rescue with everything on Maximum,
 a frame took 13.4 milliseconds at full resolution with SMAA, 9.4 with MetalFX Performance and Temporal, and 5.2 with MetalFX
-Performance alone; if you need every frame, set MetalFX Temporal to Off.
+Performance alone; if you need every frame, choose SMAA.
 The bounce light that stays takes about 0.3 milliseconds (Bishop Rescue).
 Realistic Materials take up to about 0.3 milliseconds (Docks and Bishop Rescue), and about 180 megabytes of memory in Docks.
 The shadows and reflections on the weapon take about another 0.4 (Docks).

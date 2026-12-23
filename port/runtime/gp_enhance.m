@@ -90,7 +90,7 @@ static const struct { const char *variable, *name; int max, initial; int *value;
     { "MacPCSS", "pcss", 3, 2, &gp_enh.pcss }, { "MacAmbientOcclusion", "ao", 3, 2, &gp_enh.ao },
     { "MacReflections", "ssr", 3, 2, &gp_enh.ssr, true }, { "MacBloom", "bloom", 3, 1, &gp_enh.bloom, true },
     { "MacLessBanding", "banding", 1, 1, &gp_enh.banding, true }, { "MacMetalFX", "metalfx", 100, -1, &gp_enh.metalfx, true },
-    { "MacAntiAliasing", "smaa", 2, 2, &gp_enh.smaa, true }, { "MacIndirectLight", "gi", 3, 2, &gp_enh.gi, true },
+    { "MacAntiAliasing", "smaa", 3, 2, &gp_enh.smaa, true }, { "MacIndirectLight", "gi", 3, 2, &gp_enh.gi, true },
     { "MacHDRPeak", "peak", 10000, 0, &gp_enh.peak }, { "MacHDRPaperWhite", "paper", 1000, 0, &gp_enh.paper },
     { "MacHDRCalibration", "calibration", 1, 0, &gp_enh.calibration },
 };
@@ -106,7 +106,7 @@ static float bounce_most = 17, probes_most = 0.4f, fill_left = 1.0f, flat_left =
 static int stays = 1;                                      /* bounce light that stays: goes with indirect light; developers can switch it off */
 static int torch_shadows;                                  /* the launcher has it; off, as in the original */
 static int gunfire;                                        /* the launcher has it; off, as in the original */
-static int temporal_when;                                  /* the launcher has it: GP_TEMPORAL_KEY */
+static int temporal_when = -1;                             /* developers: 0 or 1 whatever the menu says */
 static int forced[OPTIONS] = { [0 ... OPTIONS - 1] = -1 };
 
 const char *gp_enh_default(int index, int *value)
@@ -179,14 +179,16 @@ static void take_options(void)
     gp_enh.smoke = smoke && gp_enh.volumetric;
     gp_enh.torch = torch_shadows && gp_enh.pcss;
     gp_enh.flash = gunfire && gp_enh.pcss;
-    gp_enh.temporal = gp_present_can_combine() && (temporal_when == 1 || (!temporal_when && gp_enh.metalfx && gp_enh.metalfx < 100));
+    /* the third kind of anti-aliasing in the menu; where the Mac cannot do it, SMAA 2x stands in */
+    gp_enh.temporal = gp_present_can_combine() && (temporal_when >= 0 ? temporal_when == 1 : gp_enh.smaa == 3);
+    if (gp_enh.smaa == 3) gp_enh.smaa = 2;
     gp_enh.blur = blur < 0 || blur > 2 ? 0 : blur; gp_enh.calm = calm; gp_enh.pbr = pbr; gp_enh.textures = textures;
     if (!memcmp(&old, &gp_enh, sizeof old)) return;
     static const char *const level[4] = { "off", "low", "medium", "high" };
     gp_log("graphics: tone mapping %s, HDR %s (peak %d, paper white %d cd/m2; 0 = automatic), PCSS shadows %s, CORTAO ambient occlusion %s",
            gp_enh.tonemap ? "GT7" : "original", gp_enh.hdr ? "on" : "off", gp_enh.peak, gp_enh.paper, level[gp_enh.pcss], level[gp_enh.ao]);
     gp_log("graphics: reflections %s, bloom %s, less color banding %s, MetalFX %d%%", level[gp_enh.ssr], level[gp_enh.bloom], gp_enh.banding ? "on" : "off", gp_enh.metalfx);
-    gp_log("graphics: indirect light %s, SMAA %s, contact shadows %s, volumetric light %s, flashlight shadows %s, motion blur %s, physically based light %s, sharper textures %s", level[gp_enh.gi], gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off",
+    gp_log("graphics: indirect light %s, SMAA %s, contact shadows %s, volumetric light %s, flashlight shadows %s, motion blur %s, physically based light %s, sharper textures %s", level[gp_enh.gi], gp_enh.temporal ? "off (temporal MetalFX)" : gp_enh.smaa == 2 ? "2x" : gp_enh.smaa ? "1x" : "off",
            !gp_enh.contact ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)",
            !volumetric ? "off" : gp_enh.pcss ? "on" : "off (it needs PCSS)",
            !torch_shadows ? "off" : gp_enh.pcss ? "on" : "off (they need PCSS)", gp_enh.blur == 2 ? "of objects and camera" : gp_enh.blur ? "of objects" : "off", gp_enh.pbr ? "on" : "off", gp_enh.textures ? "on" : "off");
@@ -202,7 +204,6 @@ void gp_enh_setup(void)
     if (getenv("GP_ENH_TORCH")) torch_shadows = atoi(getenv("GP_ENH_TORCH"));
     gunfire = [NSUserDefaults.standardUserDefaults boolForKey:@GP_FLASH_KEY];
     if (getenv("GP_ENH_FLASH")) gunfire = atoi(getenv("GP_ENH_FLASH"));
-    temporal_when = (int)[NSUserDefaults.standardUserDefaults integerForKey:@GP_TEMPORAL_KEY];
     if (getenv("GP_ENH_TEMPORAL")) temporal_when = atoi(getenv("GP_ENH_TEMPORAL"));
     pbr = [NSUserDefaults.standardUserDefaults boolForKey:@GP_PBR_KEY];
     if (getenv("GP_ENH_PBR")) pbr = atoi(getenv("GP_ENH_PBR"));

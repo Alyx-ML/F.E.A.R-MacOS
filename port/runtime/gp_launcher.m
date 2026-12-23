@@ -358,7 +358,7 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, WEAPONS, FAILE
 @property (strong) NSStackView *content;
 @property (strong) LauncherBar *bar;
 @property (strong) NSTextField *status;
-@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *temporal, *blur, *pbr, *textures, *sound;
+@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *blur, *pbr, *textures, *sound;
 @property (copy) NSString *game, *problem, *details, *weapons_problem;
 @property (strong) NSTask *task, *sharpener;                /* sharpener: gp_upscale_all() */
 @property (strong) NSButton *sharpen_all;
@@ -521,11 +521,6 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.flash.toolTip = @"Shots and explosions light up the whole room, and what stands in it throws moving shadows. In the original game their light reaches a few meters. It needs Contact-Hardening Shadows (PCSS), which is on by default in the game's options.";
         [self.flash addItemsWithTitles:@[@"On", @"Off"]];
         [self.flash selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_FLASH_KEY] ? 0 : 1];
-        self.temporal = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-        self.temporal.accessibilityLabel = @"MetalFX Temporal";
-        self.temporal.toolTip = @"Combines several frames into one, so that fences, blinds and shiny floors shimmer less when you move. When Upscaling uses it if MetalFX in the game's options draws the scene smaller. Always also uses it at full resolution, in place of SMAA.";
-        [self.temporal addItemsWithTitles:@[@"When Upscaling", @"Always", @"Off"]];
-        [self.temporal selectItemAtIndex:MAX(0, MIN(2, [NSUserDefaults.standardUserDefaults integerForKey:@GP_TEMPORAL_KEY]))];
         self.blur = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         self.blur.accessibilityLabel = @"Motion Blur";
         self.blur.toolTip = @"Moving Objects blurs people and things that move quickly. Objects and Camera also blurs the picture when you turn. Your weapon stays sharp while you turn.";
@@ -558,7 +553,6 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.sharpen_all = [NSButton buttonWithTitle:@"Do All Now" target:self action:@selector(sharpen:)];
         self.sharpen_all.toolTip = @"Sharpens the textures of the whole game while this window is open. It takes hours, mostly on the Neural Engine, and is faster while nobody uses the Mac. You can stop at any time and go on later; what is done is kept.";
         [body addObject:[self row:@[text(@"Sharper Textures", 13, NSFontWeightRegular, C_TEXT), self.textures, self.sharpen_all]]];
-        [body addObject:[self row:@[text(@"MetalFX Temporal", 13, NSFontWeightRegular, C_TEXT), self.temporal]]];
         [body addObject:[self row:@[text(@"Motion Blur", 13, NSFontWeightRegular, C_TEXT), self.blur]]];
         [body addObject:[self row:@[text(@"3D Sound", 13, NSFontWeightRegular, C_TEXT), self.sound]]];
         [body addObject:play];
@@ -1014,7 +1008,6 @@ static bool has_space(void)
     [NSUserDefaults.standardUserDefaults setBool:self.volumetric.indexOfSelectedItem == 1 forKey:@GP_VOLUMETRIC_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.torch.indexOfSelectedItem == 0 forKey:@GP_TORCH_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.flash.indexOfSelectedItem == 0 forKey:@GP_FLASH_KEY];
-    [NSUserDefaults.standardUserDefaults setInteger:self.temporal.indexOfSelectedItem forKey:@GP_TEMPORAL_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.pbr.indexOfSelectedItem == 0 forKey:@GP_PBR_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.textures.indexOfSelectedItem == 0 forKey:@GP_TEXTURES_KEY];
     [NSUserDefaults.standardUserDefaults setInteger:self.blur.indexOfSelectedItem forKey:@GP_BLUR_KEY];
@@ -1031,6 +1024,19 @@ static bool has_space(void)
 - (BOOL)windowShouldClose:(NSWindow *)sender { (void)sender; self.quit = YES; [self wake]; return YES; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app { (void)app; self.run++; [self stop_task]; return NSTerminateNow; }
 @end
+
+/* The game's options menu gets the choices that are newer than the converter (port/menu/menu.py): once, in less than a second */
+static void renew_menu(NSString *game)
+{
+    NSString *archive = [cache_dir() stringByAppendingPathComponent:@"FEARMac.Arch00"];
+    NSData *now = [NSData dataWithContentsOfFile:archive], *mark = [@"PerformanceOptionSetting_MacFXTemporal" dataUsingEncoding:NSASCIIStringEncoding];
+    if (!now || [now rangeOfData:mark options:0 range:NSMakeRange(0, now.length)].location != NSNotFound) return;       /* none: a version of the game whose menu cannot be changed */
+    NSTask *t = python_task(@"menu/menu.py", @[game, archive], NSFileHandle.fileHandleWithStandardError);
+    NSError *e = nil;
+    if (![t launchAndReturnError:&e]) { gp_log("the options menu was not renewed: %s", e.localizedDescription.UTF8String); return; }
+    [t waitUntilExit];
+    gp_log("the options menu %s", t.terminationStatus ? "was not renewed" : "has the choices of this version");
+}
 
 void gp_launcher_prepare(char *game_out, size_t game_cap, char *cache_out, size_t cache_cap)
 {
@@ -1063,6 +1069,7 @@ void gp_launcher_prepare(char *game_out, size_t game_cap, char *cache_out, size_
         c.run++;
         [c stop_task];
         if (!c.play) exit(0);
+        renew_menu(c.game);
         NSApp.delegate = before;
         NSApp.mainMenu = menu_before;
         snprintf(game_out, game_cap, "%s", c.game.fileSystemRepresentation);
