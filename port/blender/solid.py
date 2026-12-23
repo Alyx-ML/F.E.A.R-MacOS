@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # ---------------------------------------------------------------- shapes: negative inside
 def both(a, b, r=0.):
     """what is in both, the edge between them rounded"""
-    if not r: return np.maximum(a, b)
+    if np.ndim(r) == 0 and not r: return np.maximum(a, b)
     return np.minimum(np.maximum(a, b), -r) + np.hypot(np.maximum(a + r, 0), np.maximum(b + r, 0))
 
 
@@ -30,6 +30,11 @@ def slab(v, a, b): return np.abs(v - (a + b) / 2) - (b - a) / 2
 def engraved(d, region, depth, r=.02):
     """cut `depth` deep where region is negative; d is the distance to the surface that is cut"""
     return both(d, -both(region, -(d + depth), r), r)
+
+
+def groove(d, region, depth, soft=.1):
+    """a groove or slot with sloping sides, `soft` wide: clean in the maps where upright walls would break into dots"""
+    t = np.clip(.5 - region / soft, 0, 1); return d + depth * t * t * (3 - 2 * t)
 
 
 def raised(d, region, high, r=.02):
@@ -121,6 +126,47 @@ def loft(x, y, z, sections, halves=True, r=1.2, even=.2):
     u, v = x - c[..., 0], y - c[..., 1]; q = (np.arctan2(v, u) + np.pi) / (2 * np.pi) * 720; j = np.clip(q.astype(int), 0, 719); g = q - j
     get = lambda k: (k[f, j] * (1 - g) + k[f, j + 1] * g) * (1 - i) + (k[f + 1, j] * (1 - g) + k[f + 1, j + 1] * g) * i
     return ((np.hypot(u, v) - get(far)) * get(slope)).astype('f4')
+
+
+def panels(x, y, z, rows, soft=.12, step=.08):
+    """a body of flat panels: cross-sections (z, points of the right half from the top to the bottom), each with as many points as the others. Point is
+    joined to point with straight lines, and all edges are rounded by about `soft`"""
+    key = repr((rows, soft, step))
+    if key not in _made:
+        from scipy.ndimage import gaussian_filter, spline_filter
+        rows = sorted(rows, key=lambda r: r[0]); at = np.array([r[0] for r in rows], float); p = np.array([r[1] for r in rows], float); n = int(np.ptp(at) / step) + 2; h = np.linspace(at[0], at[-1], n)
+        q = np.stack([[np.interp(h, at, p[:, i, j]) for j in (0, 1)] for i in range(p.shape[1])]).astype('f4'); low = p[..., 1].min() - 1.6                       # corner, x or y, slice
+        u = np.arange(0, p[..., 0].max() + 1.6, step).astype('f4')[None, :, None] + 1e-4; v = np.arange(low, p[..., 1].max() + 1.6, step).astype('f4')[None, None]
+        def cut(k):
+            d = np.full((len(q[0, 0, k]), u.shape[1], v.shape[2]), 1e9, 'f4'); inside = np.zeros(d.shape, bool)
+            for a, b in zip(q[:-1], q[1:]):
+                a, b = a[:, k, None, None], b[:, k, None, None]; e = b - a; t = np.clip(((u - a[0]) * e[0] + (v - a[1]) * e[1]) / (e[0] ** 2 + e[1] ** 2 + 1e-12), 0, 1); d = np.minimum(d, (u - a[0] - e[0] * t) ** 2 + (v - a[1] - e[1] * t) ** 2)
+                with np.errstate(all='ignore'): inside ^= ((a[1] > v) != (b[1] > v)) & (u < e[0] * (v - a[1]) / e[1] + a[0])
+            return np.where(inside, -1, 1) * np.sqrt(d)
+        with ThreadPoolExecutor(8) as pool: d = np.concatenate(list(pool.map(cut, [slice(i, i + 24) for i in range(0, n, 24)])))
+        d = gaussian_filter(d, soft / step, mode=('nearest', 'mirror', 'nearest')); g = gaussian_filter(np.gradient(d, h[1] - h[0], axis=0), 1.); d = d / np.sqrt(1 + np.minimum(g * g, 6))
+        _made[key] = at[0], h[1] - h[0], low, spline_filter(d, 3, output='f4')
+    from scipy.ndimage import map_coordinates
+    start, along, low, grid = _made[key]; at = np.stack([(z - start) / along, np.abs(x) / step, (y - low) / step]); c = np.clip(at, 0, np.array(grid.shape)[:, None] - 1.); out = at - c; out[0] = 0
+    return map_coordinates(grid, c, order=3, prefilter=False, mode='mirror', output='f4') + np.linalg.norm(out, axis=0).astype('f4') * step
+
+
+def rivet(d, u, v, w, cu, cv, r):
+    """a round head in a sunk ring, where w is negative"""
+    a = np.hypot(u - cu, v - cv) / r; return d + np.where(w < 0, .16 * r * (np.clip((1.25 - a) / .2, 0, 1) - 1.5 * np.sqrt(np.clip(1 - (a / .82) ** 2, 0, 1))), 0)
+
+
+def dents(d, u, v, w, places, most=1.):
+    """knocks from use, where w is negative: (place in u and v, angle in degrees, half length, half width, depth)"""
+    for cu, cv, turn, a, b, deep in places:
+        s, c = np.sin(np.radians(turn)), np.cos(np.radians(turn)); p, q = (u - cu) * c + (v - cv) * s, (v - cv) * c - (u - cu) * s; a, b, deep = .62 * a, 1.25 * b, .75 * deep; q = q + .1 * a * np.sin(5 * p / a)
+        d = d + np.where(w < 0, most * deep * (np.exp(-(p / a) ** 2 - (q / b) ** 2) - .15 * np.exp(-(p / a) ** 2 - ((q + 1.7 * b) / b) ** 2)), 0)              # with a rim at one side
+    return d
+
+
+def cast(d, x, y, z, size, high):
+    """the uneven skin of cast metal"""
+    return d + high * (cloud(np.stack([x, y, z], 1), size, 11) + .6 * cloud(np.stack([x, y, z], 1), size * .5, 12))
 
 
 def sides(x, y, z, sections, even=.7, step=.1):
@@ -486,7 +532,7 @@ def cloud(p, size, seed):
 
 
 # what a part is made of: color, highlight, gloss, kind. The highlight is also how much of the room the part mirrors (held_fs of enhance.metal): from
-# .3 on, steel looks white. Kinds: ground (steel with fine lines along it, worn edges), steel (worn edges), bright (no wear), plain, paint (chipped
+# .3 on, steel looks white. Kinds: ground (steel with fine lines along it, worn edges), worn (the same after much use), steel (worn edges), bright (no wear), plain, paint (chipped
 # to the metal), plastic, rubber, glass, lamp (shines with its own color).
 STEEL, BLUED, BLACK, BRIGHT = ((62, 65, 71), (72, 75, 82), 162, 'ground'), ((50, 53, 60), (70, 74, 83), 170, 'ground'), ((44, 46, 50), (56, 58, 63), 156, 'steel'), ((112, 111, 109), (96, 95, 92), 178, 'bright')
 PLASTIC, RUBBER, GLASS, BRASS = ((33, 33, 35), (32, 32, 34), 74, 'plastic'), ((25, 25, 26), (18, 18, 19), 40, 'rubber'), ((10, 12, 16), (74, 80, 92), 236, 'glass'), ((150, 112, 52), (128, 98, 50), 176, 'plain')
@@ -497,9 +543,14 @@ def look(gun, result, m, name, p, n, shade, dark, edge, normal):
     color, spec, gloss, kind = gun.LOOKS[name]; color, spec = np.array(color, float), np.array(spec, float); x, y, z = p.T; k = scale(gun)
     metal = kind not in ('plastic', 'rubber', 'glass', 'lamp'); f = k ** .7
     soft, fine = cloud(p, 1.7 * f, 1) * .6 + cloud(p, .6 * f, 2) * .4, cloud(p, .035 * k, 3) * .6 + cloud(p, .02 * k, 4) * .4
+    if kind == 'worn': kind = 'ground'; stain = .5 * cloud(p, 1.5 * f, 21) + .35 * cloud(p, .5 * f, 22) + .25 * cloud(p, .16 * f, 23)
+    else: stain = None
     if kind in ('ground', 'bright'): fine = fine * .5 + cloud(p * (1, 1, .03 if kind == 'ground' else 1), .03 * k, 5)
     if kind in ('glass', 'lamp'): soft, fine = soft * .2, fine * 0
     c = color * (1 + .022 * soft + (.010 if metal else .05) * fine)[:, None]; s = spec * (1 + .03 * soft + (.010 if metal else .10) * fine)[:, None]; g = gloss * (1 + .035 * soft + .004 * fine)
+    if stain is not None:                                                                    # stains, dull spots, a little rust, chips at the edges
+        rust = np.clip(cloud(p, .8 * f, 24) + .5 * cloud(p, .2 * f, 25) - .75, 0, 1)[:, None]; c = c * (1 + .13 * stain)[:, None]; c = c * (1 - .16 * rust) + np.array((96, 78, 60.)) * .16 * rust
+        s = s * (1 + .12 * stain)[:, None] * (1 - .16 * rust); g = g * (1 + .07 * stain) - 10 * rust[:, 0]; edge = np.clip(edge * (1.15 + .8 * cloud(p, .22 * f, 26)), 0, 1)
     rub = edge * (np.clip(.75 + .35 * soft, .35, 1) if metal else .5)
     if kind in ('ground', 'steel'): bare = (.62 * rub)[:, None]; c = c * (1 - bare) + np.array((140, 142, 145.)) * bare; s = s * (1 - bare) + np.array((124, 125, 127.)) * bare
     elif kind == 'paint':
