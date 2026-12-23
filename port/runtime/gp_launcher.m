@@ -502,7 +502,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [self.pbr selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_PBR_KEY] ? 0 : 1];
         self.textures = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         self.textures.accessibilityLabel = @"Sharper Textures";
-        self.textures.toolTip = @"Redraws the game's textures at twice their size with a small neural network on your Mac. This happens while you play: textures get sharper one by one the first time you visit a place, and are then kept. Needs more memory.";
+        self.textures.toolTip = @"Redraws the game's textures at twice their size with neural networks on your Mac. This happens while you play: the first time you visit a place, its textures get sharper within a minute or two, and then more detailed one by one. The results are kept. Needs more memory.";
         [self.textures addItemsWithTitles:@[@"On", @"Off"]];
         [self.textures selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_TEXTURES_KEY] ? 0 : 1];
         NSButton *play = [self button:@"Play" action:@selector(play:) main:YES];

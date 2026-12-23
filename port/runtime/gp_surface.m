@@ -142,7 +142,7 @@ static bool run_network(const uint8_t *rgba, uint32_t w, uint32_t h, uint8_t *xy
 /* ------------------------------------------------------------- the game's material files (worker thread) */
 static struct type_of { uint64_t hash; int type; } *types;     /* sorted by hash */
 static size_t ntypes;
-static uint64_t *colors;                                       /* the color textures of all materials but those of effects; sorted */
+static struct color_of { uint64_t hash; int kind; } *colors;   /* the color textures of all materials but those of effects; sorted, people first */
 static size_t ncolors;
 uint64_t gp_surface_hash(const void *data, size_t n, uint32_t w, uint32_t h)
 {
@@ -162,6 +162,11 @@ static int by_value(const void *a, const void *b)
 {
     const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
     return x < y ? -1 : x > y;
+}
+static int by_color(const void *a, const void *b)
+{
+    const struct color_of *x = a, *y = b;
+    return x->hash != y->hash ? by_value(&x->hash, &y->hash) : y->kind - x->kind;
 }
 /* bytes of a mip level in a format with blocks of `block` bytes for 4x4 pixels, or 4 bytes per pixel (block 0) */
 static size_t level_bytes(uint32_t w, uint32_t h, uint32_t block) { return block ? (size_t)((w + 3) / 4) * ((h + 3) / 4) * block : (size_t)w * h * 4; }
@@ -266,8 +271,11 @@ static void read_types(void)
         for (NSString *f in [[fm contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)])
             if ([f.pathExtension caseInsensitiveCompare:@"Arch00"] == NSOrderedSame) read_archive([dir stringByAppendingPathComponent:f], materials, textures, named);
     colors = calloc(named.count + 1, sizeof *colors);
-    for (NSString *c in named) if (textures[c]) colors[ncolors++] = [textures[c] unsignedLongLongValue];
-    qsort(colors, ncolors, sizeof *colors, by_value);
+    for (NSString *c in named) if (textures[c]) colors[ncolors++] = (struct color_of){ [textures[c] unsignedLongLongValue], [c hasPrefix:@"chars\\"] ? SURFACE_PERSON : SURFACE_THING };
+    qsort(colors, ncolors, sizeof *colors, by_color);
+    size_t kept = 0;                                       /* the same picture twice: once, of a person if one of them is */
+    for (size_t i = 0; i < ncolors; i++) if (!kept || colors[kept - 1].hash != colors[i].hash) colors[kept++] = colors[i];
+    ncolors = kept;
     types = calloc(materials.count + 1, sizeof *types);
     for (NSString *c in materials) if (textures[c]) types[ntypes++] = (struct type_of){ [textures[c] unsignedLongLongValue], [materials[c] intValue] };
     qsort(types, ntypes, sizeof *types, by_hash);
@@ -304,12 +312,13 @@ static int type_of(id<MTLTexture> t)
     const struct type_of key = { .hash = small_hash(t) }, *found = ntypes && key.hash ? bsearch(&key, types, ntypes, sizeof *types, by_hash) : NULL;
     return found && found->type > 0 ? found->type : 0;
 }
-bool gp_surface_is_color(id<MTLTexture> t)
+int gp_surface_colors(id<MTLTexture> t)
 {
-    if (!make_reader()) return false;
+    if (!make_reader()) return SURFACE_OTHER;
     read_types();
     const uint64_t x = small_hash(t);
-    return x && ncolors && bsearch(&x, colors, ncolors, sizeof *colors, by_value);
+    const struct color_of *found = x && ncolors ? bsearch(&x, colors, ncolors, sizeof *colors, by_value) : NULL;
+    return found ? found->kind : SURFACE_OTHER;
 }
 
 /* ------------------------------------------------------------- the finished normal map (worker thread) */

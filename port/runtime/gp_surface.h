@@ -9,7 +9,8 @@ void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, bool detail, int 
 
 /* shared with gp_upscale.m */
 dispatch_queue_t gp_surface_worker(void);                              /* serial, low priority; from the renderer thread */
-bool gp_surface_is_color(id<MTLTexture> t);                            /* worker: it is the color texture of a material, other than an effect */
+enum { SURFACE_OTHER, SURFACE_THING, SURFACE_PERSON };
+int gp_surface_colors(id<MTLTexture> t);                               /* worker: whose color texture it is; other: an effect, or none */
 id<MTLBuffer> gp_surface_pixels(id<MTLTexture> t, uint32_t level);     /* RGBA8; waits for the GPU */
 uint64_t gp_surface_hash(const void *data, size_t n, uint32_t w, uint32_t h);
 NSString *gp_surface_folder(NSString *name);                           /* in the caches folder; made if missing */

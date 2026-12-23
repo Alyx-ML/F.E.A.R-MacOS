@@ -1,5 +1,7 @@
-/* Sharper color textures. The game's textures are small by today's standards, and their compression left blocks and stains. A network
-   for the textures of old games, PBRify by Kim2091 (third_party/PBRify), redraws them at four times their size on the player's own Mac;
+/* Sharper color textures. The game's textures are small by today's standards, and their compression left blocks and stains. Two networks
+   for the textures of old games, PBRify by Kim2091 (third_party/PBRify), redraw them at four times their size on the player's own Mac.
+   Version 3 takes a second for a texture and is used first. Version 4 draws more detail but takes thirteen times as long: it replaces
+   the textures one after the other while the game is played, except those of people, whose skin it makes blotchy;
    half of that is kept, because a texture of four times the size takes sixteen times the memory. In memory they are ASTC (gp_astc.m).
    Only the color textures of materials are redrawn: no effects, menus, or pictures of the HUD. A texture is drawn as it is until its
    sharper version is ready. The results are kept as JPEG files in the caches folder, under a hash of the texture's pixels; the
@@ -16,31 +18,48 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #pragma clang diagnostic ignored "-Wc23-extensions"          /* #embed */
-static const uint8_t manifest[] = {
+static const uint8_t manifest3[] = {
 #embed "../third_party/PBRify/upscaler.mlpackage/Manifest.json"
-}, layers[] = {
+}, layers3[] = {
 #embed "../third_party/PBRify/upscaler.mlpackage/Data/com.apple.CoreML/model.mlmodel"
-}, weights[] = {
+}, weights3[] = {
 #embed "../third_party/PBRify/upscaler.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
+}, manifest4[] = {
+#embed "../third_party/PBRify/upscaler_v4.mlpackage/Manifest.json"
+}, layers4[] = {
+#embed "../third_party/PBRify/upscaler_v4.mlpackage/Data/com.apple.CoreML/model.mlmodel"
+}, weights4[] = {
+#embed "../third_party/PBRify/upscaler_v4.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
 };
 enum { GROUPS = 4, INNER = 128, EDGE = 16, FADE = 8, TILE = INNER + 2 * EDGE,       /* neighbors overlap by 2 * FADE and are blended there */
-       LARGEST = 1024, SMALLEST = 64, VERSION = 1 };
+       LARGEST = 1024, SMALLEST = 64 };
 
-/* ------------------------------------------------------------- the network (upscaler thread) */
-/* It runs on the Neural Engine, which the game leaves idle; on the GPU it would take the time of the game's frames. Core ML prepares
-   it for this Mac once and keeps the result in the caches folder. */
-static MLModel *model;
-static MLMultiArray *tile_in;
-static bool make_network(void)
+/* ------------------------------------------------------------- the networks (each on its own thread) */
+/* They run on the Neural Engine, which the game leaves idle; on the GPU it would take the time of the game's frames. Core ML prepares
+   them for this Mac once and keeps the result in the caches folder. */
+typedef struct {
+    int version;                                           /* of PBRify; the files of the results end with 1 for version 3, and 2 for version 4 */
+    const uint8_t *manifest, *layers, *weights;
+    size_t manifest_size, layers_size, weights_size;
+    bool tried;
+    __unsafe_unretained MLModel *model;                    /* both are kept for good */
+    __unsafe_unretained MLMultiArray *tile;                /* the input */
+    float *y, *at, *out;
+} network;
+#define NETWORK(v) { .version = v, .manifest = manifest##v, .layers = layers##v, .weights = weights##v, .manifest_size = sizeof manifest##v, .layers_size = sizeof layers##v, .weights_size = sizeof weights##v }
+static network quick = NETWORK(3), detailed = NETWORK(4);
+static bool make_network(network *net)
 {
-    static bool tried;
-    if (tried) return model != nil;
-    tried = true;
+    if (net->tried) return net->model != nil;
+    net->tried = true;
+    MLModel *model = nil;
+    MLMultiArray *tile = nil;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *ready = [NSURL fileURLWithPath:[gp_surface_folder(@"Upscaler") stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"%016llx.mlmodelc", gp_surface_hash(layers, sizeof layers, 0, 0) ^ gp_surface_hash(weights, sizeof weights, 0, 0)]]];
+        [NSString stringWithFormat:@"v%d-%016llx.mlmodelc", net->version, gp_surface_hash(net->layers, net->layers_size, 0, 0) ^ gp_surface_hash(net->weights, net->weights_size, 0, 0)]]];
     MLModelConfiguration *c = [MLModelConfiguration new];
     c.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
     NSError *e = nil;
@@ -49,9 +68,9 @@ static bool make_network(void)
         NSURL *package = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"mlpackage"]]];
         NSURL *data = [package URLByAppendingPathComponent:@"Data/com.apple.CoreML"];
         [fm createDirectoryAtURL:[data URLByAppendingPathComponent:@"weights"] withIntermediateDirectories:YES attributes:nil error:nil];
-        const bool written = [[NSData dataWithBytesNoCopy:(void *)manifest length:sizeof manifest freeWhenDone:NO] writeToURL:[package URLByAppendingPathComponent:@"Manifest.json"] options:0 error:&e] &&
-            [[NSData dataWithBytesNoCopy:(void *)layers length:sizeof layers freeWhenDone:NO] writeToURL:[data URLByAppendingPathComponent:@"model.mlmodel"] options:0 error:&e] &&
-            [[NSData dataWithBytesNoCopy:(void *)weights length:sizeof weights freeWhenDone:NO] writeToURL:[data URLByAppendingPathComponent:@"weights/weight.bin"] options:0 error:&e];
+        const bool written = [[NSData dataWithBytesNoCopy:(void *)net->manifest length:net->manifest_size freeWhenDone:NO] writeToURL:[package URLByAppendingPathComponent:@"Manifest.json"] options:0 error:&e] &&
+            [[NSData dataWithBytesNoCopy:(void *)net->layers length:net->layers_size freeWhenDone:NO] writeToURL:[data URLByAppendingPathComponent:@"model.mlmodel"] options:0 error:&e] &&
+            [[NSData dataWithBytesNoCopy:(void *)net->weights length:net->weights_size freeWhenDone:NO] writeToURL:[data URLByAppendingPathComponent:@"weights/weight.bin"] options:0 error:&e];
         __block NSURL *compiled = nil;
         __block NSError *problem = e;
         if (written) {
@@ -65,42 +84,52 @@ static bool make_network(void)
             /* one that does not load, and those of other versions of the app */
             NSURL *folder = ready.URLByDeletingLastPathComponent;
             for (NSURL *old in [fm contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:0 error:nil])
-                if ([old.pathExtension isEqualToString:@"mlmodelc"]) [fm removeItemAtURL:old error:nil];
+                if ([old.pathExtension isEqualToString:@"mlmodelc"] && ![old.lastPathComponent hasPrefix:net->version == 3 ? @"v4-" : @"v3-"]) [fm removeItemAtURL:old error:nil];
             if ([fm moveItemAtURL:compiled toURL:ready error:&e]) model = [MLModel modelWithContentsOfURL:ready configuration:c error:&e];
         }
     }
-    if (model) tile_in = [[MLMultiArray alloc] initWithShape:@[@1, @3, @(TILE), @(TILE)] dataType:MLMultiArrayDataTypeFloat16 error:&e];
-    if (!tile_in) { model = nil; gp_log("sharper textures: not available: %s", e.localizedDescription.UTF8String); }
-    return model != nil;
+    if (model) tile = [[MLMultiArray alloc] initWithShape:@[@1, @3, @(TILE), @(TILE)] dataType:MLMultiArrayDataTypeFloat16 error:&e];
+    if (tile) { net->model = (__bridge MLModel *)CFBridgingRetain(model); net->tile = (__bridge MLMultiArray *)CFBridgingRetain(tile); }
+    else gp_log("sharper textures: PBRify %d is not available: %s", net->version, e.localizedDescription.UTF8String);
+    return net->model != nil;
 }
 /* the values of an output without the gaps between its rows */
-static bool values_of(id<MLFeatureProvider> r, NSString *name, int channels, float *to)
+static bool values_of(id<MLFeatureProvider> r, NSString *name, int channels, int size, float *to)
 {
     MLMultiArray *a = [r featureValueForName:name].multiArrayValue;
-    if (a.dataType != MLMultiArrayDataTypeFloat16 || a.count != channels * TILE * TILE) return false;
-    [a getBytesWithHandler:^(const void *bytes, NSInteger size) {
+    if (a.dataType != MLMultiArrayDataTypeFloat16 || a.count != channels * size * size) return false;
+    [a getBytesWithHandler:^(const void *bytes, NSInteger n) {
         const NSInteger plane = a.strides[1].integerValue, row = a.strides[2].integerValue, step = a.strides[3].integerValue;
-        for (int c = 0; c < channels; c++) for (int y = 0; y < TILE; y++) {
+        for (int c = 0; c < channels; c++) for (int y = 0; y < size; y++) {
             const __fp16 *p = (const __fp16 *)bytes + c * plane + y * row;
-            float *q = to + (c * TILE + y) * TILE;
-            for (int x = 0; x < TILE; x++) q[x] = p[x * step];
+            float *q = to + (c * size + y) * size;
+            for (int x = 0; x < size; x++) q[x] = p[x * step];
         }
     }];
     return true;
 }
-/* one tile from tile_in to 2 * TILE rows of 2 * TILE colors. The network ends with sixteen new pixels for each old one; a new pixel is
-   the sum of one lookup in each group of its output, at places the network chose. */
-static bool run_tile(float *out)
+/* one tile from net->tile to 2 * TILE rows of 2 * TILE colors in net->out. Version 4 gives them as they are. Version 3 ends with sixteen
+   new pixels for each old one; a new pixel is the sum of one lookup in each group of its output, at places the network chose. */
+static bool run_tile(network *net)
 {
-    static float *y, *at;
-    if (!y) { y = malloc(3 * GROUPS * TILE * TILE * sizeof *y); at = malloc(32 * GROUPS * TILE * TILE * sizeof *at); }
+    enum { N = TILE * TILE };
+    if (!net->out) {
+        net->out = malloc(3 * 4 * N * sizeof *net->out);
+        net->y = malloc(3 * GROUPS * N * sizeof *net->y);               /* the same size for both */
+        if (net->version == 3) net->at = malloc(32 * GROUPS * N * sizeof *net->at);
+    }
+    float *y = net->y, *at = net->at, *out = net->out;
+    if (!y || !out || (net->version == 3 && !at)) return false;
     NSError *e = nil;
-    id<MLFeatureProvider> r = [model predictionFromFeatures:[[MLDictionaryFeatureProvider alloc] initWithDictionary:@{ @"x": tile_in } error:&e] error:&e];
-    if (!r || !y || !at || !values_of(r, @"y", 3 * GROUPS, y) || !values_of(r, @"at", 32 * GROUPS, at)) {
-        gp_log("sharper textures: the network failed: %s", e.localizedDescription.UTF8String);
+    id<MLFeatureProvider> r = [net->model predictionFromFeatures:[[MLDictionaryFeatureProvider alloc] initWithDictionary:@{ @"x": net->tile } error:&e] error:&e];
+    if (!r || !(net->version == 3 ? values_of(r, @"y", 3 * GROUPS, TILE, y) && values_of(r, @"at", 32 * GROUPS, TILE, at) : values_of(r, @"y", 3, 2 * TILE, y))) {
+        gp_log("sharper textures: PBRify %d failed: %s", net->version, e.localizedDescription.UTF8String);
         return false;
     }
-    enum { N = TILE * TILE };
+    if (net->version != 3) {
+        for (int i = 0; i < 4 * N; i++) for (int c = 0; c < 3; c++) out[3 * i + c] = fminf(fmaxf(y[c * 4 * N + i], 0), 1);
+        return true;
+    }
     memset(out, 0, 3 * 4 * N * sizeof *out);
     for (int v = 0; v < TILE; v++) for (int u = 0; u < TILE; u++) for (int k = 0; k < 16; k++) {
         float color[3] = {0};
@@ -153,39 +182,77 @@ static bool put_back_colors(float *px, const uint8_t *rgba, uint32_t w, uint32_t
     free(a); free(b);
     return true;
 }
-/* RGBA8, 2w x 2h, opaque; the caller frees it */
-static uint8_t *redraw(const uint8_t *rgba, uint32_t w, uint32_t h)
+/* b: the average of a (w x h values) around each place, by weights that fall off over s pixels. t: room for as many values */
+static void soften(const float *a, float *b, float *t, uint32_t w, uint32_t h, float s)
+{
+    const int r = (int)ceilf(3 * s);
+    float k[64], sum = 0;
+    for (int i = -r; i <= r; i++) sum += k[i + r] = expf(-0.5f * (float)(i * i) / (s * s));
+    memset(t, 0, (size_t)w * h * sizeof *t);
+    memset(b, 0, (size_t)w * h * sizeof *b);
+    for (uint32_t y = 0; y < h; y++) for (int i = -r; i <= r; i++) {
+        const float *q = a + (size_t)((y + (uint32_t)(i + r) + h * (uint32_t)r - (uint32_t)r) % h) * w, f = k[i + r] / sum;
+        float *o = t + (size_t)y * w;
+        for (uint32_t x = 0; x < w; x++) o[x] += f * q[x];
+    }
+    for (uint32_t y = 0; y < h; y++) for (int i = -r; i <= r; i++) {
+        const float *q = t + (size_t)y * w, f = k[i + r] / sum;
+        float *o = b + (size_t)y * w;
+        for (uint32_t x = 0, from = (uint32_t)((int)(w * (uint32_t)r) + i) % w; x < w; x++, from = from + 1 == w ? 0 : from + 1) o[x] += f * q[from];
+    }
+}
+/* More contrast in the detail, of about one pixel, and of about six, which is still seen a few steps away. Strong edges, such as those of
+   letters, get little of it, so that they do not glow. */
+static bool add_contrast(float *px, uint32_t w, uint32_t h)
+{
+    const size_t n = (size_t)w * h;
+    float *l = malloc(4 * n * sizeof *l), *small = l + n, *large = l + 2 * n;
+    if (!l) return false;
+    for (size_t i = 0; i < n; i++) l[i] = 0.299f * px[4 * i] + 0.587f * px[4 * i + 1] + 0.114f * px[4 * i + 2];
+    soften(l, small, l + 3 * n, w, h, 1.2f);
+    soften(l, large, l + 3 * n, w, h, 6.0f);
+    for (size_t i = 0; i < n; i++) {
+        const float d = 0.6f * (l[i] - small[i]) + 0.3f * (l[i] - large[i]), add = d / (1 + fabsf(d) / 0.12f);
+        for (int k = 0; k < 3; k++) px[4 * i + (size_t)k] += add;
+    }
+    free(l);
+    return true;
+}
+/* RGBA8, 2w x 2h, opaque; the caller frees it. NULL: failed, or nobody wants it any more */
+static bool may_go_on(uint64_t hash);
+static uint8_t *redraw(network *net, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t hash)
 {
     enum { N = 2 * (INNER + 2 * FADE), SKIP = 2 * (EDGE - FADE), OUT = 2 * TILE };
     const size_t n = (size_t)w * h * 4;
-    float *out = malloc(3 * OUT * OUT * sizeof *out), *px = calloc(n * 4, sizeof *px), ramp[N];        /* red, green, blue, weight */
+    float *px = calloc(n * 4, sizeof *px), ramp[N];        /* red, green, blue, weight */
     uint8_t *result = malloc(n * 4);
-    bool ok = out && px && result && make_network();
+    bool ok = px && result && make_network(net);
     for (int i = 0; i < N; i++) ramp[i] = fminf(1.0f, (fminf((float)i, (float)(N - 1 - i)) + 0.5f) / (4 * FADE));
     for (uint32_t ty = 0; ok && ty < h; ty += INNER) for (uint32_t tx = 0; ok && tx < w; tx += INNER) @autoreleasepool {
-        [tile_in getMutableBytesWithHandler:^(void *bytes, NSInteger size, NSArray<NSNumber *> *strides) {
+        if (net->version != 3 && !may_go_on(hash)) { ok = false; break; }
+        [net->tile getMutableBytesWithHandler:^(void *bytes, NSInteger size, NSArray<NSNumber *> *strides) {
             const NSInteger plane = strides[1].integerValue, row = strides[2].integerValue;
             for (uint32_t y = 0; y < TILE; y++) for (uint32_t x = 0; x < TILE; x++) {
                 const uint8_t *p = rgba + 4 * ((size_t)((ty + y + h * EDGE - EDGE) % h) * w + (tx + x + w * EDGE - EDGE) % w);
                 for (NSInteger k = 0; k < 3; k++) ((__fp16 *)bytes)[k * plane + (NSInteger)y * row + x] = p[k] / 255.0f;
             }
         }];
-        if (!(ok = run_tile(out))) break;
+        if (!(ok = run_tile(net))) break;
         for (uint32_t y = 0; y < N; y++) for (uint32_t x = 0; x < N; x++) {
             float *q = px + 4 * ((size_t)((2 * ty + y + 2 * h * FADE - 2 * FADE) % (2 * h)) * 2 * w + (2 * tx + x + 2 * w * FADE - 2 * FADE) % (2 * w));
             const float f = ramp[x] * ramp[y];
-            const float *o = out + 3 * ((y + SKIP) * OUT + x + SKIP);
+            const float *o = net->out + 3 * ((y + SKIP) * OUT + x + SKIP);
             for (uint32_t k = 0; k < 3; k++) q[k] += f * o[k];
             q[3] += f;
         }
     }
     for (size_t i = 0; ok && i < n; i++) for (int k = 0; k < 3; k++) px[4 * i + (size_t)k] /= px[4 * i + 3];
-    if (ok) ok = put_back_colors(px, rgba, w, h);
+    if (ok) ok = put_back_colors(px, rgba, w, h) && (net->version == 3 || add_contrast(px, 2 * w, 2 * h));
     for (size_t i = 0; ok && i < n; i++) {
         for (int k = 0; k < 3; k++) { const float v = px[4 * i + (size_t)k] * 255.0f + 0.5f; result[4 * i + (size_t)k] = v > 0 ? v < 255 ? (uint8_t)v : 255 : 0; }       /* NaN: 0 */
         result[4 * i + 3] = 255;
     }
-    free(out); free(px);
+    free(px);
     if (!ok) { free(result); result = NULL; }
     return result;
 }
@@ -264,7 +331,7 @@ static id<MTLTexture> texture_from(uint8_t *p, id<MTLTexture> game, const uint8_
 
 /* ------------------------------------------------------------- what the renderer asks for */
 /* The game loads the same picture into several textures as a level goes on: one sharper version for all of them, by the hash of its pixels. */
-typedef struct { uint64_t hash; id<MTLTexture> tex; uint32_t users; bool resident; } picture;
+typedef struct { uint64_t hash; id<MTLTexture> tex, better; uint32_t users; bool resident; } picture;      /* better: waits for the renderer thread to take the place of tex */
 typedef struct { uint32_t index, since; uint64_t hash; } answer;           /* hash 0: this texture stays as it is */
 enum { PICTURES = 4096, ANSWERS = 16384 };
 static picture *pictures;                                  /* all under the lock; users and resident: only the renderer thread */
@@ -272,10 +339,10 @@ static uint32_t npictures;
 static answer *answers;
 static uint32_t nanswers;
 static size_t memory;
-static uint32_t waiting, made, kept, refused;
+static uint32_t waiting, made, kept, refused, improving, improved;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static atomic_bool news;
-static dispatch_queue_t upscaler;
+static dispatch_queue_t upscaler, improver;
 /* gp_res.fine: 0 not asked yet, 1 seen, 2 asked, 3 stays as it is, 4 and more: a picture's place + 4 */
 enum { FRESH, SEEN, ASKED, PLAIN, PICTURE };
 
@@ -292,7 +359,7 @@ static void answer_with(uint32_t index, uint32_t since, uint64_t hash, id<MTLTex
     if (t && place_of(hash) == PICTURES) {
         uint32_t i = 0;
         while (i < npictures && pictures[i].tex) i++;
-        if (i < PICTURES) { pictures[i] = (picture){ hash, t, 0, false }; memory += t.allocatedSize; if (i == npictures) npictures++; }
+        if (i < PICTURES) { pictures[i] = (picture){ hash, t, nil, 0, false }; memory += t.allocatedSize; if (i == npictures) npictures++; }
         else hash = 0;
     }
     if (nanswers < ANSWERS) answers[nanswers++] = (answer){ index, since, hash };
@@ -314,6 +381,46 @@ static bool settled(id<MTLTexture> t, uint32_t index, uint32_t since, uint64_t h
     if (there || full) answer_with(index, since, there ? hash : 0, nil);
     return there || full;
 }
+/* improver thread: the first round goes first; and a picture that has left the game meanwhile can wait until it is back */
+static bool may_go_on(uint64_t hash)
+{
+    for (;;) {
+        os_unfair_lock_lock(&lock);
+        const bool wait = waiting != 0, wanted = place_of(hash) != PICTURES || wait;
+        os_unfair_lock_unlock(&lock);
+        if (!wanted || !wait) return wanted;
+        usleep(50000);
+    }
+}
+static NSURL *file_of(uint64_t hash, uint32_t w, uint32_t h, int round)
+{
+    static NSString *folder;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ folder = gp_surface_folder(@"Sharper Textures"); });
+    return [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx-%ux%u-%d.jpg", hash, w, h, round]]];
+}
+static void improve(id<MTLTexture> t, uint32_t w, uint32_t h, uint64_t hash)
+{
+    os_unfair_lock_lock(&lock);
+    improving++;
+    os_unfair_lock_unlock(&lock);
+    dispatch_async(improver, ^{ @autoreleasepool {
+        /* read again: the pixels of all that wait would take much memory. The game may have changed them */
+        __attribute__((objc_precise_lifetime)) id<MTLBuffer> pixels = may_go_on(hash) ? gp_surface_pixels(t, 0) : nil;
+        const uint64_t now = pixels ? gp_surface_hash(pixels.contents, (size_t)w * h * 4, w, h) : 0;
+        const bool same = pixels && (now ? now : 1) == hash;
+        uint8_t *q = same ? read_file(file_of(hash, w, h, 2), 2 * w, 2 * h) : NULL;       /* made since, if the picture left the game and came back */
+        if (same && !q && (q = redraw(&detailed, pixels.contents, w, h, hash))) write_file(file_of(hash, w, h, 2), q, 2 * w, 2 * h);
+        id<MTLTexture> n = q ? texture_from(q, t, pixels.contents) : nil;
+        free(q);
+        os_unfair_lock_lock(&lock);
+        const uint32_t i = place_of(hash), left = --improving, done = improved += n != nil;
+        if (n && i != PICTURES) pictures[i].better = n;
+        os_unfair_lock_unlock(&lock);
+        atomic_store(&news, true);
+        if (n && (!left || done % 10 == 0)) gp_log("sharper textures: %u improved by PBRify 4, %u to go", done, left);
+    } });
+}
 static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
 {
     os_unfair_lock_lock(&lock);
@@ -321,28 +428,30 @@ static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
     os_unfair_lock_unlock(&lock);
     dispatch_async(gp_surface_worker(), ^{ @autoreleasepool {
         const uint32_t w = (uint32_t)t.width, h = (uint32_t)t.height;
-        id<MTLBuffer> px = gp_surface_is_color(t) ? gp_surface_pixels(t, 0) : nil;
+        const int kind = gp_surface_colors(t);
+        id<MTLBuffer> px = kind != SURFACE_OTHER ? gp_surface_pixels(t, 0) : nil;
         if (!px) { answer_with(index, since, 0, nil); return; }
         const uint64_t x = gp_surface_hash(px.contents, (size_t)w * h * 4, w, h), hash = x ? x : 1;
         if (settled(t, index, since, hash)) return;
-        static NSString *folder;
-        if (!folder) folder = gp_surface_folder(@"Sharper Textures");
-        NSURL *file = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx-%ux%u-%d.jpg", hash, w, h, VERSION]]];
-        uint8_t *p = read_file(file, 2 * w, 2 * h);
+        uint8_t *p = kind == SURFACE_THING ? read_file(file_of(hash, w, h, 2), 2 * w, 2 * h) : NULL;
+        const bool best = p || kind == SURFACE_PERSON;
+        if (!p) p = read_file(file_of(hash, w, h, 1), 2 * w, 2 * h);
         if (p) {
             kept++;
             id<MTLTexture> n = texture_from(p, t, px.contents);
             free(p);
             answer_with(index, since, n ? hash : 0, n);
+            if (n && !best) improve(t, w, h, hash);
             return;
         }
         dispatch_async(upscaler, ^{ @autoreleasepool {       /* takes seconds: not in the way of what only has to be read */
             __attribute__((objc_precise_lifetime)) id<MTLBuffer> pixels = px;
             if (settled(t, index, since, hash)) return;
-            uint8_t *q = redraw(pixels.contents, w, h);
+            uint8_t *q = redraw(&quick, pixels.contents, w, h, hash);
             id<MTLTexture> n = nil;
-            if (q) { write_file(file, q, 2 * w, 2 * h); n = texture_from(q, t, pixels.contents); free(q); made++; }
+            if (q) { write_file(file_of(hash, w, h, 1), q, 2 * w, 2 * h); n = texture_from(q, t, pixels.contents); free(q); made++; }
             answer_with(index, since, n ? hash : 0, n);
+            if (n && !best) improve(t, w, h, hash);
         } });
     } });
 }
@@ -371,6 +480,14 @@ static void take_answers(void)
         } else if (i != PICTURES) drop(i);
     }
     nanswers = 0;
+    for (uint32_t i = 0; i < npictures; i++) if (pictures[i].better && pictures[i].resident) {
+        picture *p = &pictures[i];
+        memory += p->better.allocatedSize - p->tex.allocatedSize;
+        gp_residency_add(p->better);
+        gp_d3d9_release_texture_later(p->tex);
+        p->tex = p->better;
+        p->better = nil;
+    }
     os_unfair_lock_unlock(&lock);
 }
 void gp_upscale_forget(gp_res *r)
@@ -401,6 +518,7 @@ id<MTLTexture> gp_upscaled(gp_res *r, uint32_t index)
         if (!pictures) {
             pictures = (picture *)calloc(PICTURES, sizeof *pictures); answers = calloc(ANSWERS, sizeof *answers);
             upscaler = dispatch_queue_create("upscaler", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+            improver = dispatch_queue_create("improver", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
         }
         r->fine = ASKED;
         r->fine_since = ++number;

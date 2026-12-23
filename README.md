@@ -106,11 +106,13 @@ game's material files. Walls, floors and objects also get finer relief, which a 
 textures on your Mac. This happens while you play, so the relief appears bit by bit the first time you visit a place; it is
 then kept in `~/Library/Caches/FEAR Native`. Glass, screens, paper and people keep the game's own relief.
 
-**Sharper Textures** are off by default. Switch them on in the launcher, and a neural network made for the textures of old games
-redraws those of the walls, floors, objects and people at twice their size, without the stains and blocks of their compression.
-It runs on your Mac's Neural Engine while you play: the first time you visit a place, its textures get sharper one by one, about
-one per second. They are then kept in `~/Library/Caches/FEAR Native`. You notice it most up close. Effects, menus and the
-HUD stay as they are.
+**Sharper Textures** are off by default. Switch them on in the launcher, and neural networks made for the textures of old games
+redraw those of the walls, floors, objects and people at twice their size, with more detail and without the stains and blocks of
+their compression. They run on your Mac's Neural Engine while you play, in two rounds: the first time you visit a place, its textures
+get sharper within a minute or two, about one per second. Then a larger network draws finer detail and more contrast into the walls, floors and
+objects, one texture every 3 to 50 seconds. Both rounds are kept in `~/Library/Caches/FEAR Native`, and what is left when you quit
+goes on the next time you are there. macOS first prepares the larger network, once, which takes two to three minutes in the background. You notice the difference most up close.
+Effects, menus and the HUD stay as they are.
 
 **Motion Blur** is off by default as well. In the launcher, *Moving Objects* blurs people and things that move quickly, and
 *Objects and Camera* also blurs the picture when you turn. Your weapon stays sharp while you turn, and the blur is equally
@@ -134,7 +136,8 @@ left out for lights as large as a landscape, such as the sun. Flashlight Shadows
 flashlight is on, and the light on smoke about a tenth or less while there is smoke (both measured in Docks).
 Motion Blur takes about 0.4 milliseconds for moving objects and 0.6 with the camera (Docks, all on Medium).
 Realistic Materials take up to about 0.3 milliseconds (Docks and Bishop Rescue), and about 180 megabytes of memory in Docks.
-Sharper Textures take about 0.2 milliseconds and 200 megabytes of memory in Docks; they are compressed to ASTC 4x4. They
+Sharper Textures take about 0.2 milliseconds and 200 megabytes of memory in Docks; they are compressed to ASTC 4x4.
+While the larger network is still drawing, a frame takes about 0.8 milliseconds more (Bishop Rescue, 7.1 instead of 6.2). They
 use at most an eighth of the memory that macOS gives to graphics; textures beyond that stay as they are.
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
@@ -180,6 +183,6 @@ This builds the SR recompiler, `llasm`, the runtime and the bundled converter to
 
 The static recompiler is SR/SRW by Roman Pauer (MIT), kept in `port/third_party/SR` with the changes this port needed.
 Controller support is based on EchoPatch by Wemino (github.com/Wemino/EchoPatch, GPL-3.0): the byte signatures used to find the game's input functions, and the default button layout, come from it. Ambient occlusion is CORTAO, which builds on Intel's XeGTAO (both MIT). The PCSS shadows are ported from vwa-code by Andrey Proskurin and
-UnityPCSS by TheMasonX (both MIT). The contact shadows are ported from Bend Studio's Screen Space Shadows (Apache-2.0, Copyright 2023 Sony Interactive Entertainment). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The finer relief of Realistic Materials is made by the normal map model of PBRify_Remix by Kim2091, and Sharper Textures by its upscaler 4x-PBRify_RPLKSRd_V3 (both CC0). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
+UnityPCSS by TheMasonX (both MIT). The contact shadows are ported from Bend Studio's Screen Space Shadows (Apache-2.0, Copyright 2023 Sony Interactive Entertainment). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The finer relief of Realistic Materials is made by the normal map model of PBRify_Remix by Kim2091, and Sharper Textures by its upscalers 4x-PBRify_RPLKSRd_V3 and 4x-PBRify_UpscalerV4 (all CC0). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
 capstone and pefile; their licences are in the app under `Contents/Resources/licenses`. See `LICENSE.md`.
 "F.E.A.R." is a trademark of its owners; this project is not affiliated with them.
