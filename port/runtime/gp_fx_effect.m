@@ -915,12 +915,12 @@ void gp_fx_pack(const fx_param *p, const fx_ctab_const *c, float *regs)
     if (weaker != 1.0f) for (uint32_t i = 0; i < 4 * done; i++) if ((i & 3) != 3) regs[i] *= weaker;
 }
 
-static const fx_shader *applied_pixels;                    /* the pixel shader of the pass that was applied last */
+static const fx_shader *applied_pixels, *applied_vertices;  /* the shaders of the pass that was applied last */
 static void upload_shader_inputs(fx_inst *e, fx_shader *sh)
 {
     if (!sh) return;
     bool px = sh->pixel;
-    if (px) applied_pixels = sh;
+    if (px) applied_pixels = sh; else applied_vertices = sh;
     for (uint32_t k = 0; k < sh->ctab.n; k++) {
         fx_ctab_const *c = &sh->ctab.c[k];
         if (!c->param) continue;
@@ -1024,6 +1024,15 @@ int gp_fx_applied_register(const char *name)
     if (!applied || !applied_pixels) return -1;
     for (uint32_t i = 0; i < applied_pixels->ctab.n; i++)
         if (applied_pixels->ctab.c[i].regset == RS_FLOAT4 && !strcmp(applied_pixels->ctab.c[i].name, name)) return applied_pixels->ctab.c[i].reg;
+    return -1;
+}
+
+/* the same for the vertex shader */
+int gp_fx_applied_vertex_register(const char *name)
+{
+    if (!applied || !applied_vertices) return -1;
+    for (uint32_t i = 0; i < applied_vertices->ctab.n; i++)
+        if (applied_vertices->ctab.c[i].regset == RS_FLOAT4 && !strcmp(applied_vertices->ctab.c[i].name, name)) return applied_vertices->ctab.c[i].reg;
     return -1;
 }
 

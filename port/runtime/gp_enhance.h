@@ -64,6 +64,11 @@ id<MTLTexture> gp_enh_mask(void);
 /* The surface about to be drawn gets light from the game's fill lamps, and these have shadows: the first pixel shader constant with their
    colors, and the mask of each in gp_enh_lamp_masks(); more than 7: none. Negative: draw it as it is. */
 int gp_enh_fill_lamps(uint32_t channel[4]);
+/* The surface about to be drawn is lit by the flashlight: the vertex shader constant with the light's place, and that place in the hand
+   (object space). Negative: draw it as it is. */
+int gp_enh_torch_place(float place[4]);
+/* the beam that takes the place of the flashlight's picture, or nil; index: the game's texture */
+id<MTLTexture> gp_enh_torch_beam(uint32_t *index);
 id<MTLTexture> gp_enh_lamp_masks(void);
 /* the normal map of the opaque surface about to be drawn, or nil; view: sm_ps_misc.view */
 id<MTLTexture> gp_enh_bumps(bool model, float view[4]);

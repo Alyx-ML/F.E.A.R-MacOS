@@ -587,7 +587,11 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         vm.pos_fixup[1] = -1.0f / ((float)vp.h * ky);                        /* +0.5 px down */
         if (D.rt[0] == D.backbuffer && dsr && D.rs[7]) { vm.pos_fixup[0] *= 1.0f + 2.0f * D.jitter[0]; vm.pos_fixup[1] *= 1.0f + 2.0f * D.jitter[1]; }
         for (int i = 0; i < 6; i++) memcpy(vm.clip_planes[i], D.clip_planes[i], 16);
-        mover.constants = gp_transient(D.vs_const, sizeof D.vs_const, 256, NULL);
+        void *constants;
+        mover.constants = gp_transient(D.vs_const, sizeof D.vs_const, 256, &constants);
+        float hand[4];
+        const int hand_reg = gp_enh_torch_place(hand);
+        if (hand_reg >= 0) memcpy((float *)constants + 4 * hand_reg, hand, sizeof hand);
         mover.misc = gp_transient(&vm, sizeof vm, 256, NULL);
         mover.ints = vertex_ints();
         [vtable setAddress:mover.constants atIndex:16];
@@ -620,6 +624,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         memcpy(ints.i, D.ps_const_i, sizeof ints.i); memcpy(ints.b, D.ps_const_b, sizeof ints.b);
         [ftable setAddress:gp_transient(&ints, sizeof ints, 256, NULL) atIndex:2];
     } else gp_ff_bind_fragment(ftable);
+    uint32_t beam_of = 0;
+    const id<MTLTexture> beam = gp_enh_torch_beam(&beam_of);
     for (int s = 0; s < 16; s++) {
         if (!(pinfo.sampler_mask & (1u << s))) continue;
         gp_res *t = gp_res_at(D.textures[s]);
@@ -627,6 +633,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         id<MTLTexture> mt = t && t->tex ? t->tex : null_texture(ty);
         const bool made = normal && D.textures[s] == bumps;
         if (made) mt = normal;
+        else if (beam && D.textures[s] == beam_of) mt = beam;
         else if (gp_enh.textures && ty == SM_TEX_2D && t && t->tex && t->kind == R_TEXTURE) mt = gp_upscaled(t, D.textures[s]);
         [ftable setTexture:mt.gpuResourceID atIndex:(NSUInteger)s];
         [ftable setSamplerState:sampler(s, ty == SM_TEX_SHADOW2D, ty == SM_TEX_2D && t && t->tex && (t->levels > 1 || made)).gpuResourceID atIndex:(NSUInteger)s];

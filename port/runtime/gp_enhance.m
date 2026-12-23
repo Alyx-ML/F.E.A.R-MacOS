@@ -63,6 +63,7 @@ bool gp_fx_applied_param(const char *name, uint32_t rows, uint32_t cols, float *
 gaddr gp_fx_applied_texture(const char *name);
 uint32_t gp_fx_applied_array(const char *name, uint32_t cols, uint32_t most, float *out);
 int gp_fx_applied_register(const char *name);
+int gp_fx_applied_vertex_register(const char *name);
 
 gp_enh_options gp_enh;
 
@@ -568,6 +569,18 @@ static struct {
                                          blurless: the game's blur of the stencil was left out */
 } light;
 static id<MTLTexture> mask, found, tiles, contact_mask, cube_map, flat_map, torch_map;
+/* the shadows of the flashlight (torch_light) */
+static struct {
+    gp_enh_draw *casters; int n;      /* the opaque surfaces of the world in this frame */
+    bool casts;                       /* the surface about to be drawn is one */
+    bool ready;                       /* the mask holds the flashlight */
+    int reg;                          /* of the draw about to come, when it is the flashlight's: the constant with the light's place, */
+    float place[4];                   /* and where the hand is, in object space */
+    double ahead[3], half, hand[3];   /* the axis of the beam in view space, the tangent of half its angle, and the way from the game's light to the hand */
+    id<MTLTexture> beam; uint32_t beam_of;
+    uint32_t seen;                    /* the last frame in which it was on */
+} torch = { .reg = -1 };
+static double dot3d(const double a[3], const double b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
 /* the constants of the layered caster pass: gp_sm.c, struct sm_shadow */
 typedef struct { float m[3][4]; float near, far; uint32_t directional, faces; } caster_constants;
@@ -578,7 +591,7 @@ typedef struct {
     uint32_t blockers, taps; float texel, limit;
     float unit[4];
     uint32_t last[2]; float shift[2];
-    uint32_t contact, frame; float slack; uint32_t pad;
+    uint32_t contact, frame; float slack, focus;
 } mask_constants;
 
 static void light_reset(void) { light.n = 0; light.ready = light.usable = light.open = light.volumes = light.blurless = false; }
@@ -759,12 +772,16 @@ static bool light_volume(volume *v, const int32_t rect[4], id<MTLTexture> map, c
     }
     if (k.kind == V_SPOT) {
         if (!(v->image = light_image("tSpotProjector_LightMap", MTLTextureType2D)) || !gp_fx_applied_param("mSpotProjector_LightTransform", 4, 4, o2x)) return false;
+        if (k.hands > 0 && torch.beam) v->image = torch.beam;
         from_view(o2x, 4, 4, &c, k.tex);
     } else if (k.kind == V_CUBE) {
         if (!(v->around = light_image("tCubeProjector_LightMap", MTLTextureTypeCube)) || !gp_fx_applied_param("mCubeProjector_LightTransform", 3, 4, o2x)) return false;
         from_view(o2x, 3, 4, &c, k.tex);
     }
-    if (m) { memcpy(k.map, m->m, sizeof k.map); k.near = m->near; k.far = m->far; k.texel = m->texel; }
+    if (m) {
+        memcpy(k.map, m->m, sizeof k.map); k.near = m->near; k.far = m->far; k.texel = m->texel;
+        if (k.hands > 0 && m->focus > 1) { k.hands = 1 / m->focus; for (int i = 0; i < 2; i++) for (int j = 0; j < 4; j++) k.map[i][j] *= m->focus; }
+    }
     else if (k.kind != V_BOX) for (int i = 0; i < 3; i++) { k.map[i][i] = 1; k.map[i][3] = -k.light[i]; }
     k.shadow = map != nil;
     for (int i = 0; i < 3; i++) k.color[i] = color[i];
@@ -1103,6 +1120,27 @@ static float lamp_size(double range)
     if (q > 1e-9 && u > 1e-9) size *= fminf(fmaxf((float)(q / u) * 0.8f, 0.35f), 1.2f);
     return size;
 }
+/* The beam lights only a part of the world, and the six sides of the map would be mostly empty. So one side looks along the beam, and what
+   the beam reaches is drawn larger there: by the factor that is returned, across the beam. The hand is beside the eye that the beam goes
+   out from: seen from it, near things are further to the side than far ones. The side aims at the middle of them. */
+static double torch_map_axes(double v2l[3][4])
+{
+    const double at = 200;
+    double z[3], x[3], y[3], l = 0;
+    for (int i = 0; i < 3; i++) { z[i] = torch.ahead[i] * at - torch.hand[i]; l += z[i] * z[i]; }
+    l = sqrt(l);
+    for (int i = 0; i < 3; i++) z[i] /= l;
+    l = sqrt(z[0] * z[0] + z[2] * z[2]);
+    x[0] = z[2] / l; x[1] = 0; x[2] = -z[0] / l;
+    y[0] = z[1] * x[2] - z[2] * x[1]; y[1] = z[2] * x[0] - z[0] * x[2]; y[2] = z[0] * x[1] - z[1] * x[0];
+    const double *const axis[3] = { x, y, z };
+    for (int i = 0; i < 3; i++) {
+        v2l[i][3] = 0;
+        for (int j = 0; j < 3; j++) { v2l[i][j] = axis[i][j]; v2l[i][3] -= axis[i][j] * light.light[j]; }
+    }
+    const double aside = atan(sqrt(dot3d(torch.hand, torch.hand)) / at), half = atan(torch.half) + 0.9 * aside;
+    return fmin(fmax(half < 1.4 ? 1 / tan(half) : 1, 1), 3);
+}
 /* draws the casters around the light and makes the mask; false when the light cannot be handled */
 static bool light_resolve(void)
 {
@@ -1144,7 +1182,11 @@ static bool light_resolve(void)
         if (light.flash) { k.near = 12.0f; k.far = (float)(light.range * 1.05); k.light = 3.0f * softness[level]; }
         else if (light.torch) { k.near = TORCH_NEAR; k.far = (float)(light.range * 1.05); k.light = 1.6f * softness[level]; }
     }
+    k.focus = 1;
+    if (light.torch && !light.flash) k.focus = (float)torch_map_axes(v2l);
     for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) k.m[i][j] = (float)v2l[i][j];
+    double v2m[3][4];                                     /* view space -> the shadow map */
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) v2m[i][j] = v2l[i][j] * (i < 2 ? k.focus : 1);
 
     /* 1. the shadow map */
     id<MTLTexture> __strong *map = light.torch ? &torch_map : light.directional ? &flat_map : &cube_map;
@@ -1162,7 +1204,7 @@ static bool light_resolve(void)
     if (!light.flash && !light_rect(rect)) return true;
     const int32_t l = rect[0], t = rect[1], r = rect[2], b = rect[3];
     uint32_t faces = 0;
-    const uint32_t layers = light.directional ? 1 : visible_faces(rect, sw, sh, v2l, k.limit, &faces);
+    const uint32_t layers = light.directional ? 1 : visible_faces(rect, sw, sh, v2m, fmin(k.limit * k.focus, 0.5), &faces);
     need_geometry(&light.cam);
     gp_d3d9_begin_frame();
     gp_d3d9_end_pass();
@@ -1180,8 +1222,8 @@ static bool light_resolve(void)
     /* the vertex shaders give (px x, py y, z, w = view z) */
     caster_constants cc = { .near = k.near, .far = k.far, .directional = light.directional, .faces = faces };
     for (int i = 0; i < 3; i++) {
-        cc.m[i][0] = (float)(v2l[i][0] / light.cam.px); cc.m[i][1] = (float)(v2l[i][1] / light.cam.py);
-        cc.m[i][2] = (float)v2l[i][2]; cc.m[i][3] = (float)v2l[i][3];
+        cc.m[i][0] = (float)(v2m[i][0] / light.cam.px); cc.m[i][1] = (float)(v2m[i][1] / light.cam.py);
+        cc.m[i][2] = (float)v2m[i][2]; cc.m[i][3] = (float)v2m[i][3];
     }
     [vtable setAddress:gp_transient(&cc, sizeof cc, 256, NULL) atIndex:19];
     /* the weapon and the arms are right at the flashlight, and at the flash of a shot: their shadow would cover half of the room */
@@ -1256,12 +1298,6 @@ static bool light_resolve(void)
 id<MTLTexture> gp_enh_mask(void) { return shown_mask; }
 
 /* ---------------------------------------------------------------- the shadows of the flashlight */
-static struct {
-    gp_enh_draw *casters; int n;      /* the opaque surfaces of the world in this frame */
-    bool casts;                       /* the surface about to be drawn is one */
-    bool ready;                       /* the mask holds the flashlight */
-    uint32_t seen;                    /* the last frame in which it was on */
-} torch;
 bool gp_enh_torch_casts(void) { return torch.casts; }
 void gp_enh_torch_caster(const gp_enh_draw *d)
 {
@@ -1271,6 +1307,121 @@ void gp_enh_torch_caster(const gp_enh_draw *d)
     memcpy(&bias, &D.rs[195], 4);
     torch.casters[torch.n] = *d;
     torch.casters[torch.n].vote = view.vote; torch.casters[torch.n++].held = bias < -0.1f;
+}
+int gp_enh_torch_place(float place[4])
+{
+    if (torch.reg >= 0) memcpy(place, torch.place, sizeof torch.place);
+    return torch.reg;
+}
+id<MTLTexture> gp_enh_torch_beam(uint32_t *index) { *index = torch.beam_of; return torch.beam; }
+
+/* ---- the beam: a bright middle that goes over into an even ring, and fades out at its edge ---- */
+/* the light at a distance from the middle, 1 at the edge of the picture: that of the middle, and that of the ring. shine: for the
+   highlights, which reach further out in the game's picture too. */
+static void beam_parts(float r, bool shine, float *middle, float *ring)
+{
+    const float t = fminf(fmaxf(shine ? (r - 0.64f) / 0.35f : (r - 0.55f) / 0.43f, 0), 1);
+    *middle = expf(-powf(r / 0.33f, 3));
+    *ring = 1 - t * t * (3 - 2 * t);
+}
+/* The mean light of the game's picture, and that of its alpha, which its highlights take. False: it is of another kind. */
+static bool picture_light(const gp_res *r, float mean[2])
+{
+    if (!r->sysmem || (r->tex.pixelFormat != MTLPixelFormatBC2_RGBA && r->tex.pixelFormat != MTLPixelFormatBC3_RGBA) || r->width % 4 || r->height % 4) return false;
+    const uint8_t *b = G(r->sysmem);
+    const uint32_t n = r->width / 4 * (r->height / 4);
+    static const float part[4] = { 0, 1, 1 / 3.0f, 2 / 3.0f };
+    double color = 0, alpha = 0;
+    for (uint32_t i = 0; i < n; i++, b += 16) {
+        uint16_t c[2]; uint32_t which; uint64_t a = 0;
+        memcpy(c, b + 8, 4); memcpy(&which, b + 12, 4); memcpy(&a, b, 8);
+        float light_of[4], alpha_of[8];
+        for (int k = 0; k < 4; k++) {
+            const float w = part[k], red = (float)(c[0] >> 11) * (1 - w) + (float)(c[1] >> 11) * w, green = (float)(c[0] >> 5 & 63) * (1 - w) + (float)(c[1] >> 5 & 63) * w,
+                        blue = (float)(c[0] & 31) * (1 - w) + (float)(c[1] & 31) * w;
+            light_of[k] = 0.2126f * powf(red / 31, 2.2f) + 0.7152f * powf(green / 63, 2.2f) + 0.0722f * powf(blue / 31, 2.2f);
+        }
+        const bool plain = r->tex.pixelFormat == MTLPixelFormatBC2_RGBA;
+        const float a0 = b[0], a1 = b[1];
+        for (int k = 0; k < 8 && !plain; k++) alpha_of[k] = k < 2 ? (k ? a1 : a0) : a0 > a1 ? ((float)(8 - k) * a0 + (float)(k - 1) * a1) / 7 : k == 6 ? 0 : k == 7 ? 255 : ((float)(6 - k) * a0 + (float)(k - 1) * a1) / 5;
+        for (int k = 0; k < 16; k++) {
+            color += light_of[which >> (2 * k) & 3];
+            alpha += powf(plain ? (float)(a >> (4 * k) & 15) / 15 : alpha_of[a >> (16 + 3 * k) & 7] / 255, 2.2f);
+        }
+    }
+    mean[0] = (float)(color / (16.0 * n)); mean[1] = (float)(alpha / (16.0 * n));
+    return true;
+}
+/* A smooth picture with as much light in all as the game's, whose middle is never brighter than white. */
+static id<MTLTexture> make_beam(const float mean[2])
+{
+    enum { SIZE = 256, LEVELS = 5 };
+    float middle, ring, all[2][2] = { { 0, 0 }, { 0, 0 } }, much[2], whole[2];
+    for (int y = 0; y < SIZE; y++) for (int x = 0; x < SIZE; x++) {
+        for (int i = 0; i < 2; i++) {
+            beam_parts(hypotf((float)(2 * x + 1) / SIZE - 1, (float)(2 * y + 1) / SIZE - 1), i, &middle, &ring);
+            all[i][0] += middle / (SIZE * SIZE); all[i][1] += ring / (SIZE * SIZE);
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        much[i] = fminf(fmaxf((mean[i] - all[i][0]) / (all[i][1] - all[i][0]), 0.03f), i ? 1.0f : 0.8f);
+        whole[i] = fminf(mean[i] / (much[i] * all[i][1] + (1 - much[i]) * all[i][0]), 1);
+    }
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:SIZE height:SIZE mipmapped:YES];
+    d.mipmapLevelCount = LEVELS; d.usage = MTLTextureUsageShaderRead; d.storageMode = MTLStorageModeShared;
+    id<MTLTexture> t = [gp_mtl newTextureWithDescriptor:d];
+    __fp16 *p = malloc(SIZE * SIZE * 8);
+    if (!t || !p) gp_fatal("no memory for the beam of the flashlight");
+    gp_residency_add(t);
+    for (int level = 0; level < LEVELS; level++) {
+        const int n = SIZE >> level;
+        for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+            float v[2];
+            for (int i = 0; i < 2; i++) {
+                beam_parts(hypotf((float)(2 * x + 1) / (float)n - 1, (float)(2 * y + 1) / (float)n - 1), i, &middle, &ring);
+                v[i] = powf(whole[i] * (much[i] * ring + (1 - much[i]) * middle), 1 / 2.2f);
+            }
+            for (int i = 0; i < 4; i++) p[4 * (y * n + x) + i] = (__fp16)v[i == 3];
+        }
+        [t replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)n, (NSUInteger)n) mipmapLevel:(NSUInteger)level withBytes:p bytesPerRow:(NSUInteger)n * 8];
+    }
+    free(p);
+    gp_log("graphics: beam of the flashlight: light %.3f, ring %.2f, highlights %.3f", mean[0], much[0] * whole[0], mean[1]);
+    return t;
+}
+/* the beam for the picture that the game's light throws */
+static id<MTLTexture> beam_for(const gp_res *r)
+{
+    static struct { id<MTLTexture> of, beam; } kept[4];
+    static int next;
+    for (int i = 0; i < 4; i++) if (kept[i].of == r->tex) return kept[i].beam;
+    float mean[2];
+    kept[next].of = r->tex;
+    kept[next].beam = picture_light(r, mean) ? make_beam(mean) : nil;
+    const id<MTLTexture> b = kept[next].beam;
+    next = (next + 1) % 4;
+    return b;
+}
+static void torch_beam(void)
+{
+    const gaddr a = gp_fx_applied_texture("tSpotProjector_LightMap");
+    const gp_res *r = a ? gp_res_at(rd32(a + 8)) : NULL;
+    if (!r || r->kind != R_TEXTURE || !r->tex) return;
+    torch.beam = beam_for(r); torch.beam_of = rd32(a + 8);
+}
+/* where the beam goes and how wide it is, from the matrix of its picture */
+static void torch_axis(const camera *c)
+{
+    float o2x[16], t[4][4];
+    torch.ahead[0] = torch.ahead[1] = 0; torch.ahead[2] = 1; torch.half = 1;
+    if (!gp_fx_applied_param("mSpotProjector_LightTransform", 4, 4, o2x)) return;
+    from_view(o2x, 4, 4, c, t);
+    double way[3], side[3];
+    for (int i = 0; i < 3; i++) { way[i] = t[3][i]; side[i] = t[0][i] - 0.5 * t[3][i]; }
+    const double w = sqrt(dot3d(way, way)), s = sqrt(dot3d(side, side));
+    if (!(w > 1e-9) || !(s > 1e-9) || way[2] < 0.7 * w) return;
+    for (int i = 0; i < 3; i++) torch.ahead[i] = way[i] / w;
+    torch.half = 0.5 * w / s;
 }
 /* a light without shadows whose surface is about to be drawn: true when it is the flashlight and the mask holds its shadows */
 static bool torch_light(void)
@@ -1284,13 +1435,27 @@ static bool torch_light(void)
     if (at[0] * at[0] + at[1] * at[1] + at[2] * at[2] > IN_HANDS * IN_HANDS) return false;
     torch.seen = frame_number;
     if (!world_update()) return false;
+    const double up = sqrt(world.c.r[0][1] * world.c.r[0][1] + world.c.r[1][1] * world.c.r[1][1] + world.c.r[2][1] * world.c.r[2][1]);
+    double hand[3];                                        /* from where the game has the light */
+    for (int i = 0; i < 3; i++) hand[i] = torch_reach * (torch_offset[i] + torch_up * world.c.r[i][1] / up);
+    /* The surfaces are lit from where the shadows fall from: from beside the eye, their relief shows. The weapon and the arms are too near
+       to the hand for it, and stay as they are. */
+    float bias;
+    memcpy(&bias, &D.rs[195], 4);
+    if (bias >= -0.1f && (torch.reg = gp_fx_applied_vertex_register("vObjectSpaceLightPos")) >= 0) {
+        const double s2 = c.r[2][0] * c.r[2][0] + c.r[2][1] * c.r[2][1] + c.r[2][2] * c.r[2][2];
+        memcpy(torch.place, &D.vs_const[4 * torch.reg], sizeof torch.place);
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) torch.place[i] += (float)(c.r[j][i] * hand[j] / s2);
+    }
+    torch_beam();
     if (torch.ready) return true;
     if (!torch.n) return false;                            /* just switched on: the surfaces are kept from the next frame on */
     const typeof(light) game = light;
     light_reset();
     light.casters = torch.casters; light.n = torch.n; light.torch = true; light.directional = false; light.cam = c; light.range = 1.0 / inv;
-    const double up = sqrt(world.c.r[0][1] * world.c.r[0][1] + world.c.r[1][1] * world.c.r[1][1] + world.c.r[2][1] * world.c.r[2][1]);
-    for (int i = 0; i < 3; i++) light.light[i] = at[i] + torch_reach * (torch_offset[i] + torch_up * world.c.r[i][1] / up);
+    for (int i = 0; i < 3; i++) light.light[i] = at[i] + hand[i];
+    memcpy(torch.hand, hand, sizeof hand);
+    torch_axis(&c);
     torch.ready = light_resolve();
     light = game;
     if (torch.ready) ran[RAN_TORCH]++;
@@ -1678,7 +1843,7 @@ static void fill_masks(void)
         if (!l->drawn) { l->slice = -1; continue; }
         mask_constants p = { .near = FILL_NEAR, .far = l->range * 1.05f, .range = l->range, .light = fminf(fmaxf(l->range * 0.03f, 8.0f), 28.0f) * softness[gp_enh.pcss], .size = { (uint32_t)w, (uint32_t)h },
                              .blockers = blockers[gp_enh.pcss], .taps = taps[gp_enh.pcss], .texel = 1.0f / (float)size, .limit = 0.22f * softness[gp_enh.pcss],
-                             .shift = { D.jitter[0], D.jitter[1] }, .contact = l->moves, .frame = 1 + frame_number % 1024, .slack = 0.5f };
+                             .shift = { D.jitter[0], D.jitter[1] }, .contact = l->moves, .frame = 1 + frame_number % 1024, .slack = 0.5f, .focus = 1 };
         memcpy(p.proj, k.proj, sizeof p.proj);
         for (int a = 0; a < 3; a++) for (int j = 0; j < 3; j++) { p.m[a][j] = (float)world.c.r[j][a]; p.m[a][3] -= (float)(world.c.r[j][a] * light_[i][j]); }
         const uint32_t slice = (uint32_t)l->slice;
@@ -2750,7 +2915,7 @@ static void level_done(void)
 int gp_enh_draw_begin(void)
 {
     D.gbuffer = nil; D.material_map = D.color_map = 0;
-    torch.casts = false;
+    torch.casts = false; torch.reg = -1; torch.beam = nil;
     fill.reg = -1;
     /* The game softens a light's shadow by drawing the stencil into the alpha channel of another target, blurring it and copying it
        into the scene's alpha. Where PCSS makes the shadow, or nothing went into the stencil, these three passes have no use. */

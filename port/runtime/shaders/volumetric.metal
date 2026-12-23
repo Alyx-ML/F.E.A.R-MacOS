@@ -19,7 +19,7 @@ struct VL {
     float4 color;                   // the game's light color; w: strength
     uint2 size, origin;             // screen; first cell of the dispatch
     float near, far, texel; uint kind;
-    uint shadow, steps; float hands, stride; // shadow: there is a map. steps: at most, stride: their length. hands: 1 when the light is in the player's hands
+    uint shadow, steps; float hands, stride; // shadow: there is a map. steps: at most, stride: their length. hands: above 0 when the light is in the player's hands: 1 / PC.focus
 };
 constant float BAYER[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
 
@@ -88,7 +88,7 @@ kernel void vol_march(texture2d<uint, access::read> geo [[texture(0)]], texture2
             c = decode_near(c);
         } else {
             float3 a = abs(q);
-            float r = length(q), m = max3(a.x, a.y, a.z), s = r / k.light.w, along = (p.z * ray - ahead) / max(r, 1.0f), on = saturate(0.5f - 0.5f * along);
+            float r = length(k.hands > 0.0f ? q * float3(k.hands, k.hands, 1.0f) : q), m = max3(a.x, a.y, a.z), s = r / k.light.w, along = (p.z * ray - ahead) / max(r, 1.0f), on = saturate(0.5f - 0.5f * along);
             if (k.shadow != 0u && m > k.near) w = cube.sample_compare(s_cmp, q, k.far / (k.far - k.near) * (m - k.near) / m);
             if (w <= 0.0f) continue;
             w *= (1.0f - s * s) * (1.0f - s * s);
@@ -172,7 +172,7 @@ kernel void smoke_light(texture3d<float, access::read_write> grid [[texture(1)]]
             c = image.sample(lin, q.xy, level(2.0f)).rgb * fall.sample(lin, float2(q.z, 0.5f), level(0.0f)).rgb;
         } else {
             float3 a = abs(q);
-            float r = length(q), m = max3(a.x, a.y, a.z), s = r / k.light.w;
+            float r = length(k.hands > 0.0f ? q * float3(k.hands, k.hands, 1.0f) : q), m = max3(a.x, a.y, a.z), s = r / k.light.w;
             if (s >= 1.0f) continue;
             if (k.shadow != 0u && m > k.near) w = cube.sample_compare(s_cmp, q, k.far / (k.far - k.near) * (m - k.near) / m);
             w *= (1.0f - s * s) * (1.0f - s * s);

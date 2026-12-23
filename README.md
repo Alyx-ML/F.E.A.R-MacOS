@@ -99,7 +99,9 @@ under a lamp and dark in the shadow. It needs Contact-Hardening Shadows (PCSS) t
 
 The flashlight always throws shadows, which the original game does not have: people, walls and objects throw moving shadows in
 its light, with soft edges further from what casts them. They do not depend on any setting. The light is held out to the left, at
-about the height of the eyes, so that furniture throws its shadow onto the floor. With ambient
+about the height of the eyes, so that furniture throws its shadow onto the floor. Surfaces are lit from there as well, so that
+bumps and edges show. The beam has a bright middle, a softer ring and an edge that fades out, with as much light in all as the
+original's. With ambient
 occlusion on, corners and the places where things touch also stay darker in the light of lamps and of the flashlight.
 
 **Gunfire Light** is off by default. In the original game the light of a shot ends after a few meters. Switch it on in the

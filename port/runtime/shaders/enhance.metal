@@ -102,7 +102,7 @@ struct PC {
     float4 unit;                    // directional: 1 / length of the rows of m (world units per u, v, depth)
     uint2 last;                     // the last cell of pcss_search
     float2 shift;                   // SMAA T2x, temporal MetalFX: the scene is drawn this many pixels further right and down
-    uint contact, frame; float slack; uint pad2; // slack: more distance between a caster and what it shadows; 1: contact shadows (lamp_shade: something moves); frame: turns the samples, 0: always the same way
+    uint contact, frame; float slack, focus; // focus: the map shows what is across its axis this many times larger, x and y (the flashlight); slack: more distance between a caster and what it shadows; 1: contact shadows (lamp_shade: something moves); frame: turns the samples, 0: always the same way
 };
 static float3 to_light(float3 v, constant PC &k)
 {
@@ -137,7 +137,8 @@ static uint tap_count(float texels, constant PC &k) { return clamp(uint(texels *
 
 // a pixel as the light sees it
 // known: 0 or 1 when nothing has to be searched; skims: the light runs almost along the surface
-struct LP { float3 P, N, T, B; float dr, pd, bias, angle, z; bool plane, skims; float known; };
+// texel: the size of the map's texels there, in world units
+struct LP { float3 P, N, T, B; float dr, pd, bias, angle, z, texel; bool plane, skims; float known; };
 static LP lit_point(uint2 g, uint2 p, constant PC &k)
 {
     LP o;
@@ -164,17 +165,22 @@ static LP lit_point(uint2 g, uint2 p, constant PC &k)
     o.angle = fract(noise(p) + (geo_held(g) ? 0.0f : 0.61803399f * float(k.frame))) * 2.0f * M_PI_F;
     // Compared where the map was sampled, the surface needs no allowance for its slope. With one, casters just in front of a
     // surface would be missed.
+    const float3 side = abs(o.P) * float3(k.focus, k.focus, 1.0f);
+    o.texel = 2.0f * k.texel * (k.focus == 1.0f ? o.dr : side.z >= max(side.x, side.y) ? o.dr / k.focus : max(side.x, side.y));
     float c = clamp(facing, 0.15f, 1.0f), slope = sqrt(1.0f - c * c) / c;
-    o.bias = o.plane ? (0.03f + k.slack + 0.0002f * (o.dr + o.z)) / max(facing, 0.1f) : 0.6f + o.dr * 2.0f * k.texel * (0.75f + slope);
+    o.bias = o.plane ? (0.03f + k.slack + 0.0002f * (o.dr + o.z)) / max(facing, 0.1f) : 0.6f + o.texel * (0.75f + slope);
     return o;
 }
 // Distance of the caster in front of the surface at an offset from the pixel; negative: none. The surface is followed along its
 // plane to the centre of the map's texel. Along a direction h whose largest part is 1 the map holds the factor of h itself.
 static float caster(depthcube<float> map, thread const LP &o, float2 at, constant PC &k)
 {
-    float3 q = o.P + o.T * at.x + o.B * at.y, a = abs(q), s = q / max3(a.x, a.y, a.z);
+    const float3 wide = float3(k.focus, k.focus, 1.0f);
+    float3 q = o.P + o.T * at.x + o.B * at.y, m = q * wide, a = abs(m), s = m / max3(a.x, a.y, a.z);
     float3 h = select((floor((s * 0.5f + 0.5f) / k.texel) + 0.5f) * k.texel * 2.0f - 1.0f, s, abs(s) > 0.999999f || !(o.plane || o.skims));
-    float len = length(h), tb = k.near * k.far / (k.far - map.sample(s_near, h) * (k.far - k.near)) * len;
+    const float z = k.near * k.far / (k.far - map.sample(s_near, h) * (k.far - k.near));
+    h /= wide;
+    float len = length(h), tb = z * len;
     // Where the light skims, one texel of the map covers a long piece of the surface, at very different distances: what stands above
     // the plane of the surface throws a shadow, the surface itself never does.
     if (o.skims) return tb < length(q) - 0.6f && dot(o.N, h) / len * tb - o.pd > 0.1f + k.slack + 0.0006f * (o.dr + o.z) ? tb : -1.0f;
@@ -256,8 +262,8 @@ kernel void pcss_point(texture2d<uint, access::read> geo [[texture(0)]], depthcu
     }
     if (low == 1.0f || high == 0.0f) { mask.write(float4(min(low, most)), p); return; }
     float zo = max(sum / n, k.near);
-    float radius = clamp(k.light * (o.dr - zo) / zo, o.dr * 1.5f * k.texel, search_radius(o.dr, k));
-    uint taps = tap_count(radius / (o.dr * 2.0f * k.texel), k);
+    float radius = clamp(k.light * (o.dr - zo) / zo, 0.75f * o.texel, max(search_radius(o.dr, k), 0.75f * o.texel));
+    uint taps = tap_count(radius / o.texel, k);
     Disk disk(o.angle, radius, taps);
     float lit = 0.0f;
     for (uint i = 0; i < taps; i++) lit += caster(map, o, disk.at(i), k) < 0.0f ? 1.0f : 0.0f;
