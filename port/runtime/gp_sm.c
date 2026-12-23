@@ -384,7 +384,7 @@ static void follow_highlight(gen *g, const ins *in, const char *a, const char *b
                 put(&g->b, "    constexpr sampler pbr_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"
                            "    float pbr_m = dot(spec_map.sample(pbr_s, in.t0.xy).rgb, float3(0.3f, 0.59f, 0.11f));\n"
                            "    float2 pbr = sm_pbr(pn%d, px%d, px%d, (%s).x, nl%d, pbr_m, %s);\n"
-                           "    r%d.x *= pbr.y;\n", half, half, light, b, half, g->key->pbr == 2 ? "sm_bare(pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "0.0f", cosine);
+                           "    r%d.x *= pbr.y;\n", half, half, light, b, half, g->key->pbr == 2 ? g->key->held ? "sm_bare(1.5f * pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "sm_bare(pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "0.0f", cosine);
                 snprintf(calm, cap, "float4(pbr.x)");
                 break;
             }
@@ -796,7 +796,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         for (int k = 0; k < 4; k++) if (info->color_outputs & (1u << k)) put(b, "    o.c%d = oC%d;\n", k, k);
         const bool material = key->material && !(info->color_outputs & 6);
         if (material) put(b, "    constexpr sampler spec_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"
-                             "    o.c2 = %s;\n", key->material_color ? "color_map.sample(spec_s, in.t0.xy)" : "float4(0.0f)");
+                             "    o.c2 = float4(%s, %s);\n", key->material_color ? "color_map.sample(spec_s, in.t0.xy).rgb" : "float3(0.0f)", key->held ? "1.0f" : "0.0f");
         if (material && key->material == 1) put(b, "    o.c1 = float4(0.0f);\n");
         if (material && key->material == 2)                        /* the game's lit shaders read all maps of a material at t0 */
             put(b, "    float4 spec = spec_map.sample(spec_s, in.t0.xy);\n%s"

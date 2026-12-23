@@ -578,6 +578,80 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
     return float4(encode(c), dst.a);
 }
 
+// ------------------------------------------------------------------------------------------------ the weapon before the camera
+struct HA { float4 proj; uint2 size; uint on, pad; float radius, mirror, light, dark; };       // radius: how far surfaces shade each other
+// Alchemy ambient occlusion (McGuire et al. 2011): samples on a spiral, turned for each pixel
+kernel void held_shade(texture2d<uint, access::read> geo [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
+                       texture2d<float, access::read> color [[texture(2)]], constant HA &k [[buffer(0)]], uint2 p [[thread_position_in_grid]])
+{
+    if (color.read(p).a < 0.5f) return;                                  // not in the player's hands
+    uint2 g = geo.read(p).xy;
+    if (g.y == 0u) return;
+    const float z = geo_z(g);
+    const float3 v = geo_pos(float2(p), z, k), n = geo_normal(g);
+    const float reach = min(k.radius * k.proj.y * 0.5f * float(k.size.y) / z, 0.14f * float(k.size.y)), turn = noise(p) * 6.2831853f, first = noise(p + 17u);
+    float sum = 0.0f;
+    const int N = 20;
+    for (int i = 0; i < N; i++) {
+        float r = (float(i) + first) / float(N), a = turn + float(i) * 2.3999632f;
+        int2 q = int2(p) + int2(round(float2(cos(a), sin(a)) * (r * reach + 1.0f)));
+        if (any(q < 0) || any(q >= int2(k.size))) continue;
+        uint2 s = geo.read(uint2(q)).xy;
+        if (s.y == 0u) continue;
+        float3 d = geo_pos(float2(q), geo_z(s), k) - v;
+        float l = dot(d, d);
+        sum += max(dot(d, n) - 0.004f * z, 0.0f) / (l + 0.05f) * saturate(1.0f - l / (k.radius * k.radius)) * sqrt(l + 0.05f);
+    }
+    out.write(float4(saturate(1.0f - k.dark * sum / float(N))), p);
+}
+fragment float4 held_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> shade [[texture(0)]], texture2d<uint, access::read> geo [[texture(1)]],
+                        texture2d<float> room [[texture(2)]], texture2d<float, access::read> albedo [[texture(3)]], texture2d<float, access::read> mat [[texture(4)]], constant HA &k [[buffer(0)]])
+{
+    int2 p = int2(in.pos.xy), hi = int2(k.size) - 1;
+    const float4 color = albedo.read(uint2(p));
+    if (color.a < 0.5f) return dst;
+    uint2 g = geo.read(uint2(p)).xy;
+    if (g.y == 0u) return dst;
+    const float z = geo_z(g);
+    float open = 1.0f;
+    if (k.on & 1u) {
+        float sum = 0.0f, n = 0.0f;
+        for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+            uint2 q = uint2(clamp(p + int2(x, y), int2(0), hi)), s = geo.read(q).xy;
+            float w = s.y != 0u && abs(geo_z(s) - z) < 0.03f * z && albedo.read(q).a > 0.5f ? 1.0f : 0.0f;
+            sum += w * shade.read(q).x; n += w;
+        }
+        open = sum / max(n, 1.0f);
+    }
+    float3 c = decode(max(dst.rgb, 0.0f)) * open;
+    if (k.on & 6u) {
+        // The models have few faces: their normals are averaged over some distance, or each face would mirror something else.
+        const float3 flat_n = geo_normal(g), to = normalize(geo_pos(float2(p), z, k));
+        float3 n = flat_n;
+        for (int i = 0; i < 16; i++) {
+            float a = float(i) * 2.3999632f, r = sqrt((float(i) + 0.5f) / 16.0f) * 0.014f * float(k.size.y);
+            uint2 s = geo.read(uint2(clamp(p + int2(float2(cos(a), sin(a)) * r), int2(0), hi))).xy;
+            if (s.y == 0u || abs(geo_z(s) - z) > 0.06f * z) continue;
+            float3 m = geo_normal(s);
+            n += m * saturate(2.0f * dot(m, flat_n) - 0.6f);
+        }
+        n = normalize(n);
+        // Where the room is out of sight, what lies in front stands for it: a mirror ball of the image.
+        constexpr sampler lin(filter::linear, mip_filter::linear, address::clamp_to_edge);
+        if (k.on & 2u) c += room.sample(lin, 0.5f + 0.4f * float2(n.x, -n.y), level(5.0f)).rgb * decode(color.rgb) * (k.light * open);
+        float4 m = mat.read(uint2(p));
+        if ((k.on & 4u) && mirrors(m)) {
+            float3 r = reflect(to, n);
+            float fresnel = pow(1.0f - saturate(dot(n, -to)), 4.0f);
+            float3 F = saturate(saturate(m.rgb) * mirror(m.a) * (0.3f + 0.7f * fresnel) * k.mirror);
+            // a guess at what is behind the player: neither sharp nor bright, and with half of its color
+            float3 e = min(room.sample(lin, 0.5f + 0.42f * float2(r.x, -r.y), level(mix(5.0f, 3.5f, m.a))).rgb, 0.6f);
+            c = c * (1.0f - 0.5f * F) + mix(float3(dot(e, float3(0.3f, 0.59f, 0.11f))), e, 0.5f) * F * open;
+        }
+    }
+    return float4(encode(c), dst.a);
+}
+
 // ------------------------------------------------------------------------------------------------ the light of gunfire
 // What a shot or an explosion adds beyond the game's own light, which ends at light.w. The game adds lights without decoding them.
 struct FL { float4 proj; uint2 size; float2 shift; float4 light, color; };     // color.w: how far it reaches here

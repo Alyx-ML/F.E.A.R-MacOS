@@ -510,6 +510,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pkk.pbr = (uint8_t)gp_enh_surface(model, &specular, &diffuse, &bumps, &normal);
         pkk.material = !D.pass_gbuffer || D.rs[27] ? 0 : D.material_map ? 2 : 1;
         pkk.material_color = pkk.material && D.color_map;
+        pkk.held = gp_enh_held();
         soft = gp_enh_soft();
         pkk.soft = soft > 0 ? D.rs[19] == 5 ? 1 : 2 : 0;
         pkk.lit = pkk.soft && gp_enh_smoke_light();

@@ -5,11 +5,14 @@
    Normal maps: hundreds of materials name the engine's blank normal map, and many others have only coarse relief. A small network,
    PBRify by Kim2091 (third_party/PBRify), makes relief from the material's color texture on the player's own Mac: once per texture, on
    a low-priority thread, a tile at a time so that the game keeps its frames. The relief of the game's own map stays on top of it. The
-   network's results are kept in the caches folder, under a hash of the texture's pixels. */
+   network's results are kept in the caches folder, under a hash of the texture's pixels. The game's people keep their own relief, but
+   the weapon and the arms before the camera get finer one as well, from their sharper color texture (gp_upscale.m) once it is there.
+   The material files say nothing about the weapons: they are taken for metal, and gp_sm.c tells its bare parts by the maps. */
 #import <Metal/Metal.h>
 #import <MetalPerformanceShadersGraph/MetalPerformanceShadersGraph.h>
 #include <os/lock.h>
 #include "gp_surface.h"
+#include "gp_upscale.h"
 #include "gp_d3d9_state.h"
 #include <dirent.h>
 #include <fcntl.h>
@@ -260,6 +263,8 @@ static void read_archive(NSString *path, NSMutableDictionary<NSString *, NSNumbe
 /* the color textures of people: faces and hands, or their clothes and gear */
 static int kind_of(NSString *c)
 {
+    if ([c hasPrefix:@"guns\\skins_pv\\"]) return SURFACE_GUN;      /* of the player's view; others see simpler ones */
+    if ([c isEqualToString:@"chars\\skins\\player_new_d.dds"]) return SURFACE_ARMS;
     if (![c hasPrefix:@"chars\\"]) return SURFACE_THING;
     NSString *name = c.lastPathComponent;
     for (NSString *part in [c componentsSeparatedByString:@"\\"]) name = part;
@@ -365,7 +370,18 @@ static void fill(id<MTLTexture> t, uint8_t *p)
 }
 /* `made`: of the network; `own`: the game's normal map, p NULL: the blank one. The smaller mip levels are plain averages, whose
    shortened normals tell the shaders how rough the surface is from afar. */
-static id<MTLTexture> texture_from(relief made, relief own)
+/* The cloth of the sleeves: a plain weave, one thread over the next, in the slopes at pixel x, y. cloth: the blue and gray parts of the
+   color texture; plates and leather are warmer. */
+static void weave(const uint8_t *color, uint32_t x, uint32_t y, float s[2])
+{
+    enum { THREAD = 4 };
+    const float top = fmaxf(fmaxf(color[0], color[1]), fmaxf(color[2], 12)), cloth = fminf(fmaxf(((float)color[2] - (float)color[0]) / top * 8.0f + 0.6f, 0), 1);
+    const float u = ((float)(x % THREAD) + 0.5f) / THREAD * 2 - 1, v = ((float)(y % THREAD) + 0.5f) / THREAD * 2 - 1;
+    const bool over = (x / THREAD + y / THREAD) & 1;
+    s[0] += cloth * (over ? 0.24f : 0.08f) * u; s[1] += cloth * (over ? 0.08f : 0.24f) * v;
+}
+/* whose: SURFACE_GUN and SURFACE_ARMS, seen from close by, get more of the network's relief; color: as large as `made` */
+static id<MTLTexture> texture_from(relief made, relief own, int whose, const uint8_t *color)
 {
     uint32_t w = own.p && own.w > made.w ? own.w : made.w, h = own.p && own.h > made.h ? own.h : made.h;
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:YES];
@@ -376,12 +392,13 @@ static id<MTLTexture> texture_from(relief made, relief own)
     double mean[2] = {0};                                  /* the network may see the whole surface as slightly tilted */
     for (size_t i = 0; i < (size_t)made.w * made.h; i++) for (int k = 0; k < 2; k++) mean[k] += made.p[2 * i + (size_t)k];
     for (int k = 0; k < 2; k++) mean[k] = mean[k] / ((double)made.w * made.h) / 127.5 - 1.0;
-    const float strength = own.p ? 0.4f : 1.0f;
+    const float strength = !own.p ? 1.0f : whose == SURFACE_GUN || whose == SURFACE_ARMS ? 0.7f : 0.4f;
     for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
         float a[2], b[2] = {0};
         slope(&made, ((float)x + 0.5f) / (float)w, ((float)y + 0.5f) / (float)h, a);
         if (own.p) slope(&own, ((float)x + 0.5f) / (float)w, ((float)y + 0.5f) / (float)h, b);
         for (int k = 0; k < 2; k++) b[k] += strength * (a[k] - (float)mean[k]);
+        if (whose == SURFACE_ARMS && w == made.w && h == made.h) weave(color + 4 * ((size_t)y * w + x), x, y, b);
         const float z = 1.0f / sqrtf(1.0f + b[0] * b[0] + b[1] * b[1]);
         uint8_t *q = p + 4 * ((size_t)y * w + x);
         q[0] = (uint8_t)((b[0] * z + 1.0f) * 127.5f + 0.5f); q[1] = (uint8_t)((b[1] * z + 1.0f) * 127.5f + 0.5f); q[2] = (uint8_t)((z + 1.0f) * 127.5f + 0.5f); q[3] = 255;
@@ -404,18 +421,18 @@ static NSString *folder(void)
 }
 
 static uint32_t made, kept;
-static id<MTLTexture> make(id<MTLBuffer> px, uint32_t w, uint32_t h, uint64_t hash, id<MTLBuffer> own, uint32_t own_w, uint32_t own_h)
+static id<MTLTexture> make(const uint8_t *px, uint32_t w, uint32_t h, uint64_t hash, id<MTLBuffer> own, uint32_t own_w, uint32_t own_h, int whose)
 {
     const size_t bytes = (size_t)w * h * 2;
     NSString *file = [folder() stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx-%ux%u-%d.xy", hash, w, h, VERSION]];
     NSData *d = [NSData dataWithContentsOfFile:file];
     if (d.length != bytes) {
         NSMutableData *n = [NSMutableData dataWithLength:bytes];
-        if (!run_network(px.contents, w, h, n.mutableBytes)) return nil;
+        if (!run_network(px, w, h, n.mutableBytes)) return nil;
         [n writeToFile:file atomically:YES];
         d = n; made++;
     } else kept++;
-    return texture_from((relief){ d.bytes, w, h, 2 }, (relief){ own.contents, own_w, own_h, 4 });
+    return texture_from((relief){ d.bytes, w, h, 2 }, (relief){ own.contents, own_w, own_h, 4 }, whose, px);
 }
 
 /* ------------------------------------------------------------- what the renderer asks for */
@@ -423,9 +440,9 @@ typedef struct {
     __weak id<MTLTexture> color;                           /* nil once the game has released it */
     const void *key, *bumps;
     id<MTLTexture> normal;
-    uint64_t first;                                        /* frame it was first asked for */
-    int type;
-    bool detail;
+    id<MTLTexture> old;                                    /* the coarser map that .normal takes the place of */
+    uint64_t first, hash;                                  /* frame it was first asked for; of the pixels of a held one */
+    int type, detail;
     enum { SEEN, WAITING, DONE, SHOWN } state;
 } entry;
 #define ENTRIES 4096
@@ -443,9 +460,9 @@ static uint32_t waiting;
    pictures; under the lock. A map leaves together with the last entry that uses it. */
 static NSMutableDictionary<NSString *, id<MTLTexture>> *maps;
 static uint16_t slots[2 * ENTRIES];                        /* entry + 1 by hash of the two textures; renderer thread */
-static uint32_t slot_of(const void *color, const void *bumps, bool detail)
+static uint32_t slot_of(const void *color, const void *bumps, int detail)
 {
-    const uint64_t x = ((uintptr_t)color >> 4) * 0x9e3779b97f4a7c15ull ^ ((uintptr_t)bumps >> 4) * 0xc2b2ae3d27d4eb4full ^ detail;
+    const uint64_t x = ((uintptr_t)color >> 4) * 0x9e3779b97f4a7c15ull ^ ((uintptr_t)bumps >> 4) * 0xc2b2ae3d27d4eb4full ^ (uint64_t)detail;
     uint32_t s = (uint32_t)(x >> 40) % (2 * ENTRIES);
     for (; slots[s]; s = (s + 1) % (2 * ENTRIES)) {
         const entry *e = &entries[slots[s] - 1];
@@ -462,7 +479,7 @@ static void sweep(void)
         if (e->color || e->state == WAITING) { if (n != i) entries[n] = *e; n++; }
         else if (e->normal) { if (!unused) unused = [NSMutableSet set]; [unused addObject:e->normal]; }
     }
-    for (uint32_t i = n; i < nentries; i++) { entries[i].color = nil; entries[i].normal = nil; }
+    for (uint32_t i = n; i < nentries; i++) { entries[i].color = nil; entries[i].normal = entries[i].old = nil; }
     nentries = n;
     for (uint32_t i = 0; unused.count && i < n; i++) if (entries[i].normal) [unused removeObject:entries[i].normal];
     for (id<MTLTexture> t in unused) { [maps removeObjectsForKeys:[maps allKeysForObject:t]]; gp_d3d9_release_texture_later(t); }
@@ -475,7 +492,13 @@ static bool usable(id<MTLTexture> t)
     return t.textureType == MTLTextureType2D && w >= SMALLEST && h >= SMALLEST && w <= LARGEST && h <= LARGEST;
 }
 
-void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, bool detail, int *type, id<MTLTexture> *normal)
+void gp_surface_finer(uint64_t hash)
+{
+    os_unfair_lock_lock(&lock);
+    for (uint32_t i = 0; i < nentries; i++) if (entries[i].hash == hash && entries[i].state >= DONE) entries[i].state = SEEN;
+    os_unfair_lock_unlock(&lock);
+}
+void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, int detail, int *type, id<MTLTexture> *normal)
 {
     static uint64_t swept;
     *type = 0; *normal = nil;
@@ -492,7 +515,7 @@ void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, bool detail, int 
     if (!slots[s]) {
         if (nentries < ENTRIES) {
             entry *e = &entries[nentries++];
-            e->color = color; e->key = key; e->bumps = bk; e->normal = nil; e->first = D.frame_serial; e->type = 0; e->detail = detail; e->state = SEEN;
+            e->color = color; e->key = key; e->bumps = bk; e->normal = e->old = nil; e->first = D.frame_serial; e->hash = 0; e->type = 0; e->detail = detail; e->state = SEEN;
             slots[s] = (uint16_t)nentries;
         }
         os_unfair_lock_unlock(&lock);
@@ -504,38 +527,53 @@ void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, bool detail, int 
         dispatch_async(worker, ^{ @autoreleasepool {
             const bool ready = make_network();
             read_types();
-            const int kind = ready ? type_of(color) : 0;
+            const int whose = ready ? gp_surface_colors(color) : SURFACE_OTHER, kind = whose == SURFACE_GUN ? 20 : ready ? type_of(color) : 0;
+            const bool held = whose == SURFACE_GUN || whose == SURFACE_ARMS, relief = detail == RELIEF_HELD ? held : detail == RELIEF;
             /* pictures, screens and glass stay flat */
             const bool flat = (kind >= 40 && kind <= 43) || kind == 62 || kind == 70 || kind == 72;
             __attribute__((objc_precise_lifetime)) id<MTLBuffer> px = nil, own = nil;         /* their contents are used to the end */
             NSString *name = nil;
             uint64_t hash = 0;
+            uint8_t *fine = NULL;                          /* the sharper texture, twice as large */
             const uint32_t w = (uint32_t)color.width, h = (uint32_t)color.height, own_w = (uint32_t)bumps.width, own_h = (uint32_t)bumps.height;
-            if (detail && ready && !flat && usable(color) && (!bumps || usable(bumps)) && (px = gp_surface_pixels(color, 0)) && (!bumps || (own = gp_surface_pixels(bumps, 0)))) {
+            if (relief && ready && !flat && usable(color) && (!bumps || usable(bumps)) && (px = gp_surface_pixels(color, 0)) && (!bumps || (own = gp_surface_pixels(bumps, 0)))) {
                 hash = gp_surface_hash(px.contents, (size_t)w * h * 4, w, h);
-                name = [NSString stringWithFormat:@"%llx %llx", hash, own ? gp_surface_hash(own.contents, (size_t)own_w * own_h * 4, own_w, own_h) : 0ull];
+                fine = held && w <= LARGEST / 2 && h <= LARGEST / 2 ? gp_upscale_finer(hash, w, h) : NULL;
+                name = [NSString stringWithFormat:@"%llx %d %llx", hash, fine != NULL, own ? gp_surface_hash(own.contents, (size_t)own_w * own_h * 4, own_w, own_h) : 0ull];
             }
             os_unfair_lock_lock(&lock);
             id<MTLTexture> n = name ? maps[name] : nil;
             if (name && !n) {
                 os_unfair_lock_unlock(&lock);
-                n = make(px, w, h, hash, own, own_w, own_h);
+                n = fine ? make(fine, 2 * w, 2 * h, gp_surface_hash(fine, (size_t)w * h * 16, 2 * w, 2 * h), own, own_w, own_h, whose) : make(px.contents, w, h, hash, own, own_w, own_h, whose);
                 os_unfair_lock_lock(&lock);
                 if (n) maps[name] = n;
             }
             for (uint32_t i = 0; i < nentries; i++) {
                 entry *x = &entries[i];
-                if (x->key == key && x->bumps == bk && x->detail == detail && x->state == WAITING) { x->normal = n; x->type = kind; x->state = DONE; }
+                if (x->key == key && x->bumps == bk && x->detail == detail && x->state == WAITING) {
+                    if (n && n != x->normal) { x->old = x->normal; x->normal = n; }
+                    x->type = kind | (held ? SURFACE_HELD : 0); x->hash = held ? hash : 0; x->state = DONE;
+                }
             }
             const bool last = !--waiting;
-            const uint32_t held = nentries;
+            const uint32_t count_held = nentries;
             size_t bytes = 0;
             if (last) for (NSString *k in maps) bytes += maps[k].allocatedSize;
             const NSUInteger count = maps.count;
             os_unfair_lock_unlock(&lock);
-            if (last) gp_log("surfaces: %u normal maps made, %u from the cache; %lu in memory (%zu MB) for %u textures", made, kept, (unsigned long)count, bytes >> 20, held);
+            free(fine);
+            if (last) gp_log("surfaces: %u normal maps made, %u from the cache; %lu in memory (%zu MB) for %u textures", made, kept, (unsigned long)count, bytes >> 20, count_held);
         } });
-    } else if (e->state == DONE) { if (e->normal) gp_residency_add(e->normal); e->state = SHOWN; }
-    if (e->state == SHOWN) { *type = e->type; *normal = e->normal; }
+    } else if (e->state == DONE) {
+        if (e->normal) gp_residency_add(e->normal);
+        id<MTLTexture> old = e->old;
+        e->old = nil;
+        e->state = SHOWN;
+        bool used = !old;
+        for (uint32_t i = 0; !used && i < nentries; i++) used = entries[i].normal == old || entries[i].old == old;
+        if (!used) { [maps removeObjectsForKeys:[maps allKeysForObject:old]]; gp_d3d9_release_texture_later(old); }
+    }
+    if (e->state == SHOWN || e->type || (e->normal && !e->old && e->state != DONE)) { *type = e->type; *normal = e->normal; }
     os_unfair_lock_unlock(&lock);
 }

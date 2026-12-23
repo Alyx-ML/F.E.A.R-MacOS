@@ -10,5 +10,6 @@ id<MTLTexture> gp_upscaled(gp_res *r, uint32_t index);
 id<MTLBuffer> gp_upscale_counter(void);
 void gp_upscale_drawn(uint32_t index);
 void gp_upscale_frame(void);                               /* before each frame */
+uint8_t *gp_upscale_finer(uint64_t hash, uint32_t w, uint32_t h);      /* any thread: the redrawn picture of twice the size, if there is one; the caller frees it */
 void gp_upscale_forget(gp_res *r);                         /* the game releases or changes the texture */
 #endif

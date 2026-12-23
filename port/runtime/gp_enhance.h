@@ -70,6 +70,7 @@ float gp_enh_soft(void);
    nil: none. */
 int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bumps, id<MTLTexture> *normal);
 id<MTLTexture> gp_enh_geometry(void);
+bool gp_enh_held(void);                               /* the player holds the surface that gp_enh_surface() was asked about last */
 uint32_t gp_enh_opaque_texture(void);                 /* the color texture (resource index) of the opaque surface about to be drawn; 0: it is none */
 typedef struct {
     id<MTLRenderPipelineState> pso;   /* layered, depth only, instance = layer (shader key "shadow") */

@@ -2,7 +2,8 @@
    for the textures of old games, PBRify by Kim2091 (third_party/PBRify), redraw them at four times their size on the player's own Mac.
    Version 3 takes a second for a texture and is used first. Version 4 draws more detail but takes thirteen times as long: it replaces
    the textures one after the other while the game is played, but not skin, which it makes blotchy. Both begin with what fills most
-   of the screen: about once a second the GPU counts the pixels of each surface. Half of the new size is kept, because a texture of four times the size takes sixteen times the memory. In memory they are ASTC (gp_astc.m).
+   of the screen: about once a second the GPU counts the pixels of each surface. Half of the new size is kept, because a texture of four times the size takes sixteen times the memory;
+   only the weapon and the arms before the camera go through version 4 a second time and keep all of it. In memory they are ASTC (gp_astc.m).
    Only the color textures of materials are redrawn: no effects, menus, or pictures of the HUD. A texture is drawn as it is until its
    sharper version is ready. The results are kept as JPEG files in the caches folder, under a hash of the texture's pixels; the
    transparency comes from the game's texture each time. */
@@ -205,7 +206,7 @@ static void soften(const float *a, float *b, float *t, uint32_t w, uint32_t h, f
 }
 /* More contrast in the detail, of about one pixel, and of about six, which is still seen a few steps away. Strong edges, such as those of
    letters, get little of it, so that they do not glow. */
-static bool add_contrast(float *px, uint32_t w, uint32_t h)
+static bool add_contrast(float *px, uint32_t w, uint32_t h, float much)
 {
     const size_t n = (size_t)w * h;
     float *l = malloc(4 * n * sizeof *l), *small = l + n, *large = l + 2 * n;
@@ -214,7 +215,7 @@ static bool add_contrast(float *px, uint32_t w, uint32_t h)
     soften(l, small, l + 3 * n, w, h, 1.2f);
     soften(l, large, l + 3 * n, w, h, 6.0f);
     for (size_t i = 0; i < n; i++) {
-        const float d = 0.6f * (l[i] - small[i]) + 0.3f * (l[i] - large[i]), add = d / (1 + fabsf(d) / 0.12f);
+        const float d = much * 0.6f * (l[i] - small[i]) + much * 0.3f * (l[i] - large[i]), add = d / (1 + fabsf(d) / 0.12f);
         for (int k = 0; k < 3; k++) px[4 * i + (size_t)k] += add;
     }
     free(l);
@@ -222,7 +223,7 @@ static bool add_contrast(float *px, uint32_t w, uint32_t h)
 }
 /* RGBA8, 2w x 2h, opaque; the caller frees it. NULL: failed, or nobody wants it any more */
 static bool may_go_on(uint64_t hash);
-static uint8_t *redraw(network *net, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t hash)
+static uint8_t *redraw(network *net, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t hash, float contrast)
 {
     enum { N = 2 * (INNER + 2 * FADE), SKIP = 2 * (EDGE - FADE), OUT = 2 * TILE };
     const size_t n = (size_t)w * h * 4;
@@ -249,7 +250,7 @@ static uint8_t *redraw(network *net, const uint8_t *rgba, uint32_t w, uint32_t h
         }
     }
     for (size_t i = 0; ok && i < n; i++) for (int k = 0; k < 3; k++) px[4 * i + (size_t)k] /= px[4 * i + 3];
-    if (ok) ok = put_back_colors(px, rgba, w, h) && (net->version == 3 || add_contrast(px, 2 * w, 2 * h));
+    if (ok) ok = put_back_colors(px, rgba, w, h) && (contrast <= 0 || add_contrast(px, 2 * w, 2 * h, contrast));
     for (size_t i = 0; ok && i < n; i++) {
         for (int k = 0; k < 3; k++) { const float v = px[4 * i + (size_t)k] * 255.0f + 0.5f; result[4 * i + (size_t)k] = v > 0 ? v < 255 ? (uint8_t)v : 255 : 0; }       /* NaN: 0 */
         result[4 * i + 3] = 255;
@@ -314,28 +315,30 @@ static void put_alpha(uint8_t *p, uint32_t w, uint32_t h, const uint8_t *from)  
 {
     for (size_t i = 0; i < (size_t)w * h; i++) p[4 * i + 3] = from[4 * i + 3];
 }
-/* p: overwritten. The transparency of the first level is that of the game's between its pixels, and of each smaller one the game's own. */
-static id<MTLTexture> texture_from(uint8_t *p, id<MTLTexture> game, const uint8_t *rgba)
+/* p: s times (2 or 4) as wide and high as the game's texture; overwritten. The transparency of the first level is that of the game's
+   between its pixels, and of the levels that the game has too its own. */
+static id<MTLTexture> texture_from(uint8_t *p, uint32_t s, id<MTLTexture> game, const uint8_t *rgba)
 {
-    const uint32_t gw = (uint32_t)game.width, gh = (uint32_t)game.height;
-    uint32_t w = 2 * gw, h = 2 * gh;
+    const uint32_t gw = (uint32_t)game.width, gh = (uint32_t)game.height, more = s == 4 ? 2 : 1;
+    uint32_t w = s * gw, h = s * gh;
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatASTC_4x4_LDR width:w height:h mipmapped:YES];
     d.storageMode = MTLStorageModeShared; d.usage = MTLTextureUsageShaderRead;
-    d.mipmapLevelCount = MIN(d.mipmapLevelCount, game.mipmapLevelCount + 1);
+    d.mipmapLevelCount = MIN(d.mipmapLevelCount, game.mipmapLevelCount + more);
     id<MTLTexture> t = [gp_mtl newTextureWithDescriptor:d];
     void *blocks = NULL;
     if (!t || posix_memalign(&blocks, 16, gp_astc_bytes(w, h))) return nil;
     bool holes = false;
     for (size_t i = 0; !holes && i < (size_t)gw * gh; i++) holes = rgba[4 * i + 3] != 255;
     if (holes) for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
-        const uint32_t x0 = x / 2, y0 = y / 2, x1 = (x & 1 ? x0 + 1 : x0 + gw - 1) % gw, y1 = (y & 1 ? y0 + 1 : y0 + gh - 1) % gh;
+        const uint32_t px = 2 * x + 1 + 2 * s * gw - s, py = 2 * y + 1 + 2 * s * gh - s, x0 = px / (2 * s) % gw, y0 = py / (2 * s) % gh, x1 = (x0 + 1) % gw, y1 = (y0 + 1) % gh;
+        const uint32_t fx = px % (2 * s), fy = py % (2 * s), all = 2 * s;
 #define AT(x, y) rgba[4 * ((size_t)(y) * gw + (x)) + 3]
-        p[4 * ((size_t)y * w + x) + 3] = (uint8_t)((9 * AT(x0, y0) + 3 * AT(x1, y0) + 3 * AT(x0, y1) + AT(x1, y1) + 8) / 16);
+        p[4 * ((size_t)y * w + x) + 3] = (uint8_t)(((AT(x0, y0) * (all - fx) + AT(x1, y0) * fx) * (all - fy) + (AT(x0, y1) * (all - fx) + AT(x1, y1) * fx) * fy + all * all / 2) / (all * all));
 #undef AT
     }
     for (uint32_t level = 0; ; level++) {
-        if (holes && level) {
-            __attribute__((objc_precise_lifetime)) id<MTLBuffer> b = gp_surface_pixels(game, level - 1);
+        if (holes && level >= more) {
+            __attribute__((objc_precise_lifetime)) id<MTLBuffer> b = gp_surface_pixels(game, level - more);
             if (b) put_alpha(p, w, h, b.contents);
         }
         const bool ok = gp_astc_encode(p, w, h, blocks);
@@ -366,7 +369,7 @@ static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static atomic_bool news;
 static dispatch_queue_t upscaler, improver;
 /* A texture that waits for a network. seen: the pixels of the screen that it covered lately */
-@interface GPRedraw : NSObject { @public id<MTLTexture> t; id<MTLBuffer> pixels; uint32_t index, since, w, h; uint64_t hash; int kind; float seen; } @end
+@interface GPRedraw : NSObject { @public id<MTLTexture> t; id<MTLBuffer> pixels; uint32_t index, since, w, h; uint64_t hash; int kind, round; float seen; } @end      /* round: the number its file will have */
 @implementation GPRedraw @end
 static NSMutableArray<GPRedraw *> *first_round, *second_round;               /* under the lock */
 /* under the lock: the one that improves most of the screen in a second; the oldest of several alike */
@@ -375,7 +378,8 @@ static GPRedraw *next_of(NSMutableArray<GPRedraw *> *round)
     GPRedraw *best = nil;
     float most = -1;
     for (GPRedraw *x in round) {
-        const float tiles = (float)(((x->w + INNER - 1) / INNER) * ((x->h + INNER - 1) / INNER)), use = x->seen / tiles;
+        const uint32_t k = x->round == 3 ? 2 : 1;
+        const float tiles = (float)(((k * x->w + INNER - 1) / INNER) * ((k * x->h + INNER - 1) / INNER)), use = x->seen / tiles;
         if (use > most) { most = use; best = x; }
     }
     if (best) [round removeObjectIdenticalTo:best];
@@ -437,6 +441,15 @@ static NSURL *file_of(uint64_t hash, uint32_t w, uint32_t h, int round)
     dispatch_once(&once, ^{ folder = gp_surface_folder(@"Sharper Textures"); });
     return [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx-%ux%u-%d.jpg", hash, w, h, round]]];
 }
+/* a file's picture: the third round's is four times the size of the game's texture, the others twice */
+static uint8_t *made_before(uint64_t hash, uint32_t w, uint32_t h, int round)
+{
+    const uint32_t s = round == 3 ? 4 : 2;
+    return read_file(file_of(hash, w, h, round), s * w, s * h);
+}
+uint8_t *gp_upscale_finer(uint64_t hash, uint32_t w, uint32_t h) { return made_before(hash ? hash : 1, w, h, 2); }
+static bool held(int kind) { return kind == SURFACE_GUN || kind == SURFACE_ARMS; }
+static void improve(id<MTLTexture> t, uint32_t w, uint32_t h, uint64_t hash, int kind, float seen, int round);
 /* one of the second round, on the improver thread */
 static void improve_next(void)
 {
@@ -453,29 +466,37 @@ static void improve_next(void)
         __attribute__((objc_precise_lifetime)) id<MTLBuffer> pixels = may_go_on(hash) ? gp_surface_pixels(x->t, 0) : nil;
         const uint64_t now = pixels ? gp_surface_hash(pixels.contents, (size_t)w * h * 4, w, h) : 0;
         const bool same = pixels && (now ? now : 1) == hash;
-        uint8_t *q = same ? read_file(file_of(hash, w, h, 2), 2 * w, 2 * h) : NULL;       /* made since, if the picture left the game and came back */
-        if (same && !q) {
+        const uint32_t s = x->round == 3 ? 4 : 2;
+        uint8_t *q = same ? made_before(hash, w, h, x->round) : NULL;       /* made since, if the picture left the game and came back */
+        if (same && !q && x->round == 3) {
+            uint8_t *half = made_before(hash, w, h, 2);
+            q = half ? redraw(&detailed, half, 2 * w, 2 * h, hash, 0.35f) : NULL;
+            free(half);
+            if (q) write_file(file_of(hash, w, h, 3), q, 4 * w, 4 * h);
+        } else if (same && !q) {
             uint8_t *soft = x->kind == SURFACE_CLOTHED ? read_file(file_of(hash, w, h, 1), 2 * w, 2 * h) : NULL;
-            if (x->kind != SURFACE_CLOTHED || soft) q = redraw(&detailed, pixels.contents, w, h, hash);
+            if (x->kind != SURFACE_CLOTHED || soft) q = redraw(&detailed, pixels.contents, w, h, hash, 1);
             if (q && soft && !keep_skin(q, soft, pixels.contents, w, h)) { free(q); q = NULL; }
             free(soft);
             if (q) write_file(file_of(hash, w, h, 2), q, 2 * w, 2 * h);
         }
-        id<MTLTexture> n = q ? texture_from(q, x->t, pixels.contents) : nil;
+        id<MTLTexture> n = q ? texture_from(q, s, x->t, pixels.contents) : nil;
         free(q);
         os_unfair_lock_lock(&lock);
+        const bool again = n && x->round == 2 && held(x->kind);
         const uint32_t i = place_of(hash), left = --improving, done = improved += n != nil;
         if (n && i != PICTURES) pictures[i].better = n;
         os_unfair_lock_unlock(&lock);
         atomic_store(&news, true);
+        if (again) { gp_surface_finer(hash); improve(x->t, w, h, hash, x->kind, x->seen, 3); }
         if (n && (!left || done % 10 == 0)) gp_log("sharper textures: %u improved by PBRify 4, %u to go", done, left);
         return;
     }
 }
-static void improve(id<MTLTexture> t, uint32_t w, uint32_t h, uint64_t hash, int kind, float seen)
+static void improve(id<MTLTexture> t, uint32_t w, uint32_t h, uint64_t hash, int kind, float seen, int round)
 {
     GPRedraw *x = [GPRedraw new];
-    x->t = t; x->w = w; x->h = h; x->hash = hash; x->kind = kind; x->seen = seen;
+    x->t = t; x->w = w; x->h = h; x->hash = hash; x->kind = kind; x->seen = seen; x->round = round;
     os_unfair_lock_lock(&lock);
     improving++;
     [second_round addObject:x];
@@ -491,11 +512,11 @@ static void redraw_next(void)
     if (!x || settled(x->t, x->index, x->since, x->hash)) return;
     __attribute__((objc_precise_lifetime)) id<MTLBuffer> pixels = x->pixels;
     const uint32_t w = x->w, h = x->h;
-    uint8_t *q = redraw(&quick, pixels.contents, w, h, x->hash);
+    uint8_t *q = redraw(&quick, pixels.contents, w, h, x->hash, 0);
     id<MTLTexture> n = nil;
-    if (q) { write_file(file_of(x->hash, w, h, 1), q, 2 * w, 2 * h); n = texture_from(q, x->t, pixels.contents); free(q); made++; }
+    if (q) { write_file(file_of(x->hash, w, h, 1), q, 2 * w, 2 * h); n = texture_from(q, 2, x->t, pixels.contents); free(q); made++; }
     answer_with(x->index, x->since, n ? x->hash : 0, n);
-    if (n && x->kind != SURFACE_PERSON) improve(x->t, w, h, x->hash, x->kind, x->seen);
+    if (n && x->kind != SURFACE_PERSON) improve(x->t, w, h, x->hash, x->kind, x->seen, 2);
 }
 static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
 {
@@ -509,15 +530,16 @@ static void ask(id<MTLTexture> t, uint32_t index, uint32_t since)
         if (!px) { answer_with(index, since, 0, nil); return; }
         const uint64_t x = gp_surface_hash(px.contents, (size_t)w * h * 4, w, h), hash = x ? x : 1;
         if (settled(t, index, since, hash)) return;
-        uint8_t *p = kind != SURFACE_PERSON ? read_file(file_of(hash, w, h, 2), 2 * w, 2 * h) : NULL;
-        const bool best = p || kind == SURFACE_PERSON;
-        if (!p) p = read_file(file_of(hash, w, h, 1), 2 * w, 2 * h);
+        const int most = kind == SURFACE_PERSON ? 1 : held(kind) ? 3 : 2;
+        int round = most;
+        uint8_t *p = NULL;
+        while (round && !(p = made_before(hash, w, h, round))) round--;
         if (p) {
             kept++;
-            id<MTLTexture> n = texture_from(p, t, px.contents);
+            id<MTLTexture> n = texture_from(p, round == 3 ? 4 : 2, t, px.contents);
             free(p);
             answer_with(index, since, n ? hash : 0, n);
-            if (n && !best) improve(t, w, h, hash, kind, 0);
+            if (n && round < most) improve(t, w, h, hash, kind, 0, round + 1);
             return;
         }
         GPRedraw *r = [GPRedraw new];                        /* takes seconds: not in the way of what only has to be read */

@@ -5,11 +5,15 @@
 /* Asks about the material with this color texture and normal map (nil: the engine's blank one). *type: the game's number for what it is
    made of, 0: unknown. detail: *normal receives a normal map with more detail; nil: there is none, or not yet. Renderer thread, for
    each draw. */
-void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, bool detail, int *type, id<MTLTexture> *normal);
+void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, int detail, int *type, id<MTLTexture> *normal);
+enum { SURFACE_HELD = 256 };                                              /* added to the type of what the player holds */
+enum { RELIEF_NONE, RELIEF, RELIEF_HELD };                                /* detail; held: only for what the player holds */
+void gp_surface_finer(uint64_t hash);                                     /* any thread: there is a sharper version of a weapon's color texture */
 
 /* shared with gp_upscale.m */
 dispatch_queue_t gp_surface_worker(void);                              /* serial, low priority; from the renderer thread */
-enum { SURFACE_OTHER, SURFACE_THING, SURFACE_CLOTHED, SURFACE_PERSON };        /* clothed: uniforms and gear, with some skin; person: faces and hands */
+enum { SURFACE_OTHER, SURFACE_THING, SURFACE_CLOTHED, SURFACE_PERSON,        /* clothed: uniforms and gear, with some skin; person: faces and hands */
+       SURFACE_ARMS, SURFACE_GUN };                                       /* what the player holds before the camera: sleeves and gloves; weapons */
 int gp_surface_colors(id<MTLTexture> t);                               /* worker: whose color texture it is; other: an effect, or none */
 id<MTLBuffer> gp_surface_pixels(id<MTLTexture> t, uint32_t level);     /* RGBA8; waits for the GPU */
 uint64_t gp_surface_hash(const void *data, size_t n, uint32_t w, uint32_t h);

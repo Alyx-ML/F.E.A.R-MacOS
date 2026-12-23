@@ -115,6 +115,11 @@ game's material files. Walls, floors and objects also get finer relief, which a 
 textures on your Mac. This happens while you play, so the relief appears bit by bit the first time you visit a place; it is
 then kept in `~/Library/Caches/FEAR Native`. Glass, screens, paper and people keep the game's own relief.
 
+The weapon in your hands and your sleeves and gloves get more: finer relief, a weave in the cloth, and worn edges and bare steel
+that shine where polymer and rubber stay matte. With Ambient Occlusion on, the gaps between hand, weapon and sleeve are darker;
+with Reflections on, the metal softly mirrors the room, and with Indirect Light on it takes on some of its color. What a weapon
+would mirror is mostly behind you, so this is a blurred stand-in made from the picture, not a true reflection.
+
 **Sharper Textures** are off by default. Switch them on in the launcher, and neural networks made for the textures of old games
 redraw those of the walls, floors, objects and people at twice their size, with more detail and without the stains and blocks of
 their compression. They run on your Mac's Neural Engine while you play, in two rounds: the first time you visit a place, its textures
@@ -122,6 +127,8 @@ get sharper within a minute or two, about one per second. Then a larger network 
 objects, uniforms and gear, one texture every 3 to 50 seconds; faces and other skin stay as the first network drew them, because
 the larger one makes skin blotchy. Both rounds begin with what fills most of the screen. Both rounds are kept in `~/Library/Caches/FEAR Native`, and what is left when you quit
 goes on the next time you are there. macOS first prepares the larger network, once, which takes two to three minutes in the background. You notice the difference most up close.
+Your weapon, sleeves and gloves go through the larger network a second time and end up at four times their size. That takes about
+a minute for each weapon, once, after you first hold it.
 Effects, menus and the HUD stay as they are.
 
 **Motion Blur** is off by default as well. In the launcher, *Moving Objects* blurs people and things that move quickly, and
@@ -150,6 +157,7 @@ MetalFX Temporal takes about 5 milliseconds at 1920x1080 and more on larger scre
 a frame took 13.4 milliseconds at full resolution with SMAA, 9.4 with MetalFX Performance and Temporal, and 5.2 with MetalFX
 Performance alone; if you need every frame, set MetalFX Temporal to Off.
 Realistic Materials take up to about 0.3 milliseconds (Docks and Bishop Rescue), and about 180 megabytes of memory in Docks.
+The shadows and reflections on the weapon take about another 0.4 (Docks).
 Sharper Textures take about 0.2 milliseconds and 200 megabytes of memory in Docks; they are compressed to ASTC 4x4.
 While the larger network is still drawing, a frame takes about 0.8 milliseconds more (Bishop Rescue, 7.1 instead of 6.2). They
 use at most an eighth of the memory that macOS gives to graphics; textures beyond that stay as they are.

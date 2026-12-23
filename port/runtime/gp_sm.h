@@ -28,6 +28,7 @@ typedef struct {
                                          within arm's reach of the light. buffer(19) = sm_shadow */
     bool shadow_mask;                 /* pixel: colour times the shadow mask, texture(16) */
     uint8_t material;                 /* pixel: also writes the material to color 1; 1: none (zero), 2: the specular map (texture(17)) and its gloss */
+    bool held;                        /* pixel: the player holds it: with material alpha 1 in color 2, else 0; with pbr 2 more of it is bare metal */
     bool material_color;              /* pixel, with material: the diffuse map (texture(18)) to color 2, else zero */
     uint8_t soft;                     /* pixel: fades out in front of the scene behind it, whose depth is in texture(19) (gp_enhance.m, geometry);
                                          1: the alpha, 2: the color */
