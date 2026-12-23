@@ -354,6 +354,22 @@ static bool keep_file(uint64_t hash, uint32_t w, uint32_t h, int round, uint8_t 
 }
 
 /* ------------------------------------------------------------- the finished texture */
+/* Each smaller level is the mean of four pixels, which takes most of the new detail away: from a few steps on, a wall would look as it did.
+   So the smaller levels get some of its contrast back. Strong edges get little of it. The transparency stays. */
+static void crisper(uint8_t *p, uint32_t w, uint32_t h, float much)
+{
+    if (w < 8 || h < 8) return;
+    const size_t n = (size_t)w * h;
+    float *l = malloc(3 * n * sizeof *l), *b = l + n;
+    if (!l) return;
+    for (size_t i = 0; i < n; i++) l[i] = 0.299f * p[4 * i] + 0.587f * p[4 * i + 1] + 0.114f * p[4 * i + 2];
+    soften(l, b, l + 2 * n, w, h, 1.0f);
+    for (size_t i = 0; i < n; i++) {
+        const float d = much * (l[i] - b[i]), add = d / (1 + fabsf(d) / 20);
+        for (size_t k = 0; k < 3; k++) { const float v = (float)p[4 * i + k] + add + 0.5f; p[4 * i + k] = v > 0 ? v < 255 ? (uint8_t)v : 255 : 0; }
+    }
+    free(l);
+}
 static void put_alpha(uint8_t *p, uint32_t w, uint32_t h, const uint8_t *from)       /* from: the same size */
 {
     for (size_t i = 0; i < (size_t)w * h; i++) p[4 * i + 3] = from[4 * i + 3];
@@ -394,6 +410,7 @@ static id<MTLTexture> texture_from(uint8_t *p, uint32_t s, id<MTLTexture> game, 
             p[4 * ((size_t)y * nw + x) + k] = (uint8_t)((sum + 2) / 4);
         }
         w = nw; h = nh;
+        if (level < 4) crisper(p, w, h, level ? 0.3f : 0.55f);
     }
 }
 
