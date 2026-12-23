@@ -2,7 +2,6 @@
 // screen. Compiled together with enhance.metal and indirect.metal.
 //   dd_forget   takes surfaces out of the grid that the camera now sees through: doors, people, things that were moved
 //   dd_remember writes the light and the normal of the surfaces on the screen into a grid of cells around the player
-//   dd_lamp     adds what a lamp shines on outside of the screen, from a small shadow map of all six sides around it (in volumetric.metal)
 //   dd_trace    sends rays from some of the light probes through that grid
 //   dd_light    the light that arrives at a probe from each direction, mean over time
 //   dd_depth    the distance to the surfaces around it, by which a probe behind a wall is told from one in the room
@@ -22,8 +21,7 @@ struct DD {
     float cell, probe;              // sizes in the world
     uint frame, count, rays; float strength; uint2 pad;
 };
-struct Cell { half4 light; uint normal, stamp; };                        // light.a: how often it may be seen through before it goes; GUESSED: never seen
-constant half GUESSED = 0.5h;                                            // dd_lamp knows its place, but not its color
+struct Cell { half4 light; uint normal, stamp; };                        // light.a: how often it may be seen through before it goes
 struct Probe { uint stamp, age; float back; uint pad; };                 // back: the part of its rays that meets the back of a surface, mean over time
 
 static float3 dd_turn(constant float4 *m, float3 v) { return float3(dot(m[0].xyz, v), dot(m[1].xyz, v), dot(m[2].xyz, v)); }
@@ -67,7 +65,7 @@ kernel void dd_remember(device Cell *cells [[buffer(1)]], constant DD &k [[buffe
     device Cell &e = cells[dd_at(c, CELLS)];
     uint stamp = dd_stamp(c, CELLS, k.cell0.w);
     float3 l = min(scene.read(q).rgb, 6.0f);
-    if (e.stamp == stamp && e.light.a > GUESSED && dot(dd_normal(e.normal), n) > 0.3f) l = mix(float3(e.light.rgb), l, 0.15f);
+    if (e.stamp == stamp && dot(dd_normal(e.normal), n) > 0.3f) l = mix(float3(e.light.rgb), l, 0.15f);
     e.light = half4(half3(l), 4.0h); e.normal = dd_pack(n); e.stamp = stamp;
 }
 
