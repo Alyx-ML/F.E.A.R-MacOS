@@ -113,4 +113,7 @@ extern char gp_game_dir[1024];
 typedef uint32_t (*gp_api_fn)(gp_thread *t);         /* returns eax; reads args via gp_arg */
 static inline uint32_t gp_arg(gp_thread *t, int i) { return rd32(t->cpu._esp + 4 + 4 * (uint32_t)i); }
 
+/* api_kernel32_io.c, gp_launcher.m */
+#define GP_MODELS_KEY "OriginalWeaponModels"               /* setting: the game's own weapon and arms although there are finer ones */
+bool gp_files_models(const char *cache, char *out, size_t cap);         /* false: the player has made no finer models */
 #endif

@@ -133,6 +133,12 @@ Your weapon, sleeves and gloves go through the larger network a second time and 
 a minute for each weapon, once, after you first hold it.
 Effects, menus and the HUD stay as they are.
 
+**Weapon and Hands** appears in the launcher once you have made finer models of the pistol, the gloves and the sleeves: rounder
+shapes, stitching, folds and worn edges, on the game's own animations. A script makes them from your copy of the game in less than
+a minute; no models are in this repository or in the app. It needs Python 3 with numpy, scipy, opencv-python and Pillow. From a
+copy of this repository, run `python3 port/blender/make.py "<your game folder>"`. *Original* in the launcher switches back to the game's own
+models. The other weapons keep their shapes so far.
+
 **Motion Blur** is off by default as well. In the launcher, *Moving Objects* blurs people and things that move quickly, and
 *Objects and Camera* also blurs the picture when you turn. Your weapon stays sharp while you turn, and the blur is equally
 long at any frame rate.

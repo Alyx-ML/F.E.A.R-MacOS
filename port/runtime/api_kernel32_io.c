@@ -3,6 +3,7 @@
 #include "gp_enhance.h"
 #include "gp_win.h"
 #include "gp_handles.h"
+#include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -169,6 +170,20 @@ const char *gp_user_root(void) { return user_root(); }
 #define MAC_ARCHIVE "FEARMac.Arch00"
 #define ARCHIVE_LIST "Default.archcfg"
 static char overlay_dir[PATH_MAX];
+/* Finer models of the weapon and the player's arms, if the player has made them from their own copy of the game (port/blender). They
+   are a second extra archive, in a folder beside the cache, because a new conversion empties the cache. */
+#define MODELS_ARCHIVE "FEARMacModels.Arch00"
+static char models_archive[PATH_MAX];                      /* empty: the game's own models */
+bool gp_files_models(const char *cache, char *out, size_t cap)
+{
+    snprintf(out, cap, "%s/../Models/" MODELS_ARCHIVE, cache);
+    return access(out, R_OK) == 0;
+}
+static bool wants_models(void)
+{
+    const char *v = getenv("GP_MODELS");                   /* developers: 0 for the game's own */
+    return v ? atoi(v) != 0 : !CFPreferencesGetAppBooleanValue(CFSTR(GP_MODELS_KEY), kCFPreferencesCurrentApplication, NULL);
+}
 /* HDR is on unless the player turns it off. The menu that the converter wrote has 0 for its Off, which is also what profiles
    hold whose player never chose. Off becomes -1, as with the other options of that kind (gp_enhance.m). Changing the
    converter instead would make every player convert the game again. The menu's record has the attributes, in words,
@@ -207,8 +222,11 @@ void gp_files_add_options_archive(const char *cache)
 {
     char src[PATH_MAX], dst[PATH_MAX], path[PATH_MAX];
     snprintf(path, sizeof path, "%s/" MAC_ARCHIVE, cache);
-    if (access(path, R_OK) != 0) { gp_log("%s is missing: the game's options menu has no Mac options", path); return; }
-    hdr_off_value(path);
+    const bool options = access(path, R_OK) == 0;
+    if (options) hdr_off_value(path);
+    else gp_log("%s is missing: the game's options menu has no Mac options", path);
+    if (!wants_models() || !gp_files_models(cache, models_archive, sizeof models_archive)) models_archive[0] = 0;
+    if (!options && !models_archive[0]) return;
     snprintf(src, sizeof src, "%s/" ARCHIVE_LIST, gp_game_dir);
     snprintf(dst, sizeof dst, "%s/" ARCHIVE_LIST, cache);
     FILE *in = fopen(src, "rb"), *out = fopen(dst, "wb");
@@ -216,7 +234,8 @@ void gp_files_add_options_archive(const char *cache)
     int c, last = '\n';
     while ((c = fgetc(in)) != EOF) { fputc(c, out); last = c; }
     if (last != '\n') fputs("\r\n", out);
-    fputs(MAC_ARCHIVE "\r\n", out);
+    if (options) fputs(MAC_ARCHIVE "\r\n", out);
+    if (models_archive[0]) { fputs(MODELS_ARCHIVE "\r\n", out); gp_log("finer weapon and arms: %s", models_archive); }
     if (ferror(in) || fclose(out)) gp_fatal("cannot write %s: %s", dst, strerror(errno));
     fclose(in);
     snprintf(overlay_dir, sizeof overlay_dir, "%s", cache);
@@ -227,6 +246,7 @@ static bool overlay_file(const char *host, char *out, size_t cap)
     const char *name = strrchr(host, '/');
     size_t dir = name ? (size_t)(name - host) : 0;
     if (!name || dir != strlen(gp_game_dir) || strncmp(host, gp_game_dir, dir)) return false;    /* only in the game folder itself */
+    if (models_archive[0] && !strcasecmp(name + 1, MODELS_ARCHIVE)) { snprintf(out, cap, "%s", models_archive); return true; }
     const char *file = !strcasecmp(name + 1, MAC_ARCHIVE) ? MAC_ARCHIVE : !strcasecmp(name + 1, ARCHIVE_LIST) ? ARCHIVE_LIST : NULL;
     if (file) snprintf(out, cap, "%s/%s", overlay_dir, file);
     return file != NULL;

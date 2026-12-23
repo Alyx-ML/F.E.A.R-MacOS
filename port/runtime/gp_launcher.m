@@ -344,7 +344,7 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, FAILED, READY 
 @property (strong) NSStackView *content;
 @property (strong) LauncherBar *bar;
 @property (strong) NSTextField *status;
-@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *temporal, *blur, *pbr, *textures;
+@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *temporal, *blur, *pbr, *textures, *models;
 @property (copy) NSString *game, *problem, *details;
 @property (strong) NSTask *task;
 @property (strong) id<NSObject> awake;
@@ -515,6 +515,15 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.textures.toolTip = @"Redraws the game's textures at twice their size with neural networks on your Mac. This happens while you play: the first time you visit a place, its textures get sharper within a minute or two, and then more detailed one by one, beginning with what fills most of the screen. The results are kept. Needs more memory.";
         [self.textures addItemsWithTitles:@[@"On", @"Off"]];
         [self.textures selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_TEXTURES_KEY] ? 0 : 1];
+        char models[PATH_MAX];
+        self.models = nil;
+        if (gp_files_models(cache_dir().fileSystemRepresentation, models, sizeof models)) {        /* made with port/blender */
+            self.models = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+            self.models.accessibilityLabel = @"Weapon and Hands";
+            self.models.toolTip = @"Detailed uses the finer pistol, gloves and sleeves made from your copy of the game.";
+            [self.models addItemsWithTitles:@[@"Detailed", @"Original"]];
+            [self.models selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_MODELS_KEY] ? 1 : 0];
+        }
         NSButton *play = [self button:@"Play" action:@selector(play:) main:YES];
         [play.widthAnchor constraintEqualToConstant:TEXT_W].active = YES;
         [body addObject:[self row:@[text(@"Resolution", 13, NSFontWeightRegular, C_TEXT), self.resolution]]];
@@ -525,6 +534,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [body addObject:[self row:@[text(@"Gunfire Light", 13, NSFontWeightRegular, C_TEXT), self.flash]]];
         [body addObject:[self row:@[text(@"Realistic Materials", 13, NSFontWeightRegular, C_TEXT), self.pbr]]];
         [body addObject:[self row:@[text(@"Sharper Textures", 13, NSFontWeightRegular, C_TEXT), self.textures]]];
+        if (self.models) [body addObject:[self row:@[text(@"Weapon and Hands", 13, NSFontWeightRegular, C_TEXT), self.models]]];
         [body addObject:[self row:@[text(@"MetalFX Temporal", 13, NSFontWeightRegular, C_TEXT), self.temporal]]];
         [body addObject:[self row:@[text(@"Motion Blur", 13, NSFontWeightRegular, C_TEXT), self.blur]]];
         [body addObject:play];
@@ -889,6 +899,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     [NSUserDefaults.standardUserDefaults setBool:self.pbr.indexOfSelectedItem == 0 forKey:@GP_PBR_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.textures.indexOfSelectedItem == 0 forKey:@GP_TEXTURES_KEY];
     [NSUserDefaults.standardUserDefaults setInteger:self.blur.indexOfSelectedItem forKey:@GP_BLUR_KEY];
+    if (self.models) [NSUserDefaults.standardUserDefaults setBool:self.models.indexOfSelectedItem == 1 forKey:@GP_MODELS_KEY];
     self.play = YES;
     [self wake];
 }
