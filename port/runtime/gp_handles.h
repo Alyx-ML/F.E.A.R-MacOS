@@ -25,6 +25,7 @@ typedef struct {
     int type;
     int fd;                 /* H_FILE, H_STD */
     bool append_only;
+    bool joined;            /* H_FILE: the archive of gp_joined.c; fd only keeps the position */
     char *path;             /* H_FILE, H_FIND: host path; H_FIND: directory */
     char *pattern;          /* H_FIND */
     DIR *dir;

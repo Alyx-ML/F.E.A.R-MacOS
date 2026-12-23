@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Makes new weapons and finer gloves and sleeves for a player's own copy of F.E.A.R., as an archive that the port loads after the
-game's. Nothing of the game is in this folder, but what this writes holds the game's artwork: keep it on your Mac. The app does this by itself when
+"""Makes new weapons, finer gloves and sleeves, finer people, and finer things in the levels for a player's own copy of F.E.A.R., as two archives that the port loads after
+the game's. Nothing of the game is in this folder, but what this writes holds the game's artwork: keep it on your Mac. The app does this by itself when
 it is set up.
 
     python3 make.py <game folder> [output archive]
 
 Needs numpy, scipy, opencv-python and Pillow. model00p.py reads and writes the models, solid.py makes the weapons from the files named after them,
-refine.py the shapes of the hands, detail.py their maps, and scene.py shows the results in Blender. Without an output archive it goes where the app
-looks for it: ~/Library/Application Support/FEAR Native/Models/FEARMacModels.Arch00"""
+refine.py the shapes of the hands, people.py those of people, fewer.py leaves out what does not show, detail.py their maps, levels.py and props.py what stands in the levels, and scene.py shows the results in Blender. Without an output archive it goes where the app
+looks for it: ~/Library/Application Support/FEAR Native/Models/FEARMacModels.Arch00. The one with the levels, FEARMacProps.Arch00, is beside it. What is
+up to date is not made again."""
 import importlib, io, os, re, shutil, sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 from PIL import Image
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools')]
-import archive, detail, finish, ltar, model00p, pack, refine, solid
+import archive, detail, finish, levels, ltar, model00p, pack, people, refine, solid
 
 PLAYER, ARMS, SKIN, HH = 'chars/models/player.model00p', 'chars/skins/player_new_%s.dds', 'guns/skins_pv/%s_%s.dds', 'guns/models_hh/%s.model00p'
 
@@ -143,9 +144,12 @@ def arms(game):
 
 
 def part(job):
-    """one weapon, or the arms, into an archive of its own: what is done stays done if the player quits"""
+    """one weapon, one person, or the arms, into an archive of its own: what is done stays done if the player quits"""
     name, game, path = job
-    if not os.path.exists(path): archive.write(path, arms(game) if name == 'arms' else weapon((name, game)))
+    if os.path.exists(path): return name
+    if name in people.PEOPLE: get = lambda n: ltar.newest(game, n)[1]; made = people.person(name, get, lambda n: picture(get(n)).astype('f4'))
+    else: made = arms(game) if name == 'arms' else weapon((name, game))
+    archive.write(path, made)
     return name
 
 
@@ -158,11 +162,18 @@ def main():
     args = [a for a in sys.argv[1:] if a != '--progress']; told = len(args) < len(sys.argv) - 1            # --progress: for the launcher
     if len(args) not in (1, 2): raise SystemExit(__doc__)
     game = args[0]; path = os.path.abspath(args[1] if len(args) == 2 else os.path.expanduser('~/Library/Application Support/FEAR Native/Models/FEARMacModels.Arch00'))
-    parts = '%s.parts-%s' % (path, pack.stamp(game)); os.makedirs(parts, exist_ok=True); names = ['arms', *WEAPONS]; at = lambda n: os.path.join(parts, n + '.Arch00')
-    say = lambda n: told and print('PROGRESS %.3f Making the weapons: %d of %d' % (n / (len(names) + .2), min(n + 1, len(names)), len(names)), flush=True)
-    os.nice(10); say(0)                                                                                    # the Mac stays usable meanwhile
+    os.makedirs(os.path.dirname(path), exist_ok=True); os.nice(10)                                         # the Mac stays usable meanwhile
+    guns = not pack.current(game, path); share = .85 if guns else 0; tell = lambda part, what: told and print('PROGRESS %.3f %s' % (min(part, .995), what), flush=True)
+    if guns: make_weapons(game, path, lambda n, of: tell(share * n / of, 'Making the weapons and people: %d of %d' % (min(n + 1, of), of)))
+    if not pack.current(game, pack.beside(path), True):
+        say = lambda part: tell(share + (1 - share) * part, 'Making the levels finer: %d%%' % (part * 100)); say(0)
+        print('%s: %d levels, %.1f MB' % (pack.beside(path), levels.make(game, pack.beside(path), say), os.path.getsize(pack.beside(path)) / 1e6))
+
+
+def make_weapons(game, path, say):
+    parts = '%s.parts-%s' % (path, pack.stamp(game)); os.makedirs(parts, exist_ok=True); names = ['arms', *people.PEOPLE, *WEAPONS]; at = lambda n: os.path.join(parts, n + '.Arch00'); say(0, len(names))
     with ProcessPoolExecutor(workers()) as pool:
-        for n, f in enumerate(as_completed([pool.submit(part, (n, game, at(n))) for n in names]), 1): f.result(); say(n)
+        for n, f in enumerate(as_completed([pool.submit(part, (n, game, at(n))) for n in names]), 1): f.result(); say(n, len(names))
     made = []
     for n in names: f, entries = ltar.read(at(n)); made += [(e[0], ltar.data(f, e)) for e in entries]
     archive.write(path, made); pack.finished(game, path); shutil.rmtree(parts)

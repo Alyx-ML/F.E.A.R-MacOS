@@ -23,7 +23,7 @@ none and is the one the port is tested with. See [Supported copies](#supported-c
    - Open **System Settings > Privacy & Security** and scroll down to the message about FEAR Native.
    - Click **Open Anyway** and confirm.
 4. **Wait for the setup, then press Play.** The launcher finds your game folder and sets the game up by itself. This takes
-   about 6 minutes on an M4 Pro, longer on a slower Mac, and happens only once. Then it makes the new weapons, which takes
+   about 6 minutes on an M4 Pro, longer on a slower Mac, and happens only once. Then it makes the new models, which takes
    several minutes more; you can also play first and leave that for later.
 
 From then on, open the app and press **Play**. The launcher also lets you choose the resolution and **Full Screen** or
@@ -65,7 +65,7 @@ Many disc and Steam copies are protected. The launcher checks your copy first an
 ### What the setup does
 
 The setup converts the game's code for your Mac's processor. It needs 2 GB of free disk space while it runs and keeps about
-90 MB in `~/Library/Application Support/FEAR Native/`, and another 435 MB for the new weapons. Nothing else has to be installed, and your game folder is not
+90 MB in `~/Library/Application Support/FEAR Native/`, and about another 975 MB for the new models. Nothing else has to be installed, and your game folder is not
 changed. If you quit during the setup, it continues where it stopped. It runs again by itself after an update of the app.
 
 ## Graphics options
@@ -147,9 +147,14 @@ screws, seams, vents and checkering, engraved lettering, and surfaces that tell 
 the pistol, also when you carry two, the submachine gun, the assault rifle, the shotgun, the semi-automatic rifle, the nail gun, the
 particle weapon, the repeating cannon, the rocket launcher, the grenade, the proximity mine, the remote bomb and its detonator. They take
 their tone and wear from your copy of the game, so the app makes them on your Mac: once, at the end of the setup.
-None of the game's own models are in this repository or in the app. You need not wait: **Play Now with the Old Weapons** starts the game
-at once, and the app goes on the next time you open it. The result takes about 435 megabytes in
+None of the game's own models are in this repository or in the app. You need not wait: **Play Now with the Old Models** starts the game
+at once, and the app goes on the next time you open it. The result, with the people and the things below, takes about 975 megabytes in
 `~/Library/Application Support/FEAR Native/Models`.
+
+**Finer people and things in the levels** are made in the same step. Betters, Jin Sun-Kwon and Jankowski get the shape that their own
+textures describe. In the single-player levels of the game and both expansions, barrels are round with real ribs, rims and lids, wooden
+crates have raised boards and frames, and phones, PC towers, extinguishers, chairs and lamps are rounder or have raised details. They keep
+the game's textures, collisions and shadows. Multiplayer levels are not changed.
 
 **Motion Blur** is always on, and only for what moves by itself, along its own path on the screen: enemies, your weapon and arms while
 you reload, and thrown or fired objects. The camera never blurs the picture. The blur is equally long at any frame rate.

@@ -3,6 +3,7 @@
 #include "gp_enhance.h"
 #include "gp_win.h"
 #include "gp_handles.h"
+#include "gp_joined.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
 #include <errno.h>
@@ -185,6 +186,15 @@ static bool wants_models(void)
     const char *v = getenv("GP_MODELS");                   /* developers: 0 for the game's own */
     return !v || atoi(v) != 0;
 }
+/* Finer barrels, crates, office things and lamps in the levels, which the launcher makes too: a third extra archive. It has only what is
+   new in the levels and takes the rest from the game's own archives (gp_joined.c). */
+#define PROPS_ARCHIVE "FEARMacProps.Arch00"
+static char props_archive[PATH_MAX];                       /* empty: the game's own levels */
+static bool wants_props(void)
+{
+    const char *v = getenv("GP_PROPS");                    /* developers: 0 for the game's own */
+    return !v || atoi(v) != 0;
+}
 /* HDR is on unless the player turns it off. The menu that the converter wrote has 0 for its Off, which is also what profiles
    hold whose player never chose. Off becomes -1, as with the other options of that kind (gp_enhance.m). Changing the
    converter instead would make every player convert the game again. The menu's record has the attributes, in words,
@@ -227,7 +237,9 @@ void gp_files_add_options_archive(const char *cache)
     if (options) hdr_off_value(path);
     else gp_log("%s is missing: the game's options menu has no Mac options", path);
     if (!wants_models() || !gp_files_models(cache, models_archive, sizeof models_archive)) models_archive[0] = 0;
-    if (!options && !models_archive[0]) return;
+    snprintf(props_archive, sizeof props_archive, "%s/../Models/" PROPS_ARCHIVE, cache);
+    if (!wants_props() || access(props_archive, R_OK) || !gp_joined_open(props_archive)) props_archive[0] = 0;
+    if (!options && !models_archive[0] && !props_archive[0]) return;
     snprintf(src, sizeof src, "%s/" ARCHIVE_LIST, gp_game_dir);
     snprintf(dst, sizeof dst, "%s/" ARCHIVE_LIST, cache);
     FILE *in = fopen(src, "rb"), *out = fopen(dst, "wb");
@@ -237,6 +249,7 @@ void gp_files_add_options_archive(const char *cache)
     if (last != '\n') fputs("\r\n", out);
     if (options) fputs(MAC_ARCHIVE "\r\n", out);
     if (models_archive[0]) { fputs(MODELS_ARCHIVE "\r\n", out); gp_log("finer weapon and arms: %s", models_archive); }
+    if (props_archive[0]) { fputs(PROPS_ARCHIVE "\r\n", out); gp_log("finer things in the levels: %s", props_archive); }
     if (ferror(in) || fclose(out)) gp_fatal("cannot write %s: %s", dst, strerror(errno));
     fclose(in);
     snprintf(overlay_dir, sizeof overlay_dir, "%s", cache);
@@ -248,6 +261,7 @@ static bool overlay_file(const char *host, char *out, size_t cap)
     size_t dir = name ? (size_t)(name - host) : 0;
     if (!name || dir != strlen(gp_game_dir) || strncmp(host, gp_game_dir, dir)) return false;    /* only in the game folder itself */
     if (models_archive[0] && !strcasecmp(name + 1, MODELS_ARCHIVE)) { snprintf(out, cap, "%s", models_archive); return true; }
+    if (props_archive[0] && !strcasecmp(name + 1, PROPS_ARCHIVE)) { snprintf(out, cap, "%s", props_archive); return true; }
     const char *file = !strcasecmp(name + 1, MAC_ARCHIVE) ? MAC_ARCHIVE : !strcasecmp(name + 1, ARCHIVE_LIST) ? ARCHIVE_LIST : NULL;
     if (file) snprintf(out, cap, "%s/%s", overlay_dir, file);
     return file != NULL;
@@ -374,7 +388,7 @@ static uint32_t create_file(gp_thread *t, const char *guest, uint32_t access, ui
     }
     if (getenv("GP_TRACE_FILES") && strcmp(getenv("GP_TRACE_FILES"), "2") == 0) gp_log("CreateFile(\"%s\") opened%s", guest, access & GENERIC_WRITE ? " to write" : "");
     set_error(t, (exists && (disposition == 2 || disposition == 4)) ? ERROR_ALREADY_EXISTS : 0);
-    return gp_handle_new((gp_handle){ .type = H_FILE, .fd = fd, .path = host });
+    return gp_handle_new((gp_handle){ .type = H_FILE, .fd = fd, .path = host, .joined = props_archive[0] && !strcmp(host, props_archive) });
 }
 static uint32_t CreateFileA_(gp_thread *t) { return create_file(t, gstr(A(0)), A(1), A(4)); }
 static uint32_t CreateFileW_(gp_thread *t)
@@ -394,6 +408,24 @@ static int handle_fd(gp_thread *t, uint32_t h)
     return -1;
 }
 
+/* the handle's file is the joined archive: its size is not that of the file on the disk */
+static bool is_joined(uint32_t h)
+{
+    const gp_handle *e = gp_handle_get(h, H_FILE);
+    return e && e->joined;
+}
+static bool file_stat(uint32_t h, int fd, struct stat *st)
+{
+    if (fd < 0 || fstat(fd, st)) return false;
+    if (is_joined(h)) st->st_size = gp_joined_size();
+    return true;
+}
+static off_t file_seek(uint32_t h, int fd, int64_t off, uint32_t how)
+{
+    if (how > 1 && is_joined(h)) return lseek(fd, gp_joined_size() + off, SEEK_SET);
+    return lseek(fd, off, how == 0 ? SEEK_SET : how == 1 ? SEEK_CUR : SEEK_END);
+}
+
 static uint32_t ReadFile_(gp_thread *t)
 {
     int fd = handle_fd(t, A(0));
@@ -401,8 +433,9 @@ static uint32_t ReadFile_(gp_thread *t)
     if (fd < 0) return 0;
     if (A(4)) gp_fatal("ReadFile with OVERLAPPED");
     uint32_t want = A(2), got = 0;
+    const bool joined = is_joined(A(0));
     while (got < want) {
-        ssize_t n = read(fd, G(A(1) + got), want - got);
+        ssize_t n = joined ? gp_joined_read(fd, G(A(1) + got), want - got) : read(fd, G(A(1) + got), want - got);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) { set_error(t, errno_to_win(errno)); return 0; }
         if (n == 0) break;
@@ -433,7 +466,7 @@ static uint32_t SetFilePointer_(gp_thread *t)
     if (fd < 0) return 0xffffffffu;
     int64_t off = (int32_t)A(1);
     if (A(2)) off = (int64_t)(((uint64_t)rd32(A(2)) << 32) | A(1));
-    off_t r = lseek(fd, off, A(3) == 0 ? SEEK_SET : A(3) == 1 ? SEEK_CUR : SEEK_END);
+    off_t r = file_seek(A(0), fd, off, A(3));
     if (r < 0) { set_error(t, ERROR_INVALID_PARAMETER); return 0xffffffffu; }
     if (A(2)) wr32(A(2), (uint32_t)((uint64_t)r >> 32));
     set_error(t, 0);
@@ -444,7 +477,7 @@ static uint32_t SetFilePointerEx_(gp_thread *t)
     int fd = handle_fd(t, A(0));
     if (fd < 0) return 0;
     int64_t off = (int64_t)(((uint64_t)A(2) << 32) | A(1));
-    off_t r = lseek(fd, off, A(4) == 0 ? SEEK_SET : A(4) == 1 ? SEEK_CUR : SEEK_END);
+    off_t r = file_seek(A(0), fd, off, A(4));
     if (r < 0) { set_error(t, ERROR_INVALID_PARAMETER); return 0; }
     if (A(3)) { wr32(A(3), (uint32_t)r); wr32(A(3) + 4, (uint32_t)((uint64_t)r >> 32)); }
     return 1;
@@ -453,7 +486,7 @@ static uint32_t GetFileSizeEx_(gp_thread *t)
 {
     int fd = handle_fd(t, A(0));
     struct stat st;
-    if (fd < 0 || fstat(fd, &st)) return 0;
+    if (!file_stat(A(0), fd, &st)) return 0;
     wr32(A(1), (uint32_t)st.st_size); wr32(A(1) + 4, (uint32_t)((uint64_t)st.st_size >> 32));
     return 1;
 }
@@ -481,7 +514,7 @@ static uint32_t GetFileInformationByHandle_(gp_thread *t)
 {
     int fd = handle_fd(t, A(0));
     struct stat st;
-    if (fd < 0 || fstat(fd, &st)) return 0;
+    if (!file_stat(A(0), fd, &st)) return 0;
     gaddr p = A(1);
     memset(G(p), 0, 52);
     wr32(p, attributes(&st));

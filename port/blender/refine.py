@@ -75,6 +75,7 @@ class Fine:
         for _ in range(14):
             e = np.concatenate([self.tri[:, [0, 1]], self.tri[:, [1, 2]], self.tri[:, [2, 0]]])
             mid = (self.pos[e[:, 0]] + self.pos[e[:, 1]]) / 2
+            self.mid_uv = (self.uv[e[:, 0]] + self.uv[e[:, 1]]) / 2
             lim = longest(mid, (self.w[e[:, 0]] + self.w[e[:, 1]]) / 2)
             if img is not None:
                 N = np.zeros((self.wid.max() + 1, 3)); np.add.at(N, self.wid, mapped(img, self.uv, self.n, self.t, self.b)[0]); N = unit(N)
@@ -82,6 +83,8 @@ class Fine:
                 off = np.zeros(len(N)); np.maximum.at(off, self.wid[self.tri].ravel(), 1 - (np.repeat(fn, 3, 0) * N[self.wid[self.tri].ravel()]).sum(1))
                 a, b = self.wid[e[:, 0]], self.wid[e[:, 1]]
                 lim = np.where((1 - (N[a] * N[b]).sum(1) > bend) | (np.maximum(off[a], off[b]) > 2 * bend), least, lim)
+            both = np.sort(self.wid[e], axis=1); both = np.unique(both[:, 0] * (int(self.wid.max()) + 1) + both[:, 1], return_inverse=True)[1].ravel()      # the same on both sides of an edge
+            low = np.full(both.max() + 1, np.inf); np.minimum.at(low, both, lim * np.ones(len(e))); lim = low[both]
             long = np.linalg.norm(self.pos[e[:, 0]] - self.pos[e[:, 1]], axis=1) > lim
             if not long.any(): break
             nt = len(self.tri); I = self.src; ids = []; u = np.sort(e, axis=1); key = u[:, 0] * (len(self.pos) + 1) + u[:, 1]
@@ -183,9 +186,10 @@ class Fine:
         self.pos = P[self.wid]; far = np.linalg.norm(P - was, axis=1)
         return dict(points=len(P), triangles=len(self.tri), vertices=len(self.pos), moved=np.percentile(far, [50, 90, 99, 100]).round(3).tolist())
 
-    def shape(self, img, hold=.02, corner=.5, limit=1.2, smooth=.01, crisp=0, sigma=.3, even=0):
+    def shape(self, img, hold=.02, corner=.5, limit=1.2, smooth=.01, crisp=0, sigma=.3, even=0, stay=None, goal=None):
         """moves the points until the surface has the slopes of the map. hold, corner: how much new points and the coarse mesh's own
-        stay in place; limit: the farthest, in game units"""
+        stay in place; limit: the farthest, in game units; stay, goal: for some points, how much they keep to a place of their own
+        and how far that is from where they are"""
         P0 = np.zeros((self.wid.max() + 1, 3)); P0[self.wid] = self.pos
         own = np.zeros(len(P0), bool); own[self.wid[self.known]] = True
         T = self.wid[self.tri]; V = self.tri
@@ -210,15 +214,16 @@ class Fine:
         mass = np.zeros(m)
         for k in range(3): np.add.at(mass, T[:, k], area / 3)
         G = sp.csr_matrix((np.concatenate([np.ones(3 * n3), -np.ones(3 * n3)]), (np.concatenate([rows, rows]), np.concatenate([j, i]))), (3 * n3, m))
-        K = sp.kron(sp.diags(mass * np.where(own, corner, hold)) + smooth * (G.T @ G), sp.identity(3)).tocsr() + A.T @ A
-        d = K.diagonal(); h, _ = spl.cg(K, A.T @ rhs, rtol=1e-5, maxiter=4000, M=sp.diags(1 / d))
+        stay = np.zeros(m) if stay is None else stay; pull = 0 if goal is None else ((mass * stay)[:, None] * goal).ravel()
+        K = sp.kron(sp.diags(mass * (np.where(own, corner, hold) + stay)) + smooth * (G.T @ G), sp.identity(3)).tocsr() + A.T @ A
+        d = K.diagonal(); h, _ = spl.cg(K, A.T @ rhs + pull, rtol=1e-5, maxiter=4000, M=sp.diags(1 / d))
         res = A @ h - rhs; h = h.reshape(-1, 3); far = np.linalg.norm(h, axis=1)
         P = P0 + h * np.minimum(1, limit / np.maximum(far, 1e-9))[:, None]
         if even:                                               # takes the teeth off edges; the second, negative step keeps the size
             X = sp.csr_matrix((np.ones(6 * n3), (np.concatenate([i, j]), np.concatenate([j, i]))), (m, m)); X.data[:] = 1
             X = sp.diags(1 / np.asarray(X.sum(1)).ravel()) @ X
             for _ in range(even):
-                P = P + .5 * (X @ P - P); P = P - .52 * (X @ P - P)
+                k = (stay < 1)[:, None]; P = P + .5 * k * (X @ P - P); P = P - .52 * k * (X @ P - P)
         self.moved = far; self.pos = P[self.wid]
         f2 = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]); folded = int(((f2 * fn).sum(1) < .1 * np.linalg.norm(f2, axis=1)).sum())
         size = (W ** 2 * L ** 2).sum()

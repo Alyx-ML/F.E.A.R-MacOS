@@ -208,8 +208,8 @@ static bool cache_is_valid(NSString *game)
     [t waitUntilExit];
     return t.terminationStatus == 0;
 }
-/* The new weapons, gloves and sleeves (port/blender) are made on the player's Mac, because they take their colors and movements
-   from the game. They lie beside the cache, which a new conversion empties. */
+/* The new weapons, people and things in the levels (port/blender) are made on the player's Mac, because they take their colors and
+   movements from the game. They lie beside the cache, which a new conversion empties. */
 static NSString *weapons_path(void) { return [support_dir() stringByAppendingPathComponent:@"Models/FEARMacModels.Arch00"]; }
 static bool weapons_are_made(NSString *game)
 {
@@ -468,13 +468,13 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [body addObject:[self folder_row]];
         break;
     case WEAPONS:
-        title = @"Making the weapons";
+        title = @"Making the new models";
         self.bar = [LauncherBar new];
-        self.status = text(@"Making the weapons", 13, NSFontWeightMedium, C_TEXT);
+        self.status = text(@"Making the new models", 13, NSFontWeightMedium, C_TEXT);
         [body addObject:self.bar];
         [body addObject:self.status];
-        [body addObject:text(@"Your weapons, gloves and sleeves are made anew from your copy of the game, with far more detail. This happens once and takes 10 minutes or more. You can use your Mac in the meantime. If you quit or play now, it continues the next time you open this app.", 12, NSFontWeightRegular, C_HINT)];
-        [body addObject:[self button:@"Play Now with the Old Weapons" action:@selector(skip_weapons:) main:NO]];
+        [body addObject:text(@"The weapons, the people and many things in the levels, such as barrels, crates and lamps, are made anew from your copy of the game, with far more detail. This happens once and takes 10 minutes or more. You can use your Mac in the meantime. If you quit or play now, it continues the next time you open this app.", 12, NSFontWeightRegular, C_HINT)];
+        [body addObject:[self button:@"Play Now with the Old Models" action:@selector(skip_weapons:) main:NO]];
         [body addObject:[self folder_row]];
         break;
     case FAILED:
@@ -857,17 +857,17 @@ static bool has_space(void)
 {
     if (self.weapons_made) { [self ready]; return; }
     if (!has_space()) {
-        self.weapons_problem = [NSString stringWithFormat:@"The new weapons need %lld GB of free disk space for a while. Until then the game shows its old ones.", SETUP_FREE_BYTES >> 30];
+        self.weapons_problem = [NSString stringWithFormat:@"The new models need %lld GB of free disk space for a while. Until then the game shows its old ones.", SETUP_FREE_BYTES >> 30];
         [self ready];
         return;
     }
     [self show:WEAPONS];
     NSPipe *out = [NSPipe pipe];
-    [self run:python_task(@"blender/make.py", @[@"--progress", self.game, weapons_path()], out) output:out even:0 settled:0.2 reason:@"Making the weapons" done:^(int status, NSString *details) {
+    [self run:python_task(@"blender/make.py", @[@"--progress", self.game, weapons_path()], out) output:out even:0 settled:0.2 reason:@"Making the new models" done:^(int status, NSString *details) {
         self.weapons_made = status == 0;
         if (status) {
-            NSLog(@"the weapons could not be made (%d): %@", status, details);
-            self.weapons_problem = @"The new weapons couldn't be made, so the game shows its old ones. This app tries again the next time you open it.";
+            NSLog(@"the new models could not be made (%d): %@", status, details);
+            self.weapons_problem = @"The new models couldn't be made, so the game shows its old ones. This app tries again the next time you open it.";
         }
         [self ready];
     }];
