@@ -5,6 +5,7 @@
  * real-time clock without an audio device. */
 #import <AVFoundation/AVFoundation.h>
 #import <CoreAudio/CoreAudio.h>
+#include <os/lock.h>
 #include <signal.h>
 #include "gp_api.h"
 #include "gp_win.h"
@@ -58,6 +59,9 @@ typedef struct {
     uint32_t nnotify;
     uint32_t serial;                  /* another one for each start */
     float gain;                       /* at the end of the last block; negative: it has just started */
+    bool placed;                      /* the game knows where it is, and does not say so (find_places) */
+    vec3 at;                          /* from the listener, in the axes of the world */
+    float inner;                      /* in the middle of it the sound is all around; centimeters */
     int refs;                         /* guest COM objects referencing this buffer */
 } dsbuf;
 
@@ -65,9 +69,11 @@ typedef struct {
 static dsbuf bufs[MAX_BUF];
 static void eax4_defaults(dsbuf *b);
 static void apply_listener_eax(void);
+bool gp_ds_surround(void);
 static listener3d listener = { {0,0,0}, {0,0,0}, {0,0,1}, {0,1,0}, 1.0f, 1.0f, 1.0f }, listener_deferred;
 static eax_listener eax_l;
-static pthread_mutex_t mix_lock = PTHREAD_MUTEX_INITIALIZER;
+/* a lock that lends the holder the priority of the sound thread waiting for it; without that the sound can break off */
+static os_unfair_lock mix_lock = OS_UNFAIR_LOCK_INIT;
 static bool deferred_dirty;
 
 /* ------------------------------------------------------------- COM plumbing
@@ -111,15 +117,15 @@ static uint32_t ReleaseBufObj_(gp_thread *t)
     if (r) return r;
     uint32_t i = rd32(A(0) + 8);
     gp_heap_free(A(0));
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     if (i < MAX_BUF && --bufs[i].refs == 0 && !bufs[i].primary) {
         gaddr data = bufs[i].data;
         bufs[i] = (dsbuf){0};
-        pthread_mutex_unlock(&mix_lock);
+        os_unfair_lock_unlock(&mix_lock);
         gp_heap_free(data);
         return 0;
     }
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     return 0;
 }
 
@@ -136,6 +142,68 @@ static float sample_at(const dsbuf *b, uint32_t frame, int ch)
 }
 
 static void event_set(uint32_t h) { gp_event_set(h); }
+
+/* The game has three kinds of sounds. Only one of them gets a place in DirectSound. The "ambient" ones (machines, fires, drips) have one as
+   well, but the game puts them straight ahead of the player, wherever that is, or in the middle. What it reads from the disk while it plays,
+   and what it finds no 3D buffer for, goes only to the left or right. All of their places are in the engine's list of sounds. */
+static struct { gaddr manager; bool looked; } engine_list;
+static gaddr find_bytes(const char *module, const uint8_t *what, uint32_t n)
+{
+    const gp_module *m = gp_module_by_name(module);
+    if (!m || !m->base || m->size < n) return 0;
+    const uint8_t *p = memmem(G(m->base), m->size, what, n);
+    return p ? H(p) : 0;
+}
+static void look_for_list(void)
+{
+    /* call manager; add eax, 734h (the listener's place); push eax; lea ecx, [esi+0D4h] (the sound's) */
+    static const uint8_t places[] = { 0x05, 0x34, 0x07, 0, 0, 0x50, 0x8d, 0x8e, 0xd4, 0, 0, 0 };
+    static const uint8_t list[] = { 0x8d, 0x8f, 0x1c, 0x03, 0, 0 }, count[] = { 0x8b, 0x87, 0x18, 0x07, 0, 0 };
+    static const uint8_t driver[] = { 0x8d, 0x70, 0x74, 0x8b, 0x46, 0x40, 0x85, 0xc0 };      /* lea esi, [eax+74h]; mov eax, [esi+40h] */
+    if (engine_list.looked || !gp_module_by_name("SndDrv.dll") || !gp_module_by_name("SndDrv.dll")->base) return;
+    engine_list.looked = true;
+    const gaddr a = find_bytes("FEAR.exe", places, sizeof places);
+    if (a && rd8(a - 5) == 0xe8 && find_bytes("FEAR.exe", list, sizeof list) && find_bytes("FEAR.exe", count, sizeof count) && find_bytes("SndDrv.dll", driver, sizeof driver)) {
+        const gaddr f = a + rd32(a - 4);
+        const gp_module *m = gp_module_by_name("FEAR.exe");
+        if (f >= m->base && f < m->base + m->size - 6 && rd8(f) == 0xa1 && rd8(f + 5) == 0xc3) engine_list.manager = rd32(f + 1);
+    }
+    gp_log("sound: %s", engine_list.manager ? "every sound with a place is heard from there" : "this version of the game does not tell the places of its ambient sounds");
+}
+static bool in_guest(gaddr a) { return a >= 0x10000 && a < 0xfffe0000u; }
+static float rdf(gaddr a) { float f; memcpy(&f, G(a), 4); return f; }
+/* on the game's thread, once per frame and when a sound starts */
+static void find_places(void)
+{
+    if (!gp_ds_surround() || !buf_vt) return;
+    look_for_list();
+    const gaddr m = engine_list.manager ? rd32(engine_list.manager) : 0;
+    if (!in_guest(m)) return;
+    const uint32_t n = rd32(m + 0x718);
+    if (n > (0x718 - 0x31c) / 4) return;
+    const vec3 ear = { rdf(m + 0x734), rdf(m + 0x738), rdf(m + 0x73c) };
+    os_unfair_lock_lock(&mix_lock);
+    for (int i = 0; i < MAX_BUF; i++) bufs[i].placed = false;
+    for (uint32_t i = 0; i < n; i++) {
+        const gaddr s = rd32(m + 0x31c + 4 * i);
+        if (!in_guest(s)) continue;
+        const uint32_t kind = rd32(s + 4);                    /* 0: has no place (music, menus, what is in the player's hands and ears) */
+        if (kind != 1 && kind != 2) continue;
+        const gaddr mixed = rd32(s + 0xb4), solid = rd32(s + 0xb8), stream = rd32(s + 0xbc);
+        const gaddr sample = solid ? solid + 0x74 : mixed ? mixed : stream;
+        if (!in_guest(sample)) continue;
+        const gaddr o = rd32(sample + 0x40);
+        if (!in_guest(o) || rd32(o) != buf_vt || rd32(o + 8) >= MAX_BUF) continue;
+        dsbuf *b = &bufs[rd32(o + 8)];
+        if (!b->used || b->primary) continue;
+        const vec3 at = { rdf(s + 0xd4) - ear.x, rdf(s + 0xd8) - ear.y, rdf(s + 0xdc) - ear.z };
+        if (!isfinite(at.x + at.y + at.z)) continue;
+        b->placed = true; b->at = at;
+        b->inner = kind == 1 ? fminf(fmaxf(rdf(s + 0xe0), 0), 2000) : 0;
+    }
+    os_unfair_lock_unlock(&mix_lock);
+}
+void gp_ds_frame(void) { find_places(); }
 
 /* The game counts in centimeters, and leaves the distance factor at 1. */
 #define METERS 0.01f
@@ -201,17 +269,18 @@ const char *gp_ds_debug_step(void)
 }
 
 /* what Steam Audio gets for one voice and block: worked on without the lock */
-typedef struct { int slot; uint32_t serial; float to[3], meters, band[3], echo, mono[GP_AC_FRAMES]; } heard;
+typedef struct { int slot; uint32_t serial; float to[3], meters, blend, band[3], echo, mono[GP_AC_FRAMES]; } heard;
 static heard hear[96];
 static int nheard;
 enum { MAX_QUANTUM = 8192 };
 
-/* What a sound of this loudness leaves in the room. Its echo gets weaker with the distance much more slowly than the sound itself; and a
+/* What a sound of this loudness leaves in the room. Its echo gets weaker with the distance more slowly than the sound itself. It comes from
+   all sides, so it must stay well below the sound: a louder one hides where that comes from. And a
    sound that the game keeps out of its reverb (weather, music in the world) stays out of this one. */
 static float echo_of(const dsbuf *b, float gain, float meters)
 {
     if (b->eax.room <= -9900) return 0;
-    const float far = fminf(gain * powf(fminf(fmaxf(meters, 1), 6), 0.7f), fmaxf(gain, 0.5f));
+    const float far = fminf(gain * powf(fminf(fmaxf(meters, 1), 6), 0.4f), fmaxf(gain, 0.5f));
     return far * mb_gain((int32_t)((float)b->eax.occlusion * b->eax.occlusion_room));
 }
 
@@ -224,7 +293,7 @@ static void mix(float *dry, float *wet, uint32_t frames, bool steam)
     memset(wet, 0, sizeof(float) * 2 * frames);
     uint32_t fire[64]; int nfire = 0;
     nheard = 0;
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     const float wet_level = mb_gain(eax_l.room);
     const listener3d who = listener;
     /* the game's level for the reverb of a place, around the usual one; at the least it has no wish there */
@@ -237,11 +306,18 @@ static void mix(float *dry, float *wet, uint32_t frames, bool steam)
         float vol = mb_gain(b->volume);
         float gl = vol * (b->pan > 0 ? mb_gain(-b->pan) : 1.0f), gr = vol * (b->pan < 0 ? mb_gain(b->pan) : 1.0f);
         double pitch = (double)(b->freq ? b->freq : b->rate) / RATE;
-        const bool somewhere = ds_mode != 2 && (b->flags & DSBCAPS_CTRL3D) && b->channels == 1;
-        float to[3] = { 0, 0, 1 }, meters = 0;
+        const bool solid = (b->flags & DSBCAPS_CTRL3D) && b->channels == 1, somewhere = ds_mode != 2 && (solid || b->placed);
+        float to[3] = { 0, 0, 1 }, meters = 0, blend = 1;
         if (somewhere) {
-            vol *= place(b, to, &meters, &pitch);
-            const float flat = sqrtf(to[0] * to[0] + to[2] * to[2]), pan = flat > 1e-6f ? to[0] / flat : 0;
+            if (solid) vol *= place(b, to, &meters, &pitch);
+            if (b->placed) {                                  /* its volume has the distance in it already */
+                const vec3 d = b->at, f = who.front, u = who.top, r = { u.y * f.z - u.z * f.y, u.z * f.x - u.x * f.z, u.x * f.y - u.y * f.x };
+                const float dist = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+                to[0] = d.x * r.x + d.y * r.y + d.z * r.z; to[1] = d.x * u.x + d.y * u.y + d.z * u.z; to[2] = d.x * f.x + d.y * f.y + d.z * f.z;
+                meters = dist * METERS;
+                if (b->inner > 0) blend = fminf(dist / (0.5f * b->inner), 1);
+            }
+            const float flat = sqrtf(to[0] * to[0] + to[2] * to[2]), pan = flat > 1e-6f ? blend * to[0] / flat : 0;
             gl = vol * sqrtf((1 - pan) * 0.5f); gr = vol * sqrtf((1 + pan) * 0.5f);
         }
         /* muted for the A/B test, but time still advances so streaming buffers keep their schedule */
@@ -277,12 +353,13 @@ static void mix(float *dry, float *wet, uint32_t frames, bool steam)
             }
         }
         b->pos = pos;
+        if (somewhere && b->channels == 2) for (uint32_t f = 0; f < n; f++) line[0][f] = line[1][f] = 0.5f * (line[0][f] + line[1][f]);      /* from one place */
         const float was = b->gain < 0 ? vol : b->gain;
         b->gain = vol;
         if (steam && somewhere) {
             if ((was <= 0 && vol <= 0) || nheard == (int)(sizeof hear / sizeof *hear)) continue;
             heard *h = &hear[nheard++];
-            h->slot = i; h->serial = b->serial; memcpy(h->to, to, sizeof to); h->meters = meters;
+            h->slot = i; h->serial = b->serial; memcpy(h->to, to, sizeof to); h->meters = meters; h->blend = blend;
             /* EAX gives what is lost of high tones, and which part of that low ones lose */
             const eax_buffer *e = &b->eax;
             const float low = (float)e->direct + (float)e->obstruction * e->obstruction_lf + (float)e->occlusion * e->occlusion_lf;
@@ -299,10 +376,10 @@ static void mix(float *dry, float *wet, uint32_t frames, bool steam)
             wet[2 * f] += line[0][f] * gl * send; wet[2 * f + 1] += line[1][f] * gr * send;
         }
     }
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     for (int k = 0; k < nfire; k++) event_set(fire[k]);
     if (!steam) return;
-    for (int k = 0; k < nheard; k++) gp_ac_voice(hear[k].slot, hear[k].serial, hear[k].mono, hear[k].to, hear[k].meters, hear[k].band, hear[k].echo);
+    for (int k = 0; k < nheard; k++) gp_ac_voice(hear[k].slot, hear[k].serial, hear[k].mono, hear[k].to, hear[k].meters, hear[k].blend, hear[k].band, hear[k].echo);
     gp_ac_finish(dry, &who.front.x, &who.top.x, room);
 }
 
@@ -474,8 +551,11 @@ static bool start_output(void)
 
 static void apply_listener_eax(void)
 {
-    if (!reverb) return;
-    uint32_t env = eax_l.environment < 26 ? eax_l.environment : 0;
+    /* Loading a preset takes milliseconds, on the game's thread, and the game sets a room's values one by one. Steam Audio has its own echo. */
+    static uint32_t loaded = UINT32_MAX;
+    const uint32_t env = eax_l.environment < 26 ? eax_l.environment : 0;
+    if (!reverb || env == loaded || (gp_ds_surround() && gp_ac_ready())) return;
+    loaded = env;
     [reverb loadFactoryPreset:eax_presets[env]];
 }
 
@@ -540,7 +620,7 @@ static uint32_t CreateSoundBuffer_(gp_thread *t)
     /* (this, LPCDSBUFFERDESC, LPDIRECTSOUNDBUFFER *, pUnkOuter): DSBUFFERDESC {dwSize, dwFlags, dwBufferBytes, dwReserved, lpwfxFormat, guid3DAlgorithm} */
     gaddr d = A(1);
     uint32_t flags = rd32(d + 4), bytes = rd32(d + 8), wfx = rd32(d + 16);
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     uint32_t i = alloc_buf();
     dsbuf *b = &bufs[i];
     *b = (dsbuf){ .used = true, .flags = flags };
@@ -551,33 +631,33 @@ static uint32_t CreateSoundBuffer_(gp_thread *t)
     if (flags & DSBCAPS_PRIMARYBUFFER) {
         b->primary = true; b->channels = 2; b->rate = 44100; b->bits = 16; b->block = 4;
     } else {
-        if (!wfx || bytes < 4) { *b = (dsbuf){0}; pthread_mutex_unlock(&mix_lock); return DSERR_INVALIDPARAM; }
+        if (!wfx || bytes < 4) { *b = (dsbuf){0}; os_unfair_lock_unlock(&mix_lock); return DSERR_INVALIDPARAM; }
         uint16_t tag = rd16(wfx);
         b->channels = rd16(wfx + 2); b->rate = rd32(wfx + 4); b->block = rd16(wfx + 12); b->bits = rd16(wfx + 14);
         if ((tag != 1 && tag != 0xfffe) || (b->bits != 8 && b->bits != 16) || b->channels < 1 || b->channels > 2 || !b->block) {
             gp_log("DirectSound: unsupported buffer format tag %u, %u bits, %u channels", tag, b->bits, b->channels);
             *b = (dsbuf){0};
-            pthread_mutex_unlock(&mix_lock);
+            os_unfair_lock_unlock(&mix_lock);
             return DSERR_INVALIDPARAM;
         }
-        if ((flags & DSBCAPS_CTRL3D) && b->channels != 1) { *b = (dsbuf){0}; pthread_mutex_unlock(&mix_lock); return DSERR_INVALIDPARAM; }
+        if ((flags & DSBCAPS_CTRL3D) && b->channels != 1) { *b = (dsbuf){0}; os_unfair_lock_unlock(&mix_lock); return DSERR_INVALIDPARAM; }
         b->bytes = bytes - bytes % b->block;
         b->data = gp_heap_alloc(b->bytes, true);
     }
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     wr32(A(2), new_obj(buf_vt, i));
     return DS_OK;
 }
 static uint32_t DuplicateSoundBuffer_(gp_thread *t)
 {
     dsbuf *src = buf(A(1));
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     uint32_t i = alloc_buf();
     bufs[i] = *src;
     bufs[i].refs = 0; bufs[i].playing = false; bufs[i].pos = 0; bufs[i].nnotify = 0;
     bufs[i].data = gp_heap_alloc(src->bytes, false);
     memcpy(G(bufs[i].data), G(src->data), src->bytes);     /* D3D docs: shares memory; a copy is identical while unchanged */
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     wr32(A(2), new_obj(buf_vt, i));
     return DS_OK;
 }
@@ -609,14 +689,14 @@ static uint32_t cursor_bytes(const dsbuf *b) { return (uint32_t)b->pos * b->bloc
 static uint32_t GetCurrentPosition_(gp_thread *t)
 {
     dsbuf *b = buf(A(0));
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     uint32_t play = b->primary ? 0 : cursor_bytes(b);
     /* The write cursor is the first byte an application may safely overwrite. The mixer reads whole blocks and the
        output has its own latency, so it must lead the play cursor by more than a block: 50 ms. A streaming
        application writes at this cursor; a smaller lead lets the mixer play ring data that was not yet refilled. */
     uint32_t lead = ((uint32_t)(b->rate / 20) * b->block);
     uint32_t write = b->bytes ? (play + (b->playing ? lead : 0)) % b->bytes : 0;
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     if (A(1)) wr32(A(1), play);
     if (A(2)) wr32(A(2), write);
     return DS_OK;
@@ -646,9 +726,9 @@ static uint32_t GetFrequency_(gp_thread *t) { dsbuf *b = buf(A(0)); wr32(A(1), b
 static uint32_t GetStatus_(gp_thread *t)
 {
     dsbuf *b = buf(A(0));
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     uint32_t s = (b->playing ? 1 : 0) | (b->playing && b->looping ? 4 : 0) | 8;   /* LOCSOFTWARE */
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     wr32(A(1), s);
     return DS_OK;
 }
@@ -658,7 +738,7 @@ static uint32_t Lock_(gp_thread *t)
     dsbuf *b = buf(A(0));
     if (b->primary) return DSERR_INVALIDCALL;
     uint32_t off = A(1), n = A(2), flags = A(7);
-    if (flags & 1) { uint32_t w; pthread_mutex_lock(&mix_lock); w = (cursor_bytes(b) + (b->playing ? (b->rate / 20) * b->block : 0)) % b->bytes; pthread_mutex_unlock(&mix_lock); off = w; }
+    if (flags & 1) { uint32_t w; os_unfair_lock_lock(&mix_lock); w = (cursor_bytes(b) + (b->playing ? (b->rate / 20) * b->block : 0)) % b->bytes; os_unfair_lock_unlock(&mix_lock); off = w; }
     if (flags & 2) n = b->bytes;
     if (off >= b->bytes || n > b->bytes || !n) return DSERR_INVALIDPARAM;
     uint32_t first = n < b->bytes - off ? n : b->bytes - off;
@@ -671,26 +751,27 @@ static uint32_t Unlock_(gp_thread *t) { (void)t; return DS_OK; }   /* the mixer 
 static double ds_t0;
 static uint32_t Play_(gp_thread *t)
 {
+    find_places();
     { static int shown; if (shown != ds_mode) { shown = ds_mode; gp_log("DS A/B mode %d", ds_mode); } }
     if (!ds_t0) ds_t0 = (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
     dsbuf *b = buf(A(0));
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     if (!b->playing) { static uint32_t starts; b->serial = ++starts; b->gain = -1; }
     b->playing = true;
     b->looping = (A(3) & 1) != 0;
     if (getenv("GP_TRACE_DS")) gp_log("DS[%.1fs] Play buf %u: %uch %uHz %ubit %u bytes flags 0x%x freq %u looping %d volume %d", (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9 - ds_t0, rd32(A(0) + 8), b->channels, b->rate, b->bits, b->bytes, b->flags, b->freq, b->looping, b->volume);
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     return DS_OK;
 }
 static uint32_t Stop_(gp_thread *t)
 {
     dsbuf *b = buf(A(0));
     uint32_t ev[64]; int n = 0;
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     if (b->playing) for (uint32_t k = 0; k < b->nnotify; k++) if (b->notify[k].offset == 0xffffffffu && n < 64) ev[n++] = b->notify[k].event;
     if (b->playing && getenv("GP_TRACE_DS")) gp_log("DS[%.1fs] Stop buf %u", (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9 - ds_t0, rd32(A(0) + 8));
     b->playing = false;
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     for (int k = 0; k < n; k++) event_set(ev[k]);
     return DS_OK;
 }
@@ -698,7 +779,7 @@ static uint32_t SetCurrentPosition_(gp_thread *t)
 {
     dsbuf *b = buf(A(0));
     if (A(1) >= b->bytes) return DSERR_INVALIDPARAM;
-    pthread_mutex_lock(&mix_lock); b->pos = A(1) / b->block; pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock); b->pos = A(1) / b->block; os_unfair_lock_unlock(&mix_lock);
     return DS_OK;
 }
 static uint32_t SetVolume_(gp_thread *t) { int32_t v = (int32_t)A(1); if (v > 0 || v < -10000) return DSERR_INVALIDPARAM; buf(A(0))->volume = v; return DS_OK; }
@@ -714,26 +795,26 @@ static void wrvec(gaddr a, const vec3 *v) { memcpy(G(a), v, 12); }
 static vec3 vargs(gp_thread *t, int i) { vec3 v; uint32_t x = A(i), y = A(i + 1), z = A(i + 2); memcpy(&v.x, &x, 4); memcpy(&v.y, &y, 4); memcpy(&v.z, &z, 4); return v; }
 static float farg(gp_thread *t, int i) { float f; uint32_t u = A(i); memcpy(&f, &u, 4); return f; }
 
-static uint32_t B3SetPosition_(gp_thread *t) { dsbuf *b = buf(A(0)); pthread_mutex_lock(&mix_lock); ds3d *p = p3w(b, A(4)); p->pos = vargs(t, 1); if (!deferred(A(4))) b->p3_deferred.pos = p->pos; pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t B3SetVelocity_(gp_thread *t) { dsbuf *b = buf(A(0)); pthread_mutex_lock(&mix_lock); ds3d *p = p3w(b, A(4)); p->vel = vargs(t, 1); if (!deferred(A(4))) b->p3_deferred.vel = p->vel; pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t B3SetMinDistance_(gp_thread *t) { dsbuf *b = buf(A(0)); pthread_mutex_lock(&mix_lock); ds3d *p = p3w(b, A(2)); p->min_dist = farg(t, 1); if (!deferred(A(2))) b->p3_deferred.min_dist = p->min_dist; pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t B3SetMaxDistance_(gp_thread *t) { dsbuf *b = buf(A(0)); pthread_mutex_lock(&mix_lock); ds3d *p = p3w(b, A(2)); p->max_dist = farg(t, 1); if (!deferred(A(2))) b->p3_deferred.max_dist = p->max_dist; pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t B3SetMode_(gp_thread *t) { dsbuf *b = buf(A(0)); pthread_mutex_lock(&mix_lock); ds3d *p = p3w(b, A(2)); p->mode = A(1); if (!deferred(A(2))) b->p3_deferred.mode = p->mode; pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t B3SetConeAngles_(gp_thread *t) { dsbuf *b = buf(A(0)); pthread_mutex_lock(&mix_lock); ds3d *p = p3w(b, A(3)); p->cone_in = A(1); p->cone_out = A(2); if (!deferred(A(3))) b->p3_deferred = *p; pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t B3SetConeOrientation_(gp_thread *t) { dsbuf *b = buf(A(0)); pthread_mutex_lock(&mix_lock); ds3d *p = p3w(b, A(4)); p->cone_orient = vargs(t, 1); if (!deferred(A(4))) b->p3_deferred.cone_orient = p->cone_orient; pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t B3SetConeOutsideVolume_(gp_thread *t) { dsbuf *b = buf(A(0)); pthread_mutex_lock(&mix_lock); ds3d *p = p3w(b, A(2)); p->cone_outside_vol = (int32_t)A(1); if (!deferred(A(2))) b->p3_deferred.cone_outside_vol = p->cone_outside_vol; pthread_mutex_unlock(&mix_lock); return DS_OK; }
+static uint32_t B3SetPosition_(gp_thread *t) { dsbuf *b = buf(A(0)); os_unfair_lock_lock(&mix_lock); ds3d *p = p3w(b, A(4)); p->pos = vargs(t, 1); if (!deferred(A(4))) b->p3_deferred.pos = p->pos; os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t B3SetVelocity_(gp_thread *t) { dsbuf *b = buf(A(0)); os_unfair_lock_lock(&mix_lock); ds3d *p = p3w(b, A(4)); p->vel = vargs(t, 1); if (!deferred(A(4))) b->p3_deferred.vel = p->vel; os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t B3SetMinDistance_(gp_thread *t) { dsbuf *b = buf(A(0)); os_unfair_lock_lock(&mix_lock); ds3d *p = p3w(b, A(2)); p->min_dist = farg(t, 1); if (!deferred(A(2))) b->p3_deferred.min_dist = p->min_dist; os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t B3SetMaxDistance_(gp_thread *t) { dsbuf *b = buf(A(0)); os_unfair_lock_lock(&mix_lock); ds3d *p = p3w(b, A(2)); p->max_dist = farg(t, 1); if (!deferred(A(2))) b->p3_deferred.max_dist = p->max_dist; os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t B3SetMode_(gp_thread *t) { dsbuf *b = buf(A(0)); os_unfair_lock_lock(&mix_lock); ds3d *p = p3w(b, A(2)); p->mode = A(1); if (!deferred(A(2))) b->p3_deferred.mode = p->mode; os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t B3SetConeAngles_(gp_thread *t) { dsbuf *b = buf(A(0)); os_unfair_lock_lock(&mix_lock); ds3d *p = p3w(b, A(3)); p->cone_in = A(1); p->cone_out = A(2); if (!deferred(A(3))) b->p3_deferred = *p; os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t B3SetConeOrientation_(gp_thread *t) { dsbuf *b = buf(A(0)); os_unfair_lock_lock(&mix_lock); ds3d *p = p3w(b, A(4)); p->cone_orient = vargs(t, 1); if (!deferred(A(4))) b->p3_deferred.cone_orient = p->cone_orient; os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t B3SetConeOutsideVolume_(gp_thread *t) { dsbuf *b = buf(A(0)); os_unfair_lock_lock(&mix_lock); ds3d *p = p3w(b, A(2)); p->cone_outside_vol = (int32_t)A(1); if (!deferred(A(2))) b->p3_deferred.cone_outside_vol = p->cone_outside_vol; os_unfair_lock_unlock(&mix_lock); return DS_OK; }
 static uint32_t B3SetAllParameters_(gp_thread *t)
 {
     /* DS3DBUFFER: dwSize, vPosition, vVelocity, dwInsideConeAngle, dwOutsideConeAngle, vConeOrientation, lConeOutsideVolume, flMinDistance, flMaxDistance, dwMode */
     dsbuf *b = buf(A(0));
     gaddr p = A(1);
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     ds3d *d = p3w(b, A(2));
     rdvec(p + 4, &d->pos); rdvec(p + 16, &d->vel); d->cone_in = rd32(p + 28); d->cone_out = rd32(p + 32);
     rdvec(p + 36, &d->cone_orient); d->cone_outside_vol = (int32_t)rd32(p + 48);
     memcpy(&d->min_dist, G(p + 52), 4); memcpy(&d->max_dist, G(p + 56), 4); d->mode = rd32(p + 60);
     if (!deferred(A(2))) b->p3_deferred = *d;
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     return DS_OK;
 }
 static uint32_t B3GetAllParameters_(gp_thread *t)
@@ -754,30 +835,30 @@ static uint32_t B3GetMode_(gp_thread *t) { wr32(A(1), buf(A(0))->p3.mode); retur
 /* ------------------------------------------------------------- listener */
 static listener3d *lw(uint32_t apply) { if (deferred(apply)) { deferred_dirty = true; return &listener_deferred; } return &listener; }
 static void sync_deferred_listener(uint32_t apply) { if (!deferred(apply)) listener_deferred = listener; }
-static uint32_t L3SetPosition_(gp_thread *t) { pthread_mutex_lock(&mix_lock); lw(A(4))->pos = vargs(t, 1); sync_deferred_listener(A(4)); pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t L3SetVelocity_(gp_thread *t) { pthread_mutex_lock(&mix_lock); lw(A(4))->vel = vargs(t, 1); sync_deferred_listener(A(4)); pthread_mutex_unlock(&mix_lock); return DS_OK; }
+static uint32_t L3SetPosition_(gp_thread *t) { os_unfair_lock_lock(&mix_lock); lw(A(4))->pos = vargs(t, 1); sync_deferred_listener(A(4)); os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t L3SetVelocity_(gp_thread *t) { os_unfair_lock_lock(&mix_lock); lw(A(4))->vel = vargs(t, 1); sync_deferred_listener(A(4)); os_unfair_lock_unlock(&mix_lock); return DS_OK; }
 static uint32_t L3SetOrientation_(gp_thread *t)
 {
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     listener3d *l = lw(A(7));
     l->front = vargs(t, 1); l->top = vargs(t, 4);
     sync_deferred_listener(A(7));
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     return DS_OK;
 }
-static uint32_t L3SetDistanceFactor_(gp_thread *t) { pthread_mutex_lock(&mix_lock); lw(A(2))->distance_factor = farg(t, 1); sync_deferred_listener(A(2)); pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t L3SetRolloffFactor_(gp_thread *t) { pthread_mutex_lock(&mix_lock); lw(A(2))->rolloff = farg(t, 1); sync_deferred_listener(A(2)); pthread_mutex_unlock(&mix_lock); return DS_OK; }
-static uint32_t L3SetDopplerFactor_(gp_thread *t) { pthread_mutex_lock(&mix_lock); lw(A(2))->doppler = farg(t, 1); sync_deferred_listener(A(2)); pthread_mutex_unlock(&mix_lock); return DS_OK; }
+static uint32_t L3SetDistanceFactor_(gp_thread *t) { os_unfair_lock_lock(&mix_lock); lw(A(2))->distance_factor = farg(t, 1); sync_deferred_listener(A(2)); os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t L3SetRolloffFactor_(gp_thread *t) { os_unfair_lock_lock(&mix_lock); lw(A(2))->rolloff = farg(t, 1); sync_deferred_listener(A(2)); os_unfair_lock_unlock(&mix_lock); return DS_OK; }
+static uint32_t L3SetDopplerFactor_(gp_thread *t) { os_unfair_lock_lock(&mix_lock); lw(A(2))->doppler = farg(t, 1); sync_deferred_listener(A(2)); os_unfair_lock_unlock(&mix_lock); return DS_OK; }
 static uint32_t L3SetAllParameters_(gp_thread *t)
 {
     /* DS3DLISTENER: dwSize, vPosition, vVelocity, vOrientFront, vOrientTop, flDistanceFactor, flRolloffFactor, flDopplerFactor */
     gaddr p = A(1);
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     listener3d *l = lw(A(2));
     rdvec(p + 4, &l->pos); rdvec(p + 16, &l->vel); rdvec(p + 28, &l->front); rdvec(p + 40, &l->top);
     memcpy(&l->distance_factor, G(p + 52), 4); memcpy(&l->rolloff, G(p + 56), 4); memcpy(&l->doppler, G(p + 60), 4);
     sync_deferred_listener(A(2));
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     return DS_OK;
 }
 static uint32_t L3GetAllParameters_(gp_thread *t)
@@ -790,13 +871,13 @@ static uint32_t L3GetAllParameters_(gp_thread *t)
 static uint32_t L3CommitDeferredSettings_(gp_thread *t)
 {
     (void)t;
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     if (deferred_dirty) {
         listener = listener_deferred;
         for (int i = 0; i < MAX_BUF; i++) if (bufs[i].used) bufs[i].p3 = bufs[i].p3_deferred;
         deferred_dirty = false;
     }
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     return DS_OK;
 }
 
@@ -817,7 +898,7 @@ static uint32_t eax4_reverb_io(uint32_t id, gaddr data, uint32_t len, bool set)
     if (id > 25) return DSERR_INVALIDPARAM;
     const uint32_t size = id == 1 ? 112 : id == 13 || id == 16 ? 12 : 4;
     if (len < size) return DSERR_INVALIDPARAM;
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     if (!set) memcpy(G(data), (uint8_t *)slot4 + off[id], size);
     else {
         memcpy((uint8_t *)slot4 + off[id], G(data), size);
@@ -826,7 +907,7 @@ static uint32_t eax4_reverb_io(uint32_t id, gaddr data, uint32_t len, bool set)
         eax_l = (eax_listener){ .room = n[3], .room_hf = n[4], .room_rolloff = f[26], .decay = f[6], .decay_hf = f[7], .reflections = n[9], .reflections_delay = f[10],
                                 .reverb = n[14], .reverb_delay = f[15], .environment = slot4[0], .size = f[1], .diffusion = f[2], .air_hf = f[23], .flags = slot4[27] };
     }
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     if (set) apply_listener_eax();
     return DS_OK;
 }
@@ -836,7 +917,7 @@ static uint32_t eax4_source_io(dsbuf *b, uint32_t id, gaddr data, uint32_t len, 
     if (id == 0 || id >= 23) return DS_OK;                    /* a commit; which slots it goes to: always the first */
     const uint32_t at = id == 1 ? 0 : id == 2 ? 4 : id == 3 ? 6 : id == 4 ? 10 : id - 5, size = id == 1 ? 72 : id == 2 || id == 4 ? 8 : id == 3 ? 16 : 4;
     if (len < size) return DSERR_INVALIDPARAM;
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     if (!set) memcpy(G(data), b->source4 + at, size);
     else {
         memcpy(b->source4 + at, G(data), size);
@@ -845,7 +926,7 @@ static uint32_t eax4_source_io(dsbuf *b, uint32_t id, gaddr data, uint32_t len, 
         b->eax = (eax_buffer){ .direct = n[0], .direct_hf = n[1], .room = n[2], .room_hf = n[3], .room_rolloff = f[15], .obstruction = n[4], .obstruction_lf = f[5],
                                .occlusion = n[6], .occlusion_lf = f[7], .occlusion_room = f[8], .outside_hf = n[12], .air_abs = f[16], .flags = b->source4[17] };
     }
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     return DS_OK;
 }
 static void eax4_defaults(dsbuf *b)
@@ -883,12 +964,12 @@ static uint32_t eax_buffer_io(dsbuf *b, uint32_t id, gaddr data, uint32_t len, b
     id &= 0x7fffffff;
     if (id == 0) return DS_OK;
     uint8_t *base = (uint8_t *)&b->eax;
-    pthread_mutex_lock(&mix_lock);
+    os_unfair_lock_lock(&mix_lock);
     uint32_t r = DS_OK;
     if (id == 1) { if (len < 52) r = DSERR_INVALIDPARAM; else if (set) memcpy(base, G(data), 52); else memcpy(G(data), base, 52); }
     else if (id < 15) { if (len < 4) r = DSERR_INVALIDPARAM; else if (set) memcpy(base + off[id], G(data), 4); else memcpy(G(data), base + off[id], 4); }
     else r = DSERR_INVALIDPARAM;
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     return r;
 }
 static uint32_t KsSet_(gp_thread *t)
@@ -919,11 +1000,11 @@ static uint32_t SetNotificationPositions_(gp_thread *t)
     dsbuf *b = buf(A(0));
     uint32_t n = A(1);
     if (n > 64) gp_fatal("more than 64 DirectSound notification positions");
-    pthread_mutex_lock(&mix_lock);
-    if (b->playing) { pthread_mutex_unlock(&mix_lock); return DSERR_INVALIDCALL; }
+    os_unfair_lock_lock(&mix_lock);
+    if (b->playing) { os_unfair_lock_unlock(&mix_lock); return DSERR_INVALIDCALL; }
     b->nnotify = n;
     for (uint32_t i = 0; i < n; i++) { b->notify[i].offset = rd32(A(2) + 8 * i); b->notify[i].event = rd32(A(2) + 8 * i + 4); }
-    pthread_mutex_unlock(&mix_lock);
+    os_unfair_lock_unlock(&mix_lock);
     return DS_OK;
 }
 

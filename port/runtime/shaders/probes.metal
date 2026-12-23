@@ -5,7 +5,7 @@
 //   dd_trace    sends rays from some of the light probes through that grid
 //   dd_light    the light that arrives at a probe from each direction, mean over time
 //   dd_depth    the distance to the surfaces around it, by which a probe behind a wall is told from one in the room
-//   dd_done     notes the probe's age, and whether it lies inside a wall
+//   dd_done     notes the probe's age, and how far it lies inside a wall
 //   far_light() the light at a surface from the eight probes around it; gi_trace asks for it where the screen shows nothing
 // The probes are those of Z. Majercik, J.-P. Guertin, D. Nowrouzezahrai, M. McGuire, "Dynamic Diffuse Global Illumination with
 // Ray-Traced Irradiance Fields" (2019). That the rays go through a grid filled from the screen follows the idea of A. Yudintsev,
@@ -22,7 +22,7 @@ struct DD {
     uint frame, count, rays; float strength; uint2 pad;
 };
 struct Cell { half4 light; uint normal, stamp; };                        // light.a: how often it may be seen through before it goes
-struct Probe { uint stamp, age, inside, pad; };
+struct Probe { uint stamp, age; float back; uint pad; };                 // back: the part of its rays that meets the back of a surface, mean over time
 
 static float3 dd_turn(constant float4 *m, float3 v) { return float3(dot(m[0].xyz, v), dot(m[1].xyz, v), dot(m[2].xyz, v)); }
 static float3 dd_move(constant float4 *m, float3 v) { float4 h = float4(v, 1.0f); return float3(dot(m[0], h), dot(m[1], h), dot(m[2], h)); }
@@ -137,8 +137,8 @@ kernel void dd_light(texture2d<float, access::read_write> atlas [[texture(0)]], 
     const uint2 at = dd_tile(p) * LIGHT_TILE + g.xy;
     if (o.stamp == dd_stamp(p, PROBES, k.cell0.w)) {
         float3 old = atlas.read(at).rgb;
-        float a = max(1.0f / float(o.age + 1u), 0.06f), was = max3(old.r, old.g, old.b), now = max3(sum.r, sum.g, sum.b);
-        if (abs(now - was) > 0.5f * max(now, was) + 0.01f) a = max(a, 0.15f);        // a light went on or off
+        float a = max(1.0f / float(o.age + 1u), 0.04f), was = max3(old.r, old.g, old.b), now = max3(sum.r, sum.g, sum.b);
+        if (abs(now - was) > 0.5f * max(now, was) + 0.02f) a = max(a, 0.1f);        // a light went on or off
         sum = mix(old, sum, a);
     }
     atlas.write(float4(sum, 1.0f), at);
@@ -170,8 +170,10 @@ kernel void dd_done(constant DD &k [[buffer(0)]], constant int4 *list [[buffer(2
     const uint stamp = dd_stamp(p, PROBES, k.cell0.w);
     uint back = 0u;
     for (uint i = 0; i < k.rays; i++) back += rays[g * RAYS + i].a < 0.0h ? 1u : 0u;
+    // The rays differ in every frame. Judged by one frame alone, a probe close to a wall would come and go, and the wall would flicker.
+    const float now = float(back) / float(max(k.rays, 1u));
+    o.back = o.stamp == stamp ? mix(o.back, now, max(1.0f / float(o.age + 1u), 0.05f)) : now;
     o.age = o.stamp == stamp ? min(o.age + 1u, 255u) : 1u;
-    o.inside = back * 4u > k.rays ? 1u : 0u;
     o.stamp = stamp;
 }
 
@@ -188,7 +190,7 @@ static float3 far_light(float3 P, float3 N, constant DD &k, device const Probe *
         const int3 o = int3(i & 1, (i >> 1) & 1, i >> 2), p = base + o, in = p - k.probe0.xyz;
         if (any(in < 0) || any(in >= PROBES)) continue;
         device const Probe &e = probes[dd_at(p, PROBES)];
-        if (e.stamp != dd_stamp(p, PROBES, k.cell0.w) || e.inside != 0u) continue;
+        if (e.stamp != dd_stamp(p, PROBES, k.cell0.w) || e.back >= 0.4f) continue;
         const float3 tri = mix(1.0f - f, f, float3(o));
         const float3 to = at - float3(p);                                // from the probe, in probe distances
         const float dist = max(length(to), 1e-3f);
@@ -200,7 +202,7 @@ static float3 far_light(float3 P, float3 N, constant DD &k, device const Probe *
         const float side = dot(toward, n) * 0.5f + 0.5f;
         float weight = seen * (side * side + 0.1f);
         if (weight < 0.2f) weight *= weight * weight / 0.04f;
-        weight *= tri.x * tri.y * tri.z + 1e-4f;
+        weight *= (tri.x * tri.y * tri.z + 1e-4f) * (1.0f - smoothstep(0.15f, 0.4f, e.back));
         sum += sqrt(max(light.sample(lin, (tile * float(LIGHT_TILE) + 1.0f + (dd_flat(n) * 0.5f + 0.5f) * float(LIGHT_TILE - 2u)) / float(LIGHT_TILE * TILES)).rgb, 0.0f)) * weight;
         all += weight;
     }

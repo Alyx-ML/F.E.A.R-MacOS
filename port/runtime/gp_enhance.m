@@ -101,8 +101,8 @@ static int blur, calm = 1;                                 /* motion blur: the l
 static int pbr;                                            /* the launcher has it; off, as in the original */
 static int textures;                                       /* the launcher has it; off, as in the original */
 static int hands = 1;                                      /* 1: the weapon has effects of its own; always on, developers can switch it off */
-static float fill_dark = 0.15f;                           /* what a shadow leaves of a fill lamp */
-static float bounce_most = 17, probes_most = 0.4f, fill_left = 0.8f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
+static float fill_dark = 0.2f;                           /* what a shadow leaves of a fill lamp */
+static float bounce_most = 9, probes_most = 0.14f, fill_left = 1.0f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
 static int stays = 1;                                      /* bounce light that stays: goes with indirect light; developers can switch it off */
 static int torch_shadows;                                  /* the launcher has it; off, as in the original */
 static int gunfire;                                        /* the launcher has it; off, as in the original */
@@ -967,9 +967,10 @@ typedef struct {
     float proj[4], prev[4][4];
     uint32_t size[2], half_size[2];
     int32_t rect[4], rect_was[4];
-    uint32_t valid, count; float dark; uint32_t on;
+    uint32_t valid, count; float pad; uint32_t on;
+    float dark[8];
 } between_constants;                                      /* struct LM of lamps.metal */
-_Static_assert(sizeof(between_constants) == 144, "between_constants differs from the shader's struct");
+_Static_assert(sizeof(between_constants) == 176, "between_constants differs from the shader's struct");
 static between_constants between(void)
 {
     gp_res *bb = gp_res_at(D.backbuffer);
@@ -983,7 +984,7 @@ static bool world_frame_ok(void) { return world.ok && world.frame == frame_numbe
 static bool geometry_before(void) { return world.valid && geometry_was && geometry_was_frame == frame_number; }
 
 /* A lamp's shadow mask is the mean of the last frames, each with other samples. A lamp is known by its place in the world. */
-enum { LAMP_STANDS, LAMP_FAR, LAMP_IN_HAND, MASKS = 6 };
+enum { LAMP_STANDS, LAMP_FAR, LAMP_IN_HAND, MASKS = 10 };
 typedef struct { int kind; double at[3]; uint32_t frame; int32_t rect[4]; id<MTLTexture> t[2]; int cur; } kept_mask;
 static kept_mask kept_masks[MASKS];
 static id<MTLTexture> shown_mask;                         /* what gp_enh_mask() returns */
@@ -1076,7 +1077,7 @@ static float lamp_size(double range)
 static bool light_resolve(void)
 {
     static const struct { uint32_t cube, flat, blockers, taps; } quality[4] = { { 0, 0, 0, 0 }, { 512, 1024, 12, 16 }, { 768, 2048, 16, 32 }, { 1024, 2048, 24, 64 } };
-    static const float softness[4] = { 0, 1.0f, 1.35f, 1.8f };                 /* the size of the lights */
+    static const float softness[4] = { 0, 1.0f, 1.1f, 1.2f };                  /* the size of the lights: with larger ones little is left of a shadow */
     const uint32_t blockers = quality[gp_enh.pcss].blockers, taps = quality[gp_enh.pcss].taps;
     const uint32_t res = light.torch ? 1024 : light.directional ? quality[gp_enh.pcss].flat : quality[gp_enh.pcss].cube;
     need_base();
@@ -1152,7 +1153,8 @@ static bool light_resolve(void)
         cc.m[i][2] = (float)v2l[i][2]; cc.m[i][3] = (float)v2l[i][3];
     }
     [vtable setAddress:gp_transient(&cc, sizeof cc, 256, NULL) atIndex:19];
-    for (int i = 0; i < light.n && layers; i++) draw_caster(enc, &light.casters[i], layers);
+    /* the weapon and the arms are right at the flashlight, and at the flash of a shot: their shadow would cover half of the room */
+    for (int i = 0; i < light.n && layers; i++) if (!light.torch || !light.casters[i].held) draw_caster(enc, &light.casters[i], layers);
     [enc endEncoding];
     gp_gputime_mark("shadow map");
 
@@ -1163,7 +1165,7 @@ static bool light_resolve(void)
     id<MTL4ComputeCommandEncoder> ce = [D.cmd computeCommandEncoder];
     GP_SYNC_BARRIER(ce);
     k.last[0] = (uint32_t)(r - 1) / 2; k.last[1] = (uint32_t)(b - 1) / 2;
-    k.contact = gp_enh.contact && !light.flash;
+    k.contact = gp_enh.contact && !light.torch;            /* seen from so near the eye, they would come and go along the walls */
     /* the lamp's place in the world, or the direction of its light */
     double place[3];
     if (light.directional) for (int i = 0; i < 3; i++) { place[i] = 0; for (int j = 0; j < 3; j++) place[i] += v2l[2][j] * world.r[j][i] * k.unit[2]; }
@@ -1347,7 +1349,7 @@ static void light_of_gunfire(void)
 #undef POWER
     gp_res *bb = gp_res_at(D.backbuffer);
     for (int i = 0; i < 2 && best[i]; i++) {
-        const float reach = fminf(best[i]->range * 3.0f, 1800.0f);
+        const float reach = fminf(best[i]->range * 2.0f, 1200.0f);
         const typeof(light) game = light;
         light_reset();
         light.casters = torch.casters; light.n = torch.n; light.torch = light.flash = true; light.directional = false; light.cam = world.c; light.range = reach;
@@ -1467,6 +1469,7 @@ typedef struct {
     double at[3]; float range;
     uint32_t seen, drawn;             /* the last frame with it; the number of times its map was drawn */
     int slice, was;                   /* its mask in this frame and in the last one, or -1 */
+    float strength;                   /* of its shadows: they come and go slowly, 0..1 */
     id<MTLTexture> still, moving;
     bool moves;                       /* something is in `moving` */
     uint64_t *walls; int nwalls;      /* what is in `still`: a hash table. Drawn again from another view a wall would shift a little, and shadow itself. */
@@ -1520,7 +1523,7 @@ static void fill_draw(void)
             if (oldest->seen + 2 > frame_number) continue;               /* more lamps than places */
             l = oldest;
             memcpy(l->at, at, sizeof l->at);
-            l->range = range; l->drawn = 0; l->slice = l->was = -1; l->moves = false;
+            l->range = range; l->drawn = 0; l->slice = l->was = -1; l->moves = false; l->strength = 0;
         }
         l->seen = frame_number + 1;
         if (l->slice >= 0 && fill.frame == frame_number + 1) { fill.channel[i] = (uint32_t)l->slice; any = true; }
@@ -1567,7 +1570,7 @@ static void fill_cube(fill_lamp *l, id<MTLTexture> map, bool still, bool fresh, 
 static void fill_masks(void)
 {
     static const uint32_t res[4] = { 0, 256, 384, 512 }, blockers[4] = { 0, 8, 10, 12 }, taps[4] = { 0, 12, 16, 20 };
-    static const float softness[4] = { 0, 1.0f, 1.35f, 1.8f };
+    static const float softness[4] = { 0, 1.0f, 1.1f, 1.2f };
     static double last;
     if (!gp_enh.pcss || !torch.n) return;
     const double time = CACurrentMediaTime();
@@ -1576,7 +1579,7 @@ static void fill_masks(void)
     /* the lamps of the last frame: the nearest first */
     fill_lamp *list[FILL_MASKS];
     double far[FILL_MASKS];
-    int n = 0;
+    int n = 0, wanted_ = 0;
     for (int i = 0; i < FILLS; i++) {
         fill_lamp *l = &fills[i];
         l->was = fill.frame == frame_number ? l->slice : -1;
@@ -1584,7 +1587,8 @@ static void fill_masks(void)
         if (!l->seen || l->seen + 1 < frame_number + 1) continue;
         double d = 0;
         for (int j = 0; j < 3; j++) { double v = world.c.t[j]; for (int o = 0; o < 3; o++) v += world.c.r[j][o] * l->at[o]; d += v * v; }
-        d = sqrt(d) - l->range;
+        d = sqrt(d) - l->range - (l->was >= 0 ? 100 : 0);                    /* two lamps as far away as each other do not take turns */
+        wanted_++;
         int at = n < FILL_MASKS ? n++ : FILL_MASKS;
         while (at > 0 && far[at - 1] > d) { if (at < FILL_MASKS) { far[at] = far[at - 1]; list[at] = list[at - 1]; } at--; }
         if (at < FILL_MASKS) { far[at] = d; list[at] = l; }
@@ -1636,7 +1640,7 @@ static void fill_masks(void)
     for (int i = 0; i < n; i++) {
         fill_lamp *l = list[i];
         if (!l->drawn) { l->slice = -1; continue; }
-        mask_constants p = { .near = FILL_NEAR, .far = l->range * 1.05f, .range = l->range, .light = fminf(fmaxf(l->range * 0.045f, 12.0f), 40.0f) * softness[gp_enh.pcss], .size = { (uint32_t)w, (uint32_t)h },
+        mask_constants p = { .near = FILL_NEAR, .far = l->range * 1.05f, .range = l->range, .light = fminf(fmaxf(l->range * 0.03f, 8.0f), 28.0f) * softness[gp_enh.pcss], .size = { (uint32_t)w, (uint32_t)h },
                              .blockers = blockers[gp_enh.pcss], .taps = taps[gp_enh.pcss], .texel = 1.0f / (float)size, .limit = 0.22f * softness[gp_enh.pcss],
                              .shift = { D.jitter[0], D.jitter[1] }, .contact = l->moves, .frame = 1 + frame_number % 1024, .slack = 0.5f };
         memcpy(p.proj, k.proj, sizeof p.proj);
@@ -1652,7 +1656,17 @@ static void fill_masks(void)
     }
     between_dispatches(ce);
     gp_gputime_mark_in(ce, "lamp_shade");
-    k.count = count; k.valid = geometry_before() ? valid : 0; k.dark = fill_dark; k.on = gp_enh.ao ? 1 : 0;
+    k.count = count; k.valid = geometry_before() ? valid : 0; k.on = gp_enh.ao ? 1 : 0;
+    /* A shadow that is there at once in one frame and gone in the next is seen as a flicker. When there are more lamps than masks, the
+       farthest is the next to lose its own: it has faded by then. */
+    for (int i = 0; i < 8; i++) k.dark[i] = 1;
+    for (int i = 0; i < n; i++) {
+        fill_lamp *l = list[i];
+        if (l->slice < 0) continue;
+        const bool leaves = wanted_ > FILL_MASKS && i == FILL_MASKS - 1;
+        l->strength = leaves ? fmaxf(l->strength - 0.08f, 0) : fminf(l->strength + 0.08f, 1);
+        k.dark[l->slice] = 1 + (fill_dark - 1) * l->strength;
+    }
     [ctable setAddress:gp_transient(&k, sizeof k, 256, NULL) atIndex:0];
     id<MTLTexture> const a[5] = { fill.now, fill.hist[fill.cur], fill.hist[fill.cur ^ 1], geometry, k.valid ? geometry_was : geometry };
     for (NSUInteger i = 0; i < 5; i++) [ctable setTexture:a[i].gpuResourceID atIndex:i];
@@ -1763,7 +1777,7 @@ static void near_depth(id<MTL4ComputeCommandEncoder> ce, int part)       /* 0, a
 /* returns the reflected light of this frame */
 static id<MTLTexture> reflections(id<MTL4ComputeCommandEncoder> ce, uint32_t before, id<MTLTexture> light_map)
 {
-    static const struct { uint32_t div, steps; } quality[4] = { { 0, 0 }, { 2, 32 }, { 2, 56 }, { 1, 96 } };
+    static const struct { uint32_t div, steps; } quality[4] = { { 0, 0 }, { 2, 32 }, { 2, 56 }, { 2, 88 } };
     static id<MTLTexture> now, hist[2], zhist[2];
     static uint32_t last_frame;
     static int cur;
@@ -2190,8 +2204,8 @@ typedef struct { float texel[2], step[2], threshold, knee, scale, pad; } bloom_c
 static id<MTLTexture> bloom(id<MTLTexture> scene, bloom_constants *out)
 {
     static id<MTLTexture> level[BLOOM_LEVELS];
-    static const float intensity[4] = { 0, 0.7f, 1.4f, 2.4f };
-    bloom_constants k = { .threshold = 0.36f, .knee = 0.24f, .scale = intensity[gp_enh.bloom] / BLOOM_LEVELS };
+    static const float intensity[4] = { 0, 0.6f, 1.0f, 1.5f };
+    bloom_constants k = { .threshold = 0.55f, .knee = 0.25f, .scale = intensity[gp_enh.bloom] / BLOOM_LEVELS };
     const NSUInteger w = scene.width, h = scene.height;
     if (level[0] && (level[0].width != w / 2 || level[0].height != h / 2)) for (int i = 0; i < BLOOM_LEVELS; i++) drop(&level[i]);
     if (!level[0]) for (int i = 0; i < BLOOM_LEVELS; i++) level[i] = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, MAX(w >> (i + 1), 1u), MAX(h >> (i + 1), 1u), 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
@@ -2542,11 +2556,23 @@ static void surface_effects(void)
         const char *e = getenv("GP_SHOW") ? getenv("GP_SHOW") : "";
         show = !strcmp(e, "ao") ? SHOW_AO : !strcmp(e, "gi") ? SHOW_GI : !strcmp(e, "ssr") ? SHOW_SSR : !strcmp(e, "material") ? SHOW_MATERIAL : 0;
     }
-    onto.on = on | (uint32_t)(show == SHOW_AO && !gp_enh.ao ? 0 : show);
+    onto.on = on | (gp_enh.ao ? ON_AO : 0) | (uint32_t)(show == SHOW_AO && !gp_enh.ao ? 0 : show);
     id<MTLTexture> const none = geometry_level[3];
     bind_extra(1, geometry); bind_extra(2, light_map ? light_map : none); bind_extra(3, on & ON_GI ? surface_color : none);
     bind_extra(4, mirrored ? mirrored : none); bind_extra(5, on & ON_SSR ? material : none); bind_extra(6, air ? glow_map : none); bind_extra(7, on & ON_SSR ? relief : none);
     full_screen(@"apply_fs", gp_enh.ao ? visibility : none, bb->tex, OVER, &onto, sizeof onto);
+}
+
+/* The scene with all of its lamps: holds back what is far brighter than white, and shades corners and gaps (enhance.metal, settle_fs) */
+static void settle_light(void)
+{
+    if (!view.material) return;
+    gp_res *bb = gp_res_at(D.backbuffer);
+    struct { float shade; uint32_t on; float pad[2]; } k = { 0.6f, (gp_enh.ao ? 1 : 0) | (bb->tex.pixelFormat == MTLPixelFormatRGBA16Float ? 2 : 0), { 0 } };
+    if (!k.on) return;
+    need_geometry(&world.c);
+    bind_extra(1, geometry); bind_extra(2, surface_color);
+    full_screen(@"settle_fs", gp_enh.ao ? visibility : geometry_level[3], bb->tex, OVER, &k, sizeof k);
 }
 
 /* the opaque part of the weapon and the arms is finished */
@@ -2556,7 +2582,7 @@ _Static_assert(sizeof(held_constants) == 48, "held_constants differs from the sh
 static void held_effects(void)
 {
     static id<MTLTexture> shade;
-    static const float mirror[4] = { 0, 1.1f, 1.6f, 2.1f }, light[4] = { 0, 0.5f, 0.75f, 1.0f };
+    static const float mirror[4] = { 0, 0.4f, 0.55f, 0.7f }, light[4] = { 0, 0.3f, 0.45f, 0.6f };
     if (!view.held || !view.material || !view.geometry || !(gp_enh.ao || gp_enh.ssr || gp_enh.gi)) return;
     gp_res *bb = gp_res_at(D.backbuffer);
     const camera c = world.c;
@@ -2611,13 +2637,14 @@ static void ambient_done(void)
 /* the opaque scene of the world is finished */
 static void opaque_done(void)
 {
-    if (view.opaque_done || !(gp_enh.ao || gp_enh.ssr || gp_enh.gi || gp_enh.soft || gp_enh.flash || gp_enh.temporal || view.glow) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
+    if (view.opaque_done || !(gp_enh.tonemap || gp_enh.hdr || gp_enh.ao || gp_enh.ssr || gp_enh.gi || gp_enh.soft || gp_enh.flash || gp_enh.temporal || view.glow) || !view.ambient || view.index != view.main || !on_backbuffer()) return;
     ambient_done();
     view.opaque_done = true;
     if (!world_update()) return;
     if (gp_enh.soft) need_geometry(&world.c);
     finish_smoke();
     light_of_gunfire();
+    settle_light();
     surface_effects();
     held_effects();
     apply_volumetric();
@@ -2692,8 +2719,8 @@ int gp_enh_draw_begin(void)
         view.scene = true;
         view.ambient++;
         view.geometry = false;
-        if (gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.smaa || gp_enh.soft || gp_enh.torch || gp_enh.flash || gp_enh.blur || gp_enh.temporal || gp_ac_ready()) vote_for();
-        if ((gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.flash) && view.index == view.main) take_material();
+        if (gp_enh.tonemap || gp_enh.hdr || gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.smaa || gp_enh.soft || gp_enh.torch || gp_enh.flash || gp_enh.blur || gp_enh.temporal || gp_ac_ready()) vote_for();
+        if ((gp_enh.tonemap || gp_enh.hdr || gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.flash) && view.index == view.main) take_material();
         /* gunfire comes without a warning */
         torch.casts = (gp_enh.pcss || gp_enh.flash || (gp_enh.torch && torch.seen && frame_number - torch.seen <= 1)) && view.index == view.main;
         return GP_ENH_PLAIN;

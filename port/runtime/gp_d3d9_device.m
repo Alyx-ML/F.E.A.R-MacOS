@@ -1,4 +1,5 @@
 /* IDirect3DDevice9 core: creation, frames, render targets, Clear, Present, state storage. */
+#import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include "gp_d3d9_device.h"
@@ -11,6 +12,7 @@
 #include "gp_gputime.h"
 #include <errno.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
@@ -169,13 +171,16 @@ gaddr gp_d3d9_create_device(gp_thread *t, gaddr d3d, uint32_t hwnd, uint32_t beh
 }
 
 /* --------------------------------------------------------------- frames */
+static double gp_waited;                                   /* seconds in which this frame waited for the GPU */
 void gp_d3d9_begin_frame(void)
 {
     if (D.recording) return;
     /* wait until the GPU finished the frame that last used this allocator */
     uint64_t done_needed = D.frame_serial >= FRAMES ? D.frame_serial - FRAMES + 1 : 0;
+    const double before = CACurrentMediaTime();
     if (done_needed && ![D.frame_event waitUntilSignaledValue:done_needed timeoutMS:10000])
         gp_fatal("GPU did not finish frame %llu within 10 s", (unsigned long long)done_needed);
+    gp_waited += CACurrentMediaTime() - before;
     id<MTL4CommandAllocator> a = D.alloc[D.frame_serial % FRAMES];
     [a reset];
     [D.cmd beginCommandBufferWithAllocator:a];
@@ -409,16 +414,44 @@ static void frame_stats(void)
     gp_d3d9_log_backbuffer_stats(D.frame_serial);
 }
 
+/* ---------------------------------------------------------------- even frames
+   A display with 120 pictures a second shows a frame after 8.3 or 16.7 ms. Frames that take 12 ms get now the one, now the other, and that
+   looks like a stutter although none is late. So as long as the work of a frame does not fit into one picture with some room to spare,
+   each one is shown for two. */
+static _Atomic double gpu_seconds;                         /* of the last frame, from Metal's feedback */
+static double frame_began;                                 /* the end of the last Present */
+static double even_duration(void)
+{
+    static double gpu, cpu, most;
+    static uint32_t n;
+    static bool two;
+    const double now = CACurrentMediaTime();
+    if (n++ % 240 == 0) most = D.layer ? (double)NSScreen.mainScreen.maximumFramesPerSecond : 0;
+    if (frame_began > 0) {
+        const double work = now - frame_began - gp_waited;
+        gpu += (fmin(atomic_load(&gpu_seconds), 0.05) - gpu) * 0.05;
+        cpu += (fmin(fmax(work, 0), 0.05) - cpu) * 0.05;
+    }
+    gp_waited = 0;
+    if (most < 100 || D.interval == 0x80000000u) return 0;
+    const double work = fmax(gpu, cpu) * most;                /* 1: just one picture */
+    two = two ? work > 0.75 : work > 0.92;
+    return two ? 2.0 / most - 0.0005 : 0;
+}
+
 static uint32_t Present_(gp_thread *t)
 {
     (void)t;
     gp_debug_trace_frame_end();
     gp_enh_frame_done();
+    extern void gp_ds_frame(void);
+    gp_ds_frame();                                         /* where the sounds are now */
     if (gp_debug_shot_wanted()) gp_debug_write_shot(gp_res_at(D.backbuffer)->tex);
     gp_d3d9_begin_frame();
     gp_d3d9_end_pass();
     gp_res *bb = gp_res_at(D.backbuffer);
     id<CAMetalDrawable> drawable = nil;
+    const double duration = even_duration();
     if (D.layer) {
         uint32_t cw, ch;
         gp_window_client_size(D.hwnd, &cw, &ch);
@@ -432,10 +465,12 @@ static uint32_t Present_(gp_thread *t)
     if (residency_dirty) { [gp_residency commit]; residency_dirty = false; }
     if (drawable) [D.queue waitForDrawable:drawable];
     id<MTL4CommandBuffer> list[1] = { D.cmd };
-    [D.queue commit:list count:1];
+    MTL4CommitOptions *options = [MTL4CommitOptions new];
+    [options addFeedbackHandler:^(id<MTL4CommitFeedback> f) { atomic_store(&gpu_seconds, f.GPUEndTime - f.GPUStartTime); }];
+    [D.queue commit:list count:1 options:options];
     D.frame_serial++;
     [D.queue signalEvent:D.frame_event value:D.frame_serial];
-    if (drawable) { [D.queue signalDrawable:drawable]; [drawable present]; }
+    if (drawable) { [D.queue signalDrawable:drawable]; if (duration > 0) [drawable presentAfterMinimumDuration:duration]; else [drawable present]; }
     D.recording = false;
     gp_enh_frame_start();
     if (!D.layer && D.interval != 0x80000000u) {
@@ -451,6 +486,7 @@ static uint32_t Present_(gp_thread *t)
     }
     frame_stats();
     gp_pump_events();
+    frame_began = CACurrentMediaTime();
     return D3D_OK;
 }
 

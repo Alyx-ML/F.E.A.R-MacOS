@@ -386,6 +386,7 @@ static void follow_highlight(gen *g, const ins *in, const char *a, const char *b
                            "    float pbr_m = dot(spec_map.sample(pbr_s, in.t0.xy).rgb, float3(0.3f, 0.59f, 0.11f));\n"
                            "    float2 pbr = sm_pbr(pn%d, px%d, px%d, (%s).x, nl%d, pbr_m, %s);\n"
                            "%s", half, half, light, b, half, g->key->pbr == 2 ? g->key->held ? "sm_bare(1.5f * pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "sm_bare(pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb)" : "0.0f", "");
+                if (g->key->held && g->key->pbr != 3) put(&g->b, "    pbr.x = min(0.5f * pbr.x, 0.9f);\n");      /* right before the eyes every lamp of the room would flash on it */
                 if (g->key->pbr != 3) put(&g->b, "    r%d.x *= pbr.y;\n", cosine);
                 if (g->key->pbr == 3)
                     put(&g->b, "    pbr = sm_skin(pbr, pn%d, px%d, px%d, (%s).x, nl%d, pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb, in.t0.xy, in.pos.w, skin_tint);\n"

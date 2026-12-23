@@ -510,7 +510,7 @@ struct Plane {
 static float3 glow_at(texture2d<float, access::read> light, uint2 p, uint2 gp);
 // The traced light as it reaches a surface that already has the light `direct`. It is to color the room, not to empty its shadows: where
 // little of it arrives it gives less still, and what a lamp shines on hardly gets brighter.
-constant float BOUNCE_TOE = 0.03f, BOUNCE_LIT = 1.5f, BOUNCE_COLOR = 1.55f;
+constant float BOUNCE_TOE = 0.06f, BOUNCE_LIT = 1.5f, BOUNCE_COLOR = 1.55f;
 static float3 bounced(float3 e, float strength, float3 direct)
 {
     e *= strength;
@@ -574,6 +574,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
             sum += s.rgb * w; n += w;
         }
         float3 e = n > 0.0f ? bounced(sum / n, k.light, c) : float3(0.0f);
+        if (k.on & ON_AO) e *= saturate(visibility.read(uint2(p)).x);      // corners stay dark: the bounced light does not get there either
         if (k.on & SHOW_GI) return float4(encode(e), dst.a);
         c += e * decode(albedo.read(uint2(p)).rgb);
     }
@@ -603,6 +604,33 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
     }
     c += air;
     return float4(encode(c), dst.a);
+}
+
+// ------------------------------------------------------------------------------------------------ the lit scene before the effects
+// The game adds up its lights without a limit, for a display that stopped at white. With more range than that, a wall next to a lamp, in the
+// beam of the flashlight or in the light of a shot would be many times as bright as white, without any drawing left on it.
+//   light   The scene divided by the color of the surface is the light on it. That is what is held back, so the surface keeps its drawing.
+//           Nothing that is only lit gets brighter than white; that is left to what shines itself.
+//   shade   The ambient occlusion has darkened the ambient light in full. In a corner a lamp is partly hidden as well, so some of it
+//           is for all light.
+struct ST { float shade; uint on; float2 pad; };                         // on: 1 ambient occlusion, 2 hold the light back
+fragment float4 settle_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> visibility [[texture(0)]], texture2d<uint, access::read> geo [[texture(1)]],
+                          texture2d<float, access::read> albedo [[texture(2)]], constant ST &k [[buffer(0)]])
+{
+    const uint2 p = uint2(in.pos.xy), g = geo.read(p).xy;
+    if (g.y == 0u) return dst;
+    float3 c = max(dst.rgb, 0.0f);
+    c = select(float3(0.0f), min(c, 32.0f), isfinite(c));
+    if (k.on & 2u) {
+        const float3 a = albedo.read(p).rgb;
+        const float own = max3(a.r, a.g, a.b), light = max3(c.r, c.g, c.b) / max(own, 0.2f);
+        if (light > 1.0f) { const float over = light - 1.0f; c *= (1.0f + 0.7f * over / (over + 0.7f)) / light; }
+        // the glass of a lamp is drawn as bright as its white texture, no more: it is not held back
+        const float m = max3(c.r, c.g, c.b), lit = 1.0f - smoothstep(0.75f, 0.9f, own) * (1.0f - smoothstep(1.05f, 1.25f, light));
+        if (m > 0.75f) c *= mix(1.0f, (0.75f + 0.2f * (1.0f - exp(-(m - 0.75f) / 0.2f))) / m, lit);
+    }
+    if ((k.on & 1u) && !geo_held(g)) c *= pow(mix(1.0f, saturate(visibility.read(p).x), k.shade), 1.0f / 2.2f);
+    return float4(c, dst.a);
 }
 
 // ------------------------------------------------------------------------------------------------ the weapon before the camera
@@ -706,7 +734,7 @@ fragment float4 held_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<f
                 const float2 in_view = 1.0f - smoothstep(0.7f, 1.0f, abs(at));
                 float seen = in_view.x * in_view.y;
                 if (seen > 0.0f) seen *= beside_weapon(geo, uv, k);
-                if (seen > 0.0f) e = mix(e, min(room.sample(lin, uv, level(mix(5.0f, 2.0f, sharp))).rgb, 2.0f), seen);
+                if (seen > 0.0f) e = mix(e, min(room.sample(lin, uv, level(mix(5.0f, 2.0f, sharp))).rgb, 0.9f), seen);
             }
             c = c * (1.0f - 0.5f * F) + e * F * open;
         }
@@ -727,7 +755,7 @@ fragment float4 flash_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
     float d = length(l), near = d / k.light.w, far = saturate(1.0f - (d * d) / (k.color.w * k.color.w));
     float facing = dot(geo_normal(g), l) / max(d, 1e-3f);
     if (far <= 0.0f || facing <= 0.0f) return dst;
-    float fall = 0.9f * far * far / (1.0f + near * near) * smoothstep(0.2f, 1.0f, near);
+    float fall = 0.3f * far * far / (1.0f + near * near) * smoothstep(0.2f, 1.0f, near);
     return float4(dst.rgb + color.read(p).rgb * k.color.rgb * (fall * facing * mask.read(p).x), dst.a);
 }
 
@@ -895,8 +923,9 @@ static float3 gt7(float3 rgb, float target, float target_i)     // GT7ToneMappin
     return min(mix(sk, sc, 0.6f), float3(target));
 }
 
-constant float GT7_GAIN = 1.4f, GT7_WHITE = 0.95f, GT7_CONTRAST = 1.15f, GT7_COLOR = 1.15f;
-constant float HDR_FROM = 0.35f, HDR_TO = 0.9f, HDR_COLOR = 0.35f;
+constant float GT7_GAIN = 1.2f, GT7_WHITE = 0.95f, GT7_CONTRAST = 1.2f, GT7_COLOR = 1.15f;
+// A lit wall stays below HDR_FROM (settle_fs), so the light of the flashlight or of a shot never makes it glow. HDR_MOST: times white
+constant float HDR_FROM = 0.88f, HDR_TO = 1.3f, HDR_COLOR = 0.35f, HDR_MOST = 3.0f;
 struct TM { uint gt7, hdr; float headroom, white; BP bloom; };           // white: see gt7(); bloom.scale 0: none
 // The scene (gamma encoded, lights added without a limit) to the displayable range: 0..1, or 0..headroom for HDR.
 // 1.0 stays the display's SDR white, on which the game draws its HUD afterwards.
@@ -918,7 +947,7 @@ fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t 
     const float3 Y = float3(0.2126f, 0.7152f, 0.0722f);
     const float peak = k.hdr != 0u ? k.headroom : 1.0f, m = max3(c.r, c.g, c.b), shine = peak > 1.01f ? smoothstep(HDR_FROM, HDR_TO, m) : 0.0f;
     float3 above = 0.0f;
-    if (shine > 0.0f) above = mix(float3(dot(c, Y)), c, 1.0f + HDR_COLOR * shine) * mix(1.0f, min(peak, 8.0f), shine);
+    if (shine > 0.0f) above = mix(float3(dot(c, Y)), c, 1.0f + HDR_COLOR * shine) * mix(1.0f, min(peak, HDR_MOST), shine);
     if (k.gt7 != 0u) {
         const float3x3 to2020 = float3x3(float3(0.6274040f, 0.0690970f, 0.0163916f), float3(0.3292820f, 0.9195400f, 0.0880132f),
                                          float3(0.0433136f, 0.0113612f, 0.8955950f));

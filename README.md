@@ -202,7 +202,8 @@ little video memory.
 
 ## 3D sound
 
-Every sound comes from its place around you, walls muffle what is behind them, and the echo is that of the room you are in: the
+Every sound that has a place in the level comes from there, also machines, fires and speech, which the original plays from straight
+ahead or only left and right. Music, menus and what you hold in your own hands have none and stay in stereo. Walls muffle what is behind them, and the echo is that of the room you are in: the
 port traces it against the shape of the level with Valve's Steam Audio. This stands in for the EAX hardware sound of the
 original, which no Mac has. **3D Sound** in the launcher is on by default:
 

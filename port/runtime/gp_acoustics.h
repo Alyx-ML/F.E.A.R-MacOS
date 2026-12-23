@@ -12,8 +12,8 @@ bool gp_ac_ready(void);                                       /* false: the mixe
 void gp_ac_headphones(bool on);                               /* a head's own hearing makes sense only there; else left and right */
 
 /* On the sound thread, once per block and voice. serial: another one for each start of the sound. direction: to the right, up, ahead, of any
-   length; meters. band: what is left of low, middle and high tones; echo: how much goes to the room. False: too many voices. */
-bool gp_ac_voice(int slot, uint32_t serial, const float mono[GP_AC_FRAMES], const float direction[3], float meters, const float band[3], float echo);
+   length; meters. blend: 1 all from there, 0 all around. band: what is left of low, middle and high tones; echo: how much goes to the room. False: too many voices. */
+bool gp_ac_voice(int slot, uint32_t serial, const float mono[GP_AC_FRAMES], const float direction[3], float meters, float blend, const float band[3], float echo);
 /* ends the block and adds everything to stereo (left, right, ...). front, top: of the listener, in the game's axes */
 void gp_ac_finish(float *stereo, const float front[3], const float top[3], float room);
 

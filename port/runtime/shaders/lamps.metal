@@ -12,7 +12,8 @@ struct LM {
     uint2 size, half_size;
     int4 rect, rect_was;            // the pixels of this frame's mask and of the last one
     uint valid, count;              // valid: there is a last frame (lamp_accum: a bit for each lamp)
-    float dark; uint on;            // what a shadow leaves of a fill lamp; 1: with ambient occlusion
+    float pad; uint on;             // 1: with ambient occlusion
+    float4 dark[2];                 // what a shadow leaves of each fill lamp
 };
 // Where the surface at pixel p was in the last frame, from 0 to 1; x < 0: it was not to be seen. moved: by how many pixels
 static float2 lamps_before(uint2 p, float z, texture2d<uint, access::read> was, constant LM &k, thread float &moved)
@@ -160,7 +161,7 @@ kernel void lamp_apply(texture2d_array<float, access::read> lit [[texture(0)]], 
     for (uint s = 0; s < k.count; s++) {
         float c = 0.0f;
         for (int i = 0; i < 4; i++) c += lit.read(at[i], s).x * w[i];
-        all[s >> 2][s & 3u] = n > 0.0f ? mix(k.dark, 1.0f, saturate(c / n)) : 1.0f;
+        all[s >> 2][s & 3u] = n > 0.0f ? mix(k.dark[s >> 2][s & 3u], 1.0f, saturate(c / n)) : 1.0f;
     }
     out.write(all[0] * open, p, 0u);
     out.write(all[1] * open, p, 1u);

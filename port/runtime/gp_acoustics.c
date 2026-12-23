@@ -15,7 +15,7 @@
 #include <unistd.h>
 #include "../third_party/SteamAudio/include/phonon.h"
 
-enum { RATE = 48000, FRAMES = GP_AC_FRAMES, VOICES = 96, RAYS = 2048, ORDER = 1, CHANNELS = (ORDER + 1) * (ORDER + 1) };
+enum { RATE = 48000, FRAMES = GP_AC_FRAMES, VOICES = 96, RAYS = 1024, ORDER = 1, CHANNELS = (ORDER + 1) * (ORDER + 1) };
 static const float LONGEST = 2.0f;                            /* seconds of echo */
 
 #define FUNCTIONS(F) F(ContextCreate) F(HRTFCreate) F(BinauralEffectCreate) F(BinauralEffectReset) F(BinauralEffectApply) F(BinauralEffectGetTail) \
@@ -91,7 +91,7 @@ static void trace(void)
     static uint64_t level;
     static double from[3];
     static bool traced;
-    static uint32_t triangles;
+    static uint32_t triangles, traced_with;
     pthread_mutex_lock(&level_lock);
     part *p = waiting; waiting = NULL;
     double at[3]; memcpy(at, camera, sizeof at);
@@ -105,7 +105,7 @@ static void trace(void)
         IPLSceneSettings s = { .type = IPL_SCENETYPE_DEFAULT };
         if (ipl.SceneCreate(context, &s, &scene) != IPL_STATUS_SUCCESS) gp_fatal("Steam Audio: no scene");
         ipl.SimulatorSetScene(simulator, scene);
-        level = newest; traced = false; triangles = 0;
+        level = newest; traced = false; triangles = traced_with = 0;
         pthread_mutex_lock(&echo_lock); echo_known = false; pthread_mutex_unlock(&echo_lock);
     }
     while (p) {
@@ -123,12 +123,14 @@ static void trace(void)
     }
     if (more) { ipl.SceneCommit(scene); ipl.SimulatorCommit(simulator); }
     const double d[3] = { at[0] - from[0], at[1] - from[1], at[2] - from[2] };
-    if (!scene || !known || (traced && !more && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 30 * 30)) return;
-    memcpy(from, at, sizeof from); traced = true;
+    /* Each trace throws other rays, and its echo sounds a little different. One for every step is heard as a warble, and keeps the processor
+       busy: a new one comes after a meter and a half, or when much more of the level is known. */
+    if (!scene || !known || (traced && triangles < traced_with + traced_with / 20 + 500 && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 150 * 150)) return;
+    memcpy(from, at, sizeof from); traced = true; traced_with = triangles;
     const IPLCoordinateSpace3 here = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { (float)at[0] * 0.01f, (float)at[1] * 0.01f, (float)at[2] * -0.01f } };
     IPLSimulationInputs in = { .flags = IPL_SIMULATIONFLAGS_REFLECTIONS, .source = here, .reverbScale = { 1, 1, 1 } };
     ipl.SourceSetInputs(listener_source, IPL_SIMULATIONFLAGS_REFLECTIONS, &in);
-    IPLSimulationSharedInputs shared = { .listener = here, .numRays = RAYS, .numBounces = 96, .duration = LONGEST, .order = ORDER, .irradianceMinDistance = 1 };
+    IPLSimulationSharedInputs shared = { .listener = here, .numRays = RAYS, .numBounces = 32, .duration = LONGEST, .order = ORDER, .irradianceMinDistance = 1 };
     ipl.SimulatorSetSharedInputs(simulator, IPL_SIMULATIONFLAGS_REFLECTIONS, &shared);
     const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     ipl.SimulatorRunReflections(simulator);
@@ -172,7 +174,7 @@ static bool make(void)
     IPLReflectionEffectSettings r = { IPL_REFLECTIONEFFECTTYPE_CONVOLUTION, (IPLint32)(LONGEST * RATE), CHANNELS };
     IPLAmbisonicsDecodeEffectSettings e = { { IPL_SPEAKERLAYOUTTYPE_STEREO, 0, NULL }, hrtf, ORDER };
     IPLSimulationSettings s = { .flags = IPL_SIMULATIONFLAGS_REFLECTIONS, .sceneType = IPL_SCENETYPE_DEFAULT, .reflectionType = IPL_REFLECTIONEFFECTTYPE_CONVOLUTION,
-                                .maxNumRays = RAYS, .numDiffuseSamples = 32, .maxDuration = LONGEST, .maxOrder = ORDER, .maxNumSources = 1, .numThreads = 2, .samplingRate = RATE, .frameSize = FRAMES };
+                                .maxNumRays = RAYS, .numDiffuseSamples = 32, .maxDuration = LONGEST, .maxOrder = ORDER, .maxNumSources = 1, .numThreads = 1, .samplingRate = RATE, .frameSize = FRAMES };
     IPLSourceSettings o = { IPL_SIMULATIONFLAGS_REFLECTIONS };
     if (ipl.ReflectionEffectCreate(context, &a, &r, &echo_effect) || ipl.AmbisonicsDecodeEffectCreate(context, &a, &e, &decode)
         || ipl.SimulatorCreate(context, &s, &simulator) || ipl.SourceCreate(simulator, &o, &listener_source)) return false;
@@ -210,7 +212,7 @@ void gp_ac_headphones(bool on) { atomic_store(&headphones, on); }
 static float left[FRAMES], right[FRAMES], to_room[FRAMES];
 static void add(float *to, const float *from, float gain) { for (int i = 0; i < FRAMES; i++) to[i] += from[i] * gain; }
 
-bool gp_ac_voice(int slot, uint32_t serial, const float mono[FRAMES], const float direction[3], float meters, const float band[3], float echo)
+bool gp_ac_voice(int slot, uint32_t serial, const float mono[FRAMES], const float direction[3], float meters, float blend, const float band[3], float echo)
 {
     voice *v = NULL;
     for (int i = 0; i < VOICES && !v; i++) if (voices[i].used && voices[i].slot == slot && voices[i].serial == serial) v = &voices[i];
@@ -231,7 +233,7 @@ bool gp_ac_voice(int slot, uint32_t serial, const float mono[FRAMES], const floa
     ipl.AirAbsorptionCalculate(context, (IPLVector3){ 0, 0, -meters }, (IPLVector3){ 0, 0, 0 }, &air, p.airAbsorption);
     ipl.DirectEffectApply(v->direct, &p, &bi, &bm);
     const float l = sqrtf(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
-    const float near = fminf(fmaxf((meters - 0.1f) / 0.6f, 0), 1);          /* the player's own weapon and steps are not beside the head */
+    const float near = blend * fminf(fmaxf((meters - 0.1f) / 0.6f, 0), 1);          /* the player's own weapon and steps are not beside the head */
     if (atomic_load(&headphones)) {
         IPLBinauralEffectParams b = { .direction = l > 1e-6f ? (IPLVector3){ direction[0] / l, direction[1] / l, -direction[2] / l } : (IPLVector3){ 0, 0, -1 },
                                       .interpolation = IPL_HRTFINTERPOLATION_BILINEAR, .spatialBlend = near, .hrtf = hrtf };
@@ -270,7 +272,7 @@ void gp_ac_finish(float *stereo, const float front[3], const float top[3], float
         IPLAmbisonicsDecodeEffectParams d = { ORDER, hrtf, head, atomic_load(&headphones) ? IPL_TRUE : IPL_FALSE };
         ipl.AmbisonicsDecodeEffectApply(decode, &d, &bf, &bo);
         /* the library's echo of a sound in one's own place is louder than the sound, the more so on loudspeakers */
-        const float level = room * (atomic_load(&headphones) ? 0.14f : 0.08f);
+        const float level = room * (atomic_load(&headphones) ? 0.09f : 0.06f);
         add(left, ears[0], level); add(right, ears[1], level);
     }
     for (int i = 0; i < FRAMES; i++) { stereo[2 * i] += left[i]; stereo[2 * i + 1] += right[i]; }
