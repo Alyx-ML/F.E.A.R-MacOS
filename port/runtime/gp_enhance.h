@@ -43,6 +43,7 @@ typedef struct {
 #define GP_TEMPORAL_KEY "TemporalMetalFX"     /* 0: when the scene is drawn smaller, 1: always, 2: never */
 #define GP_PBR_KEY "PhysicallyBasedLight"
 #define GP_TEXTURES_KEY "SharperTextures"
+#define GP_SOUND_KEY "Sound3D"               /* gp_dsound.m: 0 automatic, 1 headphones, 2 loudspeakers, 3 off */
 #define GP_BLUR_KEY "MotionBlur"             /* gp_enh_options.blur */
 extern gp_enh_options gp_enh;         /* the options of the current frame */
 
@@ -56,12 +57,20 @@ void gp_enh_override(const char *name, int value);    /* developer override (hea
 
 #ifdef __OBJC__
 /* renderer hooks */
+/* part of a level or an object is drawn from these triangles; the sound has its echo from the level's (gp_acoustics.h) */
+void gp_enh_level(const void *vertices, uint32_t stride, uint32_t nvertices, const uint16_t *indices, uint32_t count, int32_t base);
 enum { GP_ENH_PLAIN, GP_ENH_CASTER, GP_ENH_MASKED, GP_ENH_LIT, GP_ENH_SKIP };
 /* before a draw. PLAIN: draw as usual. CASTER: a shadow volume that becomes a shadow map caster: hand the draw to
    gp_enh_caster instead of encoding it. MASKED: a shadowed light: multiply by gp_enh_mask() instead of the stencil test.
    LIT: a light without shadows, whose stencil test and destination alpha say nothing. SKIP: nothing to draw. */
 int gp_enh_draw_begin(void);
 id<MTLTexture> gp_enh_mask(void);
+/* The surface about to be drawn gets light from the game's fill lamps, and these have shadows: the first pixel shader constant with their
+   colors, and the mask of each in gp_enh_lamp_masks(); more than 7: none. Negative: draw it as it is. */
+int gp_enh_fill_lamps(uint32_t channel[4]);
+id<MTLTexture> gp_enh_lamp_masks(void);
+/* the normal map of the opaque surface about to be drawn, or nil; view: sm_ps_misc.view */
+id<MTLTexture> gp_enh_bumps(bool model, float view[4]);
 /* the distance in front of the scene over which the translucent surface about to be drawn fades out; 0: it does not. The scene's
    depth is then in gp_enh_geometry(). */
 float gp_enh_soft(void);
@@ -83,6 +92,8 @@ typedef struct {
     float bias, slope;                /* depth bias; only for gp_enh_mover() */
     /* only for surfaces with holes (alpha test): what their pixel shader reads */
     uint16_t samplers; uint64_t ps_constants, ps_misc, ps_ints; MTLResourceID texture[16], sampler[16];
+    /* set by gp_enh_torch_caster(): which object-to-clip matrix it has; the player holds it */
+    int vote; bool held;
 } gp_enh_draw;
 void gp_enh_caster(const gp_enh_draw *d);
 /* true when the surface about to be drawn also throws a shadow in the light of the flashlight: hand it to gp_enh_torch_caster() */

@@ -30,6 +30,10 @@ typedef struct {
     uint8_t material;                 /* pixel: also writes the material to color 1; 1: none (zero), 2: the specular map (texture(17)) and its gloss */
     bool held;                        /* pixel: the player holds it: with material alpha 1 in color 2, else 0; with pbr 2 more of it is bare metal */
     bool material_color;              /* pixel, with material: the diffuse map (texture(18)) to color 2, else zero */
+    uint8_t bump;                     /* pixel, with material: the normal of the normal map (texture(21)) in view space, octahedral, to color 3, else zero;
+                                         2: a model, whose normal maps have the other axis upside down */
+    uint8_t lamps;                    /* pixel: the constants of the game's three fill lamps from register lamps - 1 on are multiplied by the lamps' masks
+                                         in texture(22); which mask is whose is in sm_ps_misc.lamp */
     uint8_t soft;                     /* pixel: fades out in front of the scene behind it, whose depth is in texture(19) (gp_enhance.m, geometry);
                                          1: the alpha, 2: the color */
     bool lit;                         /* pixel, with soft: smoke takes the light of the place it is in from texture(20) (gp_enhance.m, smoke) */
@@ -55,8 +59,10 @@ typedef struct {
     float fog_color[4];
     float lod_bias[16];
     float bumpenv[8][4];              /* ps_1_x texbem matrices (00 01 10 11) */
+    float view[4];                    /* sm_key.bump: pixel -> view space at depth 1: x * [0] - [1], [2] - y * [3] */
+    uint32_t lamp[4];                 /* sm_key.lamps: the mask of each fill lamp, 0 to 7; more: it has none */
 } sm_ps_misc;
-_Static_assert(offsetof(sm_ps_misc, fog_color) == 32 && offsetof(sm_ps_misc, lod_bias) == 48 && offsetof(sm_ps_misc, bumpenv) == 112 && sizeof(sm_ps_misc) == 240,
+_Static_assert(offsetof(sm_ps_misc, fog_color) == 32 && offsetof(sm_ps_misc, lod_bias) == 48 && offsetof(sm_ps_misc, bumpenv) == 112 && sizeof(sm_ps_misc) == 272,
                "sm_ps_misc differs from the shader's struct");
 
 /* usage/index of each vertex shader input register (from dcl), filled by sm_translate */

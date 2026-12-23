@@ -20,6 +20,8 @@
 // - Contact occlusion: the occluders nearer than CT_NEAR x the sampling radius also set a second bitmask. The output
 //   is v x vn^cpow (v: the visibility of all occluders, vn: the visibility of the near occluders only).
 //   If cpow is 0, the output is v, as in the reference.
+// - F.E.A.R.: the normal of the pixel gets some of the detail of the surface's normal map (texture 10 of ct_pre, octahedral, view
+//   space with z away from the camera, 0: none). The occluders keep the normal from the depth.
 #include <metal_stdlib>
 using namespace metal;
 // the occluder samples per pixel (8: low, 12: medium, 16: high)
@@ -73,7 +75,7 @@ static float3 ct_dec(uint pd) {
 // the prepass: the view normal (nt) and the packed data with its mips (pm): the linear depth with the packed normal
 // in its low bits, 0 at the sky
 kernel void ct_pre(depth2d<float, access::read> dt [[texture(0)]], texture2d<float, access::write> nt [[texture(1)]],
-  array<texture2d<uint, access::write>, 8> pm [[texture(2)]], constant CTC &k [[buffer(0)]],
+  array<texture2d<uint, access::write>, 8> pm [[texture(2)]], texture2d<float, access::read> bump [[texture(10)]], constant CTC &k [[buffer(0)]],
   uint2 p [[thread_position_in_grid]]) {
   uint2 res = uint2(dt.get_width(), dt.get_height());
   if (p.x >= res.x || p.y >= res.y) return;
@@ -101,6 +103,14 @@ kernel void ct_pre(depth2d<float, access::read> dt [[texture(0)]], texture2d<flo
     uint s = ct_hash(ct_seed(p) + k.seed);
     float2 d = float2(float(s & 0xFFFFu), float(s >> 16u)) * (1.0 / 65535.0);
     pd = (as_type<uint>(lin) & ~1023u) | (ct_enc(n, d) & 1023u);
+  }
+  float2 be = bump.read(p).xy;
+  if (pd != 0u && any(be != 0.0)) {
+    float3 bn = float3(be, 1.0 - abs(be.x) - abs(be.y));
+    float bt = saturate(-bn.z);
+    bn.xy += select(float2(bt), float2(-bt), bn.xy >= 0.0);
+    bn = normalize(bn);
+    n = normalize(mix(n, float3(bn.xy, -bn.z), 0.6));
   }
   nt.write(float4(n, 0.0), p);
   pm[0].write(uint4(pd), p);

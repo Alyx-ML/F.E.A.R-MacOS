@@ -248,7 +248,7 @@ static void current_resolution(int *w, int *h)
 
 /* ------------------------------------------------------------ window */
 #define WIN_W 880.0
-#define WIN_H 752.0
+#define WIN_H 780.0
 #define PANEL_W 380.0
 #define PAD 22.0
 #define TEXT_W (PANEL_W - 2 * PAD)
@@ -344,7 +344,7 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, FAILED, READY 
 @property (strong) NSStackView *content;
 @property (strong) LauncherBar *bar;
 @property (strong) NSTextField *status;
-@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *temporal, *blur, *pbr, *textures, *models;
+@property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *temporal, *blur, *pbr, *textures, *models, *sound;
 @property (copy) NSString *game, *problem, *details;
 @property (strong) NSTask *task;
 @property (strong) id<NSObject> awake;
@@ -515,6 +515,11 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         self.textures.toolTip = @"Redraws the game's textures at twice their size with neural networks on your Mac. This happens while you play: the first time you visit a place, its textures get sharper within a minute or two, and then more detailed one by one, beginning with what fills most of the screen. The results are kept. Needs more memory.";
         [self.textures addItemsWithTitles:@[@"On", @"Off"]];
         [self.textures selectItemAtIndex:[NSUserDefaults.standardUserDefaults boolForKey:@GP_TEXTURES_KEY] ? 0 : 1];
+        self.sound = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+        self.sound.accessibilityLabel = @"3D Sound";
+        self.sound.toolTip = @"Places every sound around you, muffles it behind walls, and works out the echo of the room you are in from the shape of the level (Steam Audio). Automatic asks your Mac whether you wear headphones. Off is the plain stereo of the original game.";
+        [self.sound addItemsWithTitles:@[@"Automatic", @"Headphones", @"Speakers", @"Off"]];
+        [self.sound selectItemAtIndex:MAX(0, MIN(3, [NSUserDefaults.standardUserDefaults integerForKey:@GP_SOUND_KEY]))];
         char models[PATH_MAX];
         self.models = nil;
         if (gp_files_models(cache_dir().fileSystemRepresentation, models, sizeof models)) {        /* made with port/blender */
@@ -537,6 +542,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         if (self.models) [body addObject:[self row:@[text(@"Weapon and Hands", 13, NSFontWeightRegular, C_TEXT), self.models]]];
         [body addObject:[self row:@[text(@"MetalFX Temporal", 13, NSFontWeightRegular, C_TEXT), self.temporal]]];
         [body addObject:[self row:@[text(@"Motion Blur", 13, NSFontWeightRegular, C_TEXT), self.blur]]];
+        [body addObject:[self row:@[text(@"3D Sound", 13, NSFontWeightRegular, C_TEXT), self.sound]]];
         [body addObject:play];
         if (self.untested) [body addObject:text(@"This version of F.E.A.R. hasn't been tested with this app. If something doesn't work, please report it on GitHub.", 12, NSFontWeightRegular, C_WARN)];
         [body addObject:text(@"More graphics options are in the game: Options > Performance > Advanced video card options > Mac. Connect a controller before you press Play.", 12, NSFontWeightRegular, C_HINT)];
@@ -899,6 +905,7 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
     [NSUserDefaults.standardUserDefaults setBool:self.pbr.indexOfSelectedItem == 0 forKey:@GP_PBR_KEY];
     [NSUserDefaults.standardUserDefaults setBool:self.textures.indexOfSelectedItem == 0 forKey:@GP_TEXTURES_KEY];
     [NSUserDefaults.standardUserDefaults setInteger:self.blur.indexOfSelectedItem forKey:@GP_BLUR_KEY];
+    [NSUserDefaults.standardUserDefaults setInteger:self.sound.indexOfSelectedItem forKey:@GP_SOUND_KEY];
     if (self.models) [NSUserDefaults.standardUserDefaults setBool:self.models.indexOfSelectedItem == 1 forKey:@GP_MODELS_KEY];
     self.play = YES;
     [self wake];

@@ -233,6 +233,7 @@ static void reg_name(gen *g, const opnd *o, char *out, size_t cap)
         if (o->rel) snprintf(out, cap, "c[clamp(a0.%c + %u, 0, %u)]", comp_ch[o->rel_comp], n, p->pixel ? 223 : 255);
         else if (n < 256 && g->cdef[n]) snprintf(out, cap, "cd%u", n);
         else if (p->pixel && p->major == 1) snprintf(out, cap, "clamp(c[%u], -1.0f, 1.0f)", n);   /* ps_1_x constant range */
+        else if (p->pixel && g->key->lamps && n + 1 >= g->key->lamps && n + 1 < g->key->lamps + 3u) snprintf(out, cap, "(c[%u] * lamp_k[%u])", n, n + 1 - g->key->lamps);
         else snprintf(out, cap, "c[%u]", n);
         return;
     }
@@ -556,9 +557,9 @@ static const char *prelude =
     "using namespace metal;\n"
     "struct sm_vs_misc { float4 pos_fixup; float4 clip[6]; };\n"
     "struct sm_ps_misc { float alpha_ref; uint alpha_func; uint fog_mode; float fog_start, fog_end, fog_density, spec_power, soft;"
-    " float4 fog_color; float lod_bias[16]; float4 bumpenv[8]; };\n"
+    " float4 fog_color; float lod_bias[16]; float4 bumpenv[8]; float4 view; uint4 lamp; };\n"
     "struct sm_ints { int4 i[16]; uint b[16]; };\n"
-    "static_assert(sizeof(sm_ps_misc) == 240, \"differs from the struct of gp_sm.h\");\n"
+    "static_assert(sizeof(sm_ps_misc) == 272, \"differs from the struct of gp_sm.h\");\n"
     "static inline float sm_log(float x) { float a = abs(x); return a == 0.0f ? -3.402823466e38f : log2(a); }\n"
     "static inline float4 sm_expp(float x) { float f = floor(x); return float4(exp2(f), x - f, exp2(x), 1.0f); }\n"
     "static inline float4 sm_logp(float x) { float a = abs(x); if (a == 0.0f) return float4(-3.402823466e38f, 1.0f, -3.402823466e38f, 1.0f);"
@@ -674,14 +675,16 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         bool depth = false;
         for (int i = 0; i < p.n; i++) if (p.ins[i].has_dst && p.ins[i].dst.type == R_DEPTHOUT) depth = true;
         info->writes_depth = depth;
-        const bool material = key->material && !(outs & 6);
-        if (material) put(b, " float4 c1 [[color(1)]]; float4 c2 [[color(2)]];");
+        const bool material = key->material && !(outs & 14);
+        if (material) put(b, " float4 c1 [[color(1)]]; float4 c2 [[color(2)]]; float4 c3 [[color(3)]];");
         if (depth) put(b, " float depth [[depth(any)]];");
         put(b, " };\n");
         put(b, "fragment pout gp_main(sm_varyings in [[stage_in]], constant float4 *c [[buffer(0)]], constant sm_ps_misc *m [[buffer(1)]],"
                " constant sm_ints *ints [[buffer(2)]]%s", key->shadow_mask ? ", texture2d<float, access::read> shadow [[texture(16)]]" : "");
         if ((material && key->material == 2) || key->pbr) put(b, ", texture2d<float> spec_map [[texture(17)]]");
         if ((material && key->material_color) || key->pbr >= 2) put(b, ", texture2d<float> color_map [[texture(18)]]");
+        if (material && key->bump) put(b, ", texture2d<float> bump_map [[texture(21)]]");
+        if (key->lamps) put(b, ", texture2d_array<float, access::read> lamps [[texture(22)]]");
         if (key->soft) put(b, ", texture2d<uint, access::read> geo [[texture(19)]]");
         if (key->soft && key->lit) put(b, ", texture3d<float> smoke_light [[texture(20)]]");
         for (int s = 0; s < 16; s++) {
@@ -692,6 +695,9 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
             put(b, ", %s tex%d [[texture(%d)]], sampler %s%d [[sampler(%d)]]", tt, s, s, ty == SM_TEX_SHADOW2D ? "smpc" : "smp", s, s);
         }
         put(b, ") {\n    pout o;\n");
+        if (key->lamps)
+            put(b, "    const float4 lamp_a[2] = { lamps.read(uint2(in.pos.xy), 0), lamps.read(uint2(in.pos.xy), 1) };\n"
+                   "    float lamp_k[3]; for (int i = 0; i < 3; i++) lamp_k[i] = m->lamp[i] < 8u ? lamp_a[m->lamp[i] >> 2][m->lamp[i] & 3u] : 1.0f;\n");
         for (int k = 0; k < 4; k++) if (outs & (1u << k)) put(b, "    float4 oC%d = float4(0.0f);\n", k);
         if (depth) put(b, "    float odepth = in.pos.z;\n");
         if (p.major == 1) {
@@ -806,9 +812,22 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                    "    float3 shade = 0.45f + 1.15f * (1.0f - exp(-1.3f * mix(float3(lamp_y), lamp, 0.6f)));\n"
                    "    oC0.xyz *= mix(shade, max(shade, 1.0f), smoothstep(0.25f, 0.6f, top - low));\n");   /* fire gives its own light */
         for (int k = 0; k < 4; k++) if (info->color_outputs & (1u << k)) put(b, "    o.c%d = oC%d;\n", k, k);
-        const bool material = key->material && !(info->color_outputs & 6);
+        const bool material = key->material && !(info->color_outputs & 14);
         if (material) put(b, "    constexpr sampler spec_s(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(16));\n"
                              "    o.c2 = float4(%s, %s);\n", key->material_color ? "color_map.sample(spec_s, in.t0.xy).rgb" : "float3(0.0f)", key->held ? "1.0f" : "0.0f");
+        if (material && !key->bump) put(b, "    o.c3 = float4(0.0f);\n");
+        /* the axes of the normal map from how the place and the texture coordinates change on the screen (Schueler 2006) */
+        if (material && key->bump)
+            put(b, "    {\n        float3 bp = float3(in.pos.x * m->view.x - m->view.y, m->view.z - in.pos.y * m->view.w, 1.0f) / in.pos.w;\n"
+                   "        float3 dx = dfdx(bp), dy = dfdy(bp), bn = cross(dx, dy); float2 ux = dfdx(in.t0.xy), uy = dfdy(in.t0.xy);\n"
+                   "        float det = ux.x * uy.y - ux.y * uy.x;\n        o.c3 = float4(0.0f);\n"
+                   "        if (abs(det) > 1e-14f && dot(bn, bn) > 0.0f) {\n"
+                   "            bn = normalize(bn); if (dot(bn, bp) > 0.0f) bn = -bn;\n"
+                   "            float3 bt = normalize((dx * uy.y - dy * ux.y) * sign(det)), bb = normalize((dy * ux.x - dx * uy.x) * %ssign(det));\n"
+                   "            float3 bm = bump_map.sample(spec_s, in.t0.xy).xyz - 0.5f; bm *= rsqrt(max(dot(bm, bm), 1e-6f));\n"
+                   "            float3 v = bt * bm.x + bb * bm.y + bn * max(bm.z, 0.1f); v /= abs(v.x) + abs(v.y) + abs(v.z);\n"
+                   "            o.c3.xy = v.z >= 0.0f ? v.xy : (1.0f - abs(v.yx)) * select(float2(-1.0f), float2(1.0f), v.xy >= 0.0f);\n"
+                   "        }\n    }\n", key->bump == 2 ? "-" : "");
         if (material && key->material == 1) put(b, "    o.c1 = float4(0.0f);\n");
         if (material && key->material == 2)                        /* the game's lit shaders read all maps of a material at t0 */
             put(b, "    float4 spec = spec_map.sample(spec_s, in.t0.xy);\n%s"

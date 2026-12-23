@@ -76,9 +76,9 @@ your player profile.
 | Option | Values | Default | What it does |
 |---|---|---|---|
 | Anti-Aliasing (SMAA) | Off, SMAA 1x, SMAA 2x | SMAA 2x | Smooths jagged edges. SMAA 2x also combines two frames, which calms fine lines that flicker. |
-| Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Medium | Darkens corners, creases and the places where objects touch. |
+| Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Medium | Keeps bounced light out of corners, creases and the places where objects touch, down to the relief of a surface. Direct light stays clean, and colored surfaces tint their own corners. |
 | Bloom (Dual Kawase) | Off, Low, Medium, Maximum | Low | Bright lights glow softly. |
-| Contact-Hardening Shadows (PCSS) | Off, Low, Medium, Maximum | Medium | Shadows are sharp at the point of contact and soften with distance. Off uses the original stencil shadows. |
+| Contact-Hardening Shadows (PCSS) | Off, Low, Medium, Maximum | Medium | Shadows are sharp at the point of contact and soften with distance, more so under large lamps. The game's fill lamps, which have no shadows in the original, get them too. Off uses the original stencil shadows. |
 | HDR Display Output (EDR) | Off, On | On | Lamps, bright sky, sparks and highlights rise above normal white, with their color and detail, on Apple XDR and other HDR displays. Shadows and midtones stay as they are. |
 | HDR Paper White | Automatic, 80 to 500 nits | Automatic | Brightness of the white of menus and normal surfaces. |
 | HDR Peak Brightness | Automatic, 400 to 4000 nits | Automatic | The brightest light the picture uses. |
@@ -187,7 +187,23 @@ little video memory.
   `~/Library/Application Support/FEAR/gamepad.cfg` and start the game again.
 - Full screen or a window. The picture keeps its shape, with black bars when the screen has a different one.
 
+## 3D sound
+
+Every sound comes from its place around you, walls muffle what is behind them, and the echo is that of the room you are in: the
+port traces it against the shape of the level with Valve's Steam Audio. This stands in for the EAX hardware sound of the
+original, which no Mac has. **3D Sound** in the launcher is on by default:
+
+- *Automatic* asks your Mac whether you wear headphones. Wireless devices count as headphones.
+- *Headphones* places sounds all around you, also behind and above.
+- *Speakers* places them between left and right.
+- *Off* is the plain stereo of the original game.
+
+The game's own switches for EAX and hardware sound in Options > Audio have no effect while 3D Sound is on.
+
 ## Known problems
+
+- The echo knows the parts of a level that you have seen, so a new area needs a moment to get its own. All walls count as the same
+  material, and doors that move do not count.
 
 - The aim assist has not been played with yet, only checked against the game's code and data.
 - Separate button for Activate (doors, items) is not mapped on the controller.
@@ -218,6 +234,6 @@ This builds the SR recompiler, `llasm`, the runtime and the bundled converter to
 
 The static recompiler is SR/SRW by Roman Pauer (MIT), kept in `port/third_party/SR` with the changes this port needed.
 Controller support is based on EchoPatch by Wemino (github.com/Wemino/EchoPatch, GPL-3.0): the byte signatures used to find the game's input functions, and the default button layout, come from it. Ambient occlusion is CORTAO, which builds on Intel's XeGTAO (both MIT). The PCSS shadows are ported from vwa-code by Andrey Proskurin and
-UnityPCSS by TheMasonX (both MIT). The contact shadows are ported from Bend Studio's Screen Space Shadows (Apache-2.0, Copyright 2023 Sony Interactive Entertainment). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The bounce light that stays uses the light probes of Dynamic Diffuse Global Illumination, which Majercik, Guertin, Nowrouzezahrai and McGuire published in 2019. The finer relief of Realistic Materials is made by the normal map model of PBRify_Remix by Kim2091, and Sharper Textures by its upscalers 4x-PBRify_RPLKSRd_V3 and 4x-PBRify_UpscalerV4 (all CC0). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
+UnityPCSS by TheMasonX (both MIT). The contact shadows are ported from Bend Studio's Screen Space Shadows (Apache-2.0, Copyright 2023 Sony Interactive Entertainment). The tone mapping is Polyphony Digital's GT7 tone mapping (MIT). The anti-aliasing is SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez (MIT). The indirect light uses the visibility bitmask that Therrien, Levesque and Gilet published in 2023; its handling of bright samples and of the edges of the screen follows the SSIL shader of the Godot Engine, which derives from Intel's ASSAO (both MIT). The bounce light that stays uses the light probes of Dynamic Diffuse Global Illumination, which Majercik, Guertin, Nowrouzezahrai and McGuire published in 2019. The finer relief of Realistic Materials is made by the normal map model of PBRify_Remix by Kim2091, and Sharper Textures by its upscalers 4x-PBRify_RPLKSRd_V3 and 4x-PBRify_UpscalerV4 (all CC0). The bloom uses the dual Kawase filter that Marius Bjørge presented at SIGGRAPH 2015. The 3D sound is Steam Audio by Valve (Apache-2.0). The app bundles LLVM/LLD, zstd, z3, CPython, SDL3,
 capstone and pefile; their licences are in the app under `Contents/Resources/licenses`. See `LICENSE.md`.
 "F.E.A.R." is a trademark of its owners; this project is not affiliated with them.

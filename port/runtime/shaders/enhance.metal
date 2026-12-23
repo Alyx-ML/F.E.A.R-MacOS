@@ -43,6 +43,15 @@ static float3 geo_normal(uint2 g)
     n.xy += select(float2(t), float2(-t), n.xy >= 0.0f);
     return normalize(n);
 }
+// The normal with the detail of the surface's normal map (gp_sm.c, sm_key.bump), as far as `most` goes; 0 in the texture: it has none
+static float3 geo_bumped(float2 e, float3 flat_n, float most)
+{
+    if (all(e == 0.0f)) return flat_n;
+    float3 n = float3(e, 1.0f - abs(e.x) - abs(e.y));
+    float t = saturate(-n.z);
+    n.xy += select(float2(t), float2(-t), n.xy >= 0.0f);
+    return normalize(mix(flat_n, normalize(n), most));
+}
 // Direct3D 9 puts the pixel centre at the integer position
 template <typename K> static float3 geo_pos(float2 p, float w, constant K &k)
 {
@@ -93,7 +102,7 @@ struct PC {
     float4 unit;                    // directional: 1 / length of the rows of m (world units per u, v, depth)
     uint2 last;                     // the last cell of pcss_search
     float2 shift;                   // SMAA T2x, temporal MetalFX: the scene is drawn this many pixels further right and down
-    uint contact, pad0, pad1, pad2; // 1: contact shadows
+    uint contact, frame; float slack; uint pad2; // slack: more distance between a caster and what it shadows; 1: contact shadows (lamp_shade: something moves); frame: turns the samples, 0: always the same way
 };
 static float3 to_light(float3 v, constant PC &k)
 {
@@ -151,11 +160,11 @@ static LP lit_point(uint2 g, uint2 p, constant PC &k)
         o.P = to_light(geo_pos(float2(p) - k.shift, 0.4f * o.z, k), k); o.dr = max(length(o.P), 1e-3f); dir = o.P / o.dr;
     }
     o.T = normalize(abs(dir.y) < 0.9f ? cross(dir, float3(0, 1, 0)) : cross(dir, float3(1, 0, 0))); o.B = cross(dir, o.T);
-    o.angle = noise(p) * 2.0f * M_PI_F;
+    o.angle = fract(noise(p) + (geo_held(g) ? 0.0f : 0.61803399f * float(k.frame))) * 2.0f * M_PI_F;
     // Compared where the map was sampled, the surface needs no allowance for its slope. With one, casters just in front of a
     // surface would be missed.
     float c = clamp(facing, 0.15f, 1.0f), slope = sqrt(1.0f - c * c) / c;
-    o.bias = o.plane ? (0.03f + 0.0002f * (o.dr + o.z)) / max(facing, 0.1f) : 0.6f + o.dr * 2.0f * k.texel * (0.75f + slope);
+    o.bias = o.plane ? (0.03f + k.slack + 0.0002f * (o.dr + o.z)) / max(facing, 0.1f) : 0.6f + o.dr * 2.0f * k.texel * (0.75f + slope);
     return o;
 }
 // Distance of the caster in front of the surface at an offset from the pixel; negative: none. The surface is followed along its
@@ -254,7 +263,7 @@ static float directional(uint2 g, uint2 p, depth2d<float> map, constant PC &k)
     // the receiver's plane in light space: depth as a function of u and v, in world units
     float3 n3 = float3(dot(k.m[0].xyz, nv), dot(k.m[1].xyz, nv), dot(k.m[2].xyz, nv)) * k.unit.xyz;
     float2 grad = held ? float2(0.0f) : abs(n3.z) > 0.08f * length(n3) ? -n3.xy / n3.z : float2(0.0f);  // depth change per unit
-    float dr = P.z * k.unit.z, angle = noise(p) * 2.0f * M_PI_F;
+    float dr = P.z * k.unit.z, angle = fract(noise(p) + (held ? 0.0f : 0.61803399f * float(k.frame))) * 2.0f * M_PI_F;
     float texel = max(k.unit.x, k.unit.y) * k.texel;
     float bias = 0.6f + texel * (0.75f + min(length(grad), 6.0f));
     float rs = min(k.light * dr, k.limit), sum = 0.0f, n = 0.0f;
@@ -318,7 +327,7 @@ struct SR {
     uint div, steps, frame, valid;  // size / traced; valid: there is a last frame
     float maxd, strength, pad1, pad2;
 };
-constant float RAY_SPREAD = 0.7f;
+constant float RAY_SPREAD = 0.7f, BUMP_MIRROR = 0.4f;          // how much of the normal map's detail a reflection shows
 static float gloss_power(float a) { return exp2(a * 8.0f) - 1.0f; }
 static float mirror(float a) { return smoothstep(0.24f, 0.64f, a); }                 // exponent 3: nothing, 34: all
 static bool mirrors(float4 m) { return max3(m.r, m.g, m.b) * mirror(m.a) >= 0.02f; }
@@ -364,7 +373,7 @@ kernel void near_next(texture2d<float, access::read> in [[texture(0)]], array<te
 kernel void ssr_trace(depth2d<float, access::read> zt [[texture(0)]], texture2d<float> scene [[texture(1)]],
                       texture2d<float, access::read> mat [[texture(2)]], texture2d<float, access::write> out [[texture(3)]],
                       texture2d<uint, access::read> geo [[texture(4)]], texture2d<float, access::read> tiles [[texture(5)]],
-                      constant SR &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+                      texture2d<float, access::read> bump [[texture(6)]], constant SR &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
 {
     constexpr sampler tri(filter::linear, mip_filter::linear, address::clamp_to_edge);
     out.write(float4(0.0f), g);
@@ -373,7 +382,8 @@ kernel void ssr_trace(depth2d<float, access::read> zt [[texture(0)]], texture2d<
     if (!mirrors(m)) return;
     uint2 gp = geo.read(p).xy;
     if (gp.y == 0u) return;
-    float3 v = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp), I = normalize(v), R = reflect(I, N);
+    float3 v = geo_pos(float2(p), geo_z(gp), k), N = geo_normal(gp), I = normalize(v), R = reflect(I, geo_bumped(bump.read(p).xy, N, BUMP_MIRROR));
+    if (dot(R, N) < 0.02f) R = normalize(R + N * (0.02f - dot(R, N)));   // not into the surface
     // A surface that is not smooth spreads its rays: the mean over the frames gives a reflection that gets softer with the distance to
     // what it shows, at its edges as well.
     const float spread = sqrt(2.0f / (gloss_power(m.a) + 2.0f)) * 0.35f;  // the lobe's half width
@@ -509,7 +519,7 @@ static float3 bounced(float3 e, float strength, float3 direct)
     return e * (m / (m + BOUNCE_TOE)) / ((1.0f + 0.6f * m) * (1.0f + BOUNCE_LIT * max3(direct.r, direct.g, direct.b)));      // next to bright surfaces the light levels off
 }
 kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
-                       texture2d<float> visibility [[texture(2)]], texture2d<uint, access::read> geo [[texture(3)]],
+                       texture2d<uint, access::read> geo [[texture(3)]],
                        texture2d<float> albedo [[texture(4)]], texture2d<float> light [[texture(5)]],
                        constant AP &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
 {
@@ -517,7 +527,6 @@ kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, a
     float2 uv = (float2(g) + 0.5f) / float2(k.half_size);
     float3 c = max(scene.sample(lin, uv).rgb, 0.0f);
     c = min(select(float3(0.0f), c, isfinite(c)), 4.0f);
-    if (k.on & ON_AO) c *= pow(saturate(visibility.sample(lin, uv).r), 1.0f / 2.2f);
     c = decode(c);
     uint2 gg = geo.read(g, 1u).xy;
     if (gg.y != 0u && (k.on & ON_GI)) c += bounced(light.sample(lin, uv).rgb, k.light, c) * decode(albedo.sample(lin, uv).rgb);
@@ -537,10 +546,10 @@ kernel void half_scene(texture2d<float> scene [[texture(0)]], texture2d<float, a
     out.write(float4(c, 1.0f), g);
 }
 
-fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float> visibility [[texture(0)]],
+fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> visibility [[texture(0)]],
                          texture2d<uint> geo [[texture(1)]], texture2d<float, access::read> light [[texture(2)]],
                          texture2d<float, access::read> albedo [[texture(3)]], texture2d<float, access::read> refl [[texture(4)]],
-                         texture2d<float, access::read> mat [[texture(5)]], texture2d<float, access::read> glow [[texture(6)]], constant AP &k [[buffer(0)]])
+                         texture2d<float, access::read> mat [[texture(5)]], texture2d<float, access::read> glow [[texture(6)]], texture2d<float, access::read> bump [[texture(7)]], constant AP &k [[buffer(0)]])
 {
     int2 p = int2(in.pos.xy), hi = int2(k.size) - 1;
     uint2 g = geo.read(uint2(p)).xy;
@@ -549,23 +558,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
     const float z = geo_z(g);
     const float3 v = geo_pos(float2(p), z, k), N = geo_normal(g);
     float3 c = max(dst.rgb, 0.0f);
-    if (k.on & ON_AO && !(geo_held(g) && !(k.on & SHOW_AO))) {            // the weapon has its own: held_shade
-        // The filter of CORTAO takes every third pixel; the mean of the 3x3 pixels at the same depth removes the grid that this
-        // leaves. The scene is gamma encoded, the visibility is of linear light.
-        // Four gathers of 2x2 (order: left below, right below, right above, left above) hold them, each one once.
-        constexpr sampler four(coord::pixel, filter::nearest, address::clamp_to_edge);
-        const float2 c0 = float2(p), c1 = min(c0 + 1.0f, float2(hi));
-        #define NEAR(c, take) { float4 w = select(float4(0.0f), take, abs(as_type<float4>(geo.gather(four, c, int2(0), component::y)) - z) <= 0.02f * z); \
-                                sum += dot(visibility.gather(four, c), w); n += dot(w, float4(1.0f)); }
-        float sum = 0.0f, n = 0.0f;
-        NEAR(c0, float4(1, 1, 1, 1))
-        NEAR(float2(c1.x, c0.y), float4(0, 1, 1, 0))
-        NEAR(float2(c0.x, c1.y), float4(1, 1, 0, 0))
-        NEAR(c1, float4(0, 1, 0, 0))
-        #undef NEAR
-        c *= pow(saturate(sum / n), 1.0f / 2.2f);
-        if (k.on & SHOW_AO) return float4(float3(sum / n), dst.a);
-    }
+    if (k.on & SHOW_AO) return float4(float3(visibility.read(uint2(p)).x), dst.a);       // ao_fs of lamps.metal applies it
     c = decode(c);
     const float same = 1.0f / (0.5f + 0.004f * z);                       // how far the samples may lie beside the surface
     const Plane beside(v, N, k);
@@ -603,7 +596,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
                 r /= sum;
             }
             if (k.on & SHOW_SSR) return r;
-            float fresnel = pow(1.0f - saturate(dot(N, -normalize(v))), 4.0f);
+            float fresnel = pow(1.0f - saturate(dot(geo_bumped(bump.read(uint2(p)).xy, N, BUMP_MIRROR), -normalize(v))), 4.0f);
             float3 F = saturate(saturate(m.rgb) * mirror(m.a) * (0.22f + 0.78f * fresnel) * k.mirror);
             c = c * (1.0f - F * r.a) + r.rgb * F;
         }

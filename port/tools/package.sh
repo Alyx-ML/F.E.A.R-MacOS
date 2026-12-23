@@ -20,6 +20,7 @@ chmod u+w "$APP/Contents/Frameworks/libSDL3.0.dylib"
 install_name_tool -id @rpath/libSDL3.0.dylib "$APP/Contents/Frameworks/libSDL3.0.dylib"
 install_name_tool -change /opt/homebrew/opt/sdl3/lib/libSDL3.0.dylib @rpath/libSDL3.0.dylib "$APP/Contents/MacOS/FEARNative"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/FEARNative"
+cp "$PORT/third_party/SteamAudio/libphonon.dylib" "$APP/Contents/Frameworks/libphonon.dylib"        # Steam Audio, loaded by gp_acoustics.c
 strip -S "$APP/Contents/MacOS/FEARNative"           # debug information names the folders of the Mac it was built on
 cp "$PORT"/tools/{convert,prepare,recover,bind_imports,translate,ltar,gamecheck,hooks,splitir,options}.py "$PORT/tools/module_hashes.json" "$CONV/tools/"
 cp -R "$PORT/tools/stub" "$CONV/tools/stub"
@@ -46,12 +47,14 @@ cp "$PORT/.pydeps/capstone-5.0.9.dist-info/LICENSE.TXT" "$RES/licenses/capstone-
 cp "$PORT/.pydeps/pefile-2024.8.26.dist-info/LICENSE" "$RES/licenses/pefile-LICENSE.txt"
 cp "$PORT/third_party/SR/SR/README.md" "$RES/licenses/SR-README.md" 2>/dev/null || true
 cp "$PORT"/third_party/licenses/*.txt "$PORT"/third_party/CORTAO/LICENSE-*.txt "$RES/licenses/"
+cp "$PORT/third_party/SteamAudio/THIRDPARTY.md" "$RES/licenses/SteamAudio-THIRDPARTY.md"
 cat > "$RES/licenses/NOTICE.txt" <<'N'
 The converter uses SR (static recompiler, MIT licence, Roman Pauer), udis86 (BSD), capstone (BSD) and pefile (MIT).
 Game controllers use SDL3 (zlib licence).
 Graphics: CORTAO and XeGTAO (MIT) for ambient occlusion, vwa-code and UnityPCSS (MIT) for PCSS shadows, GT7 tone mapping
 by Polyphony Digital (MIT), SMAA by Jorge Jimenez and others (MIT) for anti-aliasing, Screen Space Shadows by Bend Studio (Apache-2.0,
 Copyright 2023 Sony Interactive Entertainment; changed) for contact shadows.
+Sound: Steam Audio by Valve (Apache-2.0), unchanged, with the third-party code named in SteamAudio-THIRDPARTY.md.
 The first-launch converter bundles LLVM/LLD (Apache-2.0 with LLVM exception), zstd (BSD), z3 (MIT) and CPython (PSF licence).
 The app contains no game files and no code derived from the game. The converted game code is created on the
 player's own Mac from the player's own copy of the game and is kept in ~/Library/Application Support/FEAR Native.

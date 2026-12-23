@@ -1,13 +1,17 @@
 /* dsound (via EAX.DLL!EAXDirectSoundCreate8): DirectSound 8 with DS3D and EAX 2.0 reverb.
  * Software mixer at 48 kHz stereo float; dry and reverb-send buses feed AVAudioEngine
- * (the send goes through AVAudioUnitReverb). GP_HEADLESS=1 advances play cursors on a
+ * (the send goes through AVAudioUnitReverb). Where Steam Audio is there (gp_acoustics.c), it places the sounds and
+ * makes the echo of the room instead. GP_HEADLESS=1 advances play cursors on a
  * real-time clock without an audio device. */
 #import <AVFoundation/AVFoundation.h>
+#import <CoreAudio/CoreAudio.h>
 #include <signal.h>
 #include "gp_api.h"
 #include "gp_win.h"
 #include "gp_window.h"
 #include "gp_handles.h"
+#include "gp_acoustics.h"
+#include "gp_enhance.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,13 +53,18 @@ typedef struct {
     uint32_t freq;                    /* 0: original */
     ds3d p3, p3_deferred;
     eax_buffer eax;
+    uint32_t source4[18];             /* the same as EAX 4 has it: EAXSOURCEPROPERTIES */
     struct { uint32_t offset; uint32_t event; } notify[64];
     uint32_t nnotify;
+    uint32_t serial;                  /* another one for each start */
+    float gain;                       /* at the end of the last block; negative: it has just started */
     int refs;                         /* guest COM objects referencing this buffer */
 } dsbuf;
 
 #define MAX_BUF 1024
 static dsbuf bufs[MAX_BUF];
+static void eax4_defaults(dsbuf *b);
+static void apply_listener_eax(void);
 static listener3d listener = { {0,0,0}, {0,0,0}, {0,0,1}, {0,1,0}, 1.0f, 1.0f, 1.0f }, listener_deferred;
 static eax_listener eax_l;
 static pthread_mutex_t mix_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -128,19 +137,23 @@ static float sample_at(const dsbuf *b, uint32_t frame, int ch)
 
 static void event_set(uint32_t h) { gp_event_set(h); }
 
-/* gains and pitch for a 3D voice in listener space */
-static void spatialise(const dsbuf *b, float *gl, float *gr, double *pitch)
+/* The game counts in centimeters, and leaves the distance factor at 1. */
+#define METERS 0.01f
+/* where a 3D voice is (to the right, up, ahead of the listener), what distance and cone leave of it, and its pitch */
+static float place(const dsbuf *b, float to[3], float *meters, double *pitch)
 {
     const ds3d *s = &b->p3;
-    if (!(b->flags & DSBCAPS_CTRL3D) || s->mode == 2) return;
+    to[0] = to[1] = *meters = 0; to[2] = 1;
+    if (s->mode == 2) return 1;
     vec3 d = s->pos;
     if (s->mode == 0) { d.x -= listener.pos.x; d.y -= listener.pos.y; d.z -= listener.pos.z; }
     vec3 f = listener.front, u = listener.top;
     vec3 r = { u.y * f.z - u.z * f.y, u.z * f.x - u.x * f.z, u.x * f.y - u.y * f.x };   /* right in the left-handed DS frame */
     float lx = d.x * r.x + d.y * r.y + d.z * r.z;
     float lz = d.x * f.x + d.y * f.y + d.z * f.z;
-    float dist = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z) * listener.distance_factor;
-    float mind = s->min_dist * listener.distance_factor, maxd = s->max_dist * listener.distance_factor;
+    float dist = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    float mind = s->min_dist, maxd = s->max_dist;
+    to[0] = lx; to[1] = d.x * u.x + d.y * u.y + d.z * u.z; to[2] = lz; *meters = dist * METERS;
     float att = 1.0f;
     if (dist > mind) {
         float dd = dist > maxd ? maxd : dist;
@@ -159,25 +172,18 @@ static void spatialise(const dsbuf *b, float *gl, float *gr, double *pitch)
             else if (ang > (float)s->cone_in) att *= 1.0f + (outside - 1.0f) * (ang - (float)s->cone_in) / (float)(s->cone_out - s->cone_in);
         }
     }
-    float pan = dist > 1e-6f ? lx / sqrtf(lx * lx + lz * lz + 1e-12f) : 0.0f;
-    *gl *= att * sqrtf((1.0f - pan) * 0.5f);
-    *gr *= att * sqrtf((1.0f + pan) * 0.5f);
     /* Doppler: relative velocity along the source-listener axis */
     if (listener.doppler > 0 && dist > 1e-6f) {
         float dl = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
         vec3 n = { d.x / dl, d.y / dl, d.z / dl };
-        float vs = (s->mode == 0 ? s->vel.x * n.x + s->vel.y * n.y + s->vel.z * n.z : 0) * listener.distance_factor;
-        float vl = (listener.vel.x * n.x + listener.vel.y * n.y + listener.vel.z * n.z) * listener.distance_factor;
+        float vs = (s->mode == 0 ? s->vel.x * n.x + s->vel.y * n.y + s->vel.z * n.z : 0) * METERS;
+        float vl = (listener.vel.x * n.x + listener.vel.y * n.y + listener.vel.z * n.z) * METERS;
         const float c = 343.3f;
         float k = listener.doppler;
         double pv = (c + k * vl) / (c + k * vs);
-        if (getenv("GP_TRACE_DS") && (pv < 0.95 || pv > 1.05)) {
-            static uint64_t last;
-            uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-            if (now - last > 500000000ull) { last = now; gp_log("doppler pitch x%.3f: source vel %g %g %g listener vel %g %g %g factor %g dist %g", pv, s->vel.x, s->vel.y, s->vel.z, listener.vel.x, listener.vel.y, listener.vel.z, listener.doppler, dist); }
-        }
         if (pv > 0.25 && pv < 4.0) *pitch *= pv;
     }
+    return att;
 }
 
 /* Debug A/B: kill -USR2 <pid> steps through modes so a listener can find which sound layer causes an artefact.
@@ -194,39 +200,61 @@ const char *gp_ds_debug_step(void)
     return names[ds_mode];
 }
 
-static void mix(float *dry, float *wet, uint32_t frames)
+/* what Steam Audio gets for one voice and block: worked on without the lock */
+typedef struct { int slot; uint32_t serial; float to[3], meters, band[3], echo, mono[GP_AC_FRAMES]; } heard;
+static heard hear[96];
+static int nheard;
+enum { MAX_QUANTUM = 8192 };
+
+/* What a sound of this loudness leaves in the room. Its echo gets weaker with the distance much more slowly than the sound itself; and a
+   sound that the game keeps out of its reverb (weather, music in the world) stays out of this one. */
+static float echo_of(const dsbuf *b, float gain, float meters)
 {
+    if (b->eax.room <= -9900) return 0;
+    const float far = fminf(gain * powf(fminf(fmaxf(meters, 1), 6), 0.7f), fmaxf(gain, 0.5f));
+    return far * mb_gain((int32_t)((float)b->eax.occlusion * b->eax.occlusion_room));
+}
+
+/* one block. steam: frames is GP_AC_FRAMES, and what is somewhere in the room goes to Steam Audio, together with the echo */
+static void mix(float *dry, float *wet, uint32_t frames, bool steam)
+{
+    static float line[2][MAX_QUANTUM];
     if (ds_mode_step) { ds_mode_step = 0; ds_mode = (ds_mode + 1) % 6; }
     memset(dry, 0, sizeof(float) * 2 * frames);
     memset(wet, 0, sizeof(float) * 2 * frames);
     uint32_t fire[64]; int nfire = 0;
+    nheard = 0;
     pthread_mutex_lock(&mix_lock);
-    float wet_level = mb_gain(eax_l.room);
+    const float wet_level = mb_gain(eax_l.room);
+    const listener3d who = listener;
+    /* the game's level for the reverb of a place, around the usual one; at the least it has no wish there */
+    const float room = eax_l.room <= -9900 ? 1 : fminf(fmaxf(mb_gain((eax_l.room + 1000) / 2), 0.5f), 1.5f);
     for (int i = 0; i < MAX_BUF; i++) {
         dsbuf *b = &bufs[i];
         if (!b->used || b->primary || !b->playing || !b->data) continue;
-        if ((ds_mode == 3 && b->looping && b->channels == 1) || (ds_mode == 4 && b->looping && b->channels == 2) || (ds_mode == 5 && !b->looping)) {
-            /* muted for the A/B test, but time still advances so streaming buffers keep their schedule */
-        }
         uint32_t nframes = b->bytes / b->block;
         if (!nframes) continue;
         float vol = mb_gain(b->volume);
         float gl = vol * (b->pan > 0 ? mb_gain(-b->pan) : 1.0f), gr = vol * (b->pan < 0 ? mb_gain(b->pan) : 1.0f);
         double pitch = (double)(b->freq ? b->freq : b->rate) / RATE;
-        if (ds_mode != 2 && (b->flags & DSBCAPS_CTRL3D) && b->channels == 1) { gl = gr = vol; spatialise(b, &gl, &gr, &pitch); }
+        const bool somewhere = ds_mode != 2 && (b->flags & DSBCAPS_CTRL3D) && b->channels == 1;
+        float to[3] = { 0, 0, 1 }, meters = 0;
+        if (somewhere) {
+            vol *= place(b, to, &meters, &pitch);
+            const float flat = sqrtf(to[0] * to[0] + to[2] * to[2]), pan = flat > 1e-6f ? to[0] / flat : 0;
+            gl = vol * sqrtf((1 - pan) * 0.5f); gr = vol * sqrtf((1 + pan) * 0.5f);
+        }
+        /* muted for the A/B test, but time still advances so streaming buffers keep their schedule */
         bool muted = (ds_mode == 3 && b->looping && b->channels == 1) || (ds_mode == 4 && b->looping && b->channels == 2) || (ds_mode == 5 && !b->looping);
-        if (muted) gl = gr = 0;
-        float direct = mb_gain(b->eax.direct + b->eax.occlusion + b->eax.obstruction);
-        float send = (ds_mode == 1 ? 0.0f : wet_level) * mb_gain(b->eax.room + (int32_t)(b->eax.occlusion * b->eax.occlusion_room));
+        if (muted) vol = gl = gr = 0;
         double pos = b->pos;
-        for (uint32_t f = 0; f < frames; f++) {
+        uint32_t n = 0;
+        while (n < frames) {
             uint32_t i0 = (uint32_t)pos, i1 = i0 + 1;
             if (i1 >= nframes) i1 = b->looping ? 0 : i0;
             float fr = (float)(pos - i0);
-            float l = sample_at(b, i0, 0) * (1 - fr) + sample_at(b, i1, 0) * fr;
-            float r = sample_at(b, i0, 1) * (1 - fr) + sample_at(b, i1, 1) * fr;
-            dry[2 * f] += l * gl * direct; dry[2 * f + 1] += r * gr * direct;
-            wet[2 * f] += l * gl * send; wet[2 * f + 1] += r * gr * send;
+            line[0][n] = sample_at(b, i0, 0) * (1 - fr) + sample_at(b, i1, 0) * fr;
+            line[1][n++] = sample_at(b, i0, 1) * (1 - fr) + sample_at(b, i1, 1) * fr;
             double before = pos;
             pos += pitch;
             /* position notifications crossed by this step */
@@ -249,15 +277,95 @@ static void mix(float *dry, float *wet, uint32_t frames)
             }
         }
         b->pos = pos;
+        const float was = b->gain < 0 ? vol : b->gain;
+        b->gain = vol;
+        if (steam && somewhere) {
+            if ((was <= 0 && vol <= 0) || nheard == (int)(sizeof hear / sizeof *hear)) continue;
+            heard *h = &hear[nheard++];
+            h->slot = i; h->serial = b->serial; memcpy(h->to, to, sizeof to); h->meters = meters;
+            /* EAX gives what is lost of high tones, and which part of that low ones lose */
+            const eax_buffer *e = &b->eax;
+            const float low = (float)e->direct + (float)e->obstruction * e->obstruction_lf + (float)e->occlusion * e->occlusion_lf;
+            const float high = (float)(e->direct + e->direct_hf + e->obstruction + e->occlusion);
+            h->band[0] = mb_gain((int32_t)low); h->band[1] = mb_gain((int32_t)((low + high) / 2)); h->band[2] = mb_gain((int32_t)high);
+            h->echo = ds_mode == 1 || vol <= 0 ? 0 : echo_of(b, vol, meters) / vol;
+            for (uint32_t f = 0; f < frames; f++) h->mono[f] = f < n ? line[0][f] * (was + (vol - was) * (float)(f + 1) / (float)frames) : 0;
+            continue;
+        }
+        const float direct = mb_gain(b->eax.direct + b->eax.occlusion + b->eax.obstruction);
+        const float send = steam || ds_mode == 1 ? 0.0f : wet_level * mb_gain(b->eax.room + (int32_t)((float)b->eax.occlusion * b->eax.occlusion_room));
+        for (uint32_t f = 0; f < n; f++) {
+            dry[2 * f] += line[0][f] * gl * direct; dry[2 * f + 1] += line[1][f] * gr * direct;
+            wet[2 * f] += line[0][f] * gl * send; wet[2 * f + 1] += line[1][f] * gr * send;
+        }
     }
     pthread_mutex_unlock(&mix_lock);
     for (int k = 0; k < nfire; k++) event_set(fire[k]);
+    if (!steam) return;
+    for (int k = 0; k < nheard; k++) gp_ac_voice(hear[k].slot, hear[k].serial, hear[k].mono, hear[k].to, hear[k].meters, hear[k].band, hear[k].echo);
+    gp_ac_finish(dry, &who.front.x, &who.top.x, room);
+}
+
+/* The sum of many loud sounds is turned down before it clips. One block late, so that it is down when the peak comes. */
+static void limit(float *block)
+{
+    static float held[2 * GP_AC_FRAMES], now = 1, need_held = 1;
+    float peak = 0;
+    for (int i = 0; i < 2 * GP_AC_FRAMES; i++) peak = fmaxf(peak, fabsf(block[i]));
+    const float need = peak > 0.95f ? 0.95f / peak : 1, next = fminf(fminf(need, need_held), now + 0.02f);
+    for (int i = 0; i < GP_AC_FRAMES; i++) {
+        const float g = now + (next - now) * (float)(i + 1) / GP_AC_FRAMES;
+        for (int c = 0; c < 2; c++) { const float late = held[2 * i + c]; held[2 * i + c] = block[2 * i + c]; block[2 * i + c] = late * g; }
+    }
+    now = next; need_held = need;
+}
+
+static int sound3d(void)                                      /* GP_SOUND_KEY */
+{
+    static int s = -1;
+    if (s < 0) {
+        const char *v = getenv("GP_SOUND3D");
+        s = v ? atoi(v) : (int)[NSUserDefaults.standardUserDefaults integerForKey:@GP_SOUND_KEY];
+        if (s < 0 || s > 3) s = 0;
+    }
+    return s;
+}
+bool gp_ds_surround(void) { return sound3d() != 3; }
+
+/* any number of frames; Steam Audio works in blocks of its own */
+static void mix_frames_of(float *dry, float *wet, uint32_t frames)
+{
+    static float block[2 * GP_AC_FRAMES], none[2 * GP_AC_FRAMES];
+    static uint32_t at = GP_AC_FRAMES;
+    if (!gp_ds_surround() || !gp_ac_ready()) { mix(dry, wet, frames, false); return; }
+    memset(wet, 0, sizeof(float) * 2 * frames);
+    for (uint32_t f = 0; f < frames; f++) {
+        if (at == GP_AC_FRAMES) {
+            const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            mix(block, none, GP_AC_FRAMES, true);
+            limit(block);
+            at = 0;
+            static uint64_t spent, longest; static uint32_t blocks; static double power; static int voices;
+            const uint64_t took = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+            static int trace = -1;
+            if (trace < 0) trace = getenv("GP_TRACE_DS") != NULL;
+            if (trace) {
+                spent += took; if (took > longest) longest = took;
+                if (nheard > voices) voices = nheard;
+                for (int i = 0; i < 2 * GP_AC_FRAMES; i++) power += (double)block[i] * block[i];
+                if (++blocks == 940) {
+                    gp_log("sound: a block of 5.3 ms takes %.3f ms, at most %.3f; up to %d voices in the room; level %.1f dB", (double)spent * 1e-6 / blocks, (double)longest * 1e-6, voices, 10 * log10(power / (2.0 * GP_AC_FRAMES * blocks) + 1e-12));
+                    spent = longest = blocks = 0; voices = 0; power = 0;
+                }
+            }
+        }
+        dry[2 * f] = block[2 * at]; dry[2 * f + 1] = block[2 * at + 1]; at++;
+    }
 }
 
 /* ------------------------------------------------------------- output */
 static AVAudioEngine *engine;
 static AVAudioUnitReverb *reverb;
-#define MAX_QUANTUM 8192
 static float mix_dry[2 * MAX_QUANTUM], mix_wet[2 * MAX_QUANTUM];   /* fixed: the render thread never allocates */
 static uint32_t mix_frames;
 static dispatch_source_t headless_timer;
@@ -282,19 +390,46 @@ static void render_block(uint32_t frames, bool is_dry)
     bool *mine = is_dry ? &block_for_dry : &block_for_wet, *theirs = is_dry ? &block_for_wet : &block_for_dry;
     if (*mine && mix_frames == frames) { *mine = false; return; }
     *mine = false;
-    mix(mix_dry, mix_wet, frames);
+    mix_frames_of(mix_dry, mix_wet, frames);
     mix_frames = frames;
     *theirs = true;
+}
+
+/* Does the sound come out right at the ears? Wireless ones do not say so, but few people play over a wireless loudspeaker. */
+static bool at_the_ears(void)
+{
+    if (sound3d()) return sound3d() == 1;
+    AudioObjectPropertyAddress a = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioObjectID device = 0, streams[16];
+    UInt32 n = sizeof device, kind = 0;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &n, &device)) return false;
+    a.mSelector = kAudioDevicePropertyTransportType; n = sizeof kind;
+    if (!AudioObjectGetPropertyData(device, &a, 0, NULL, &n, &kind) && (kind == kAudioDeviceTransportTypeBluetooth || kind == kAudioDeviceTransportTypeBluetoothLE)) return true;
+    a.mSelector = kAudioDevicePropertyStreams; a.mScope = kAudioObjectPropertyScopeOutput; n = sizeof streams;
+    if (AudioObjectGetPropertyData(device, &a, 0, NULL, &n, streams)) return false;
+    a.mSelector = kAudioStreamPropertyTerminalType; a.mScope = kAudioObjectPropertyScopeGlobal;
+    for (UInt32 i = 0, count = n / sizeof *streams; i < count; i++) {
+        n = sizeof kind;
+        if (!AudioObjectGetPropertyData(streams[i], &a, 0, NULL, &n, &kind) && (kind == kAudioStreamTerminalTypeHeadphones || kind == 0x0302)) return true;    /* USB has its own number for them */
+    }
+    return false;
+}
+static void hear_out(void)
+{
+    const bool ears = at_the_ears();
+    gp_ac_headphones(ears);
+    if (gp_ds_surround()) gp_log("sound: 3D sound for %s", ears ? "headphones" : "loudspeakers");
 }
 
 static bool start_output(void)
 {
     if (engine || headless_timer) return true;
+    if (gp_ds_surround()) { gp_ac_start(); hear_out(); }
     if (gp_headless()) {
         headless_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
         dispatch_source_set_timer(headless_timer, DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC, NSEC_PER_MSEC);
         static float d[2 * 480], w[2 * 480];
-        dispatch_source_set_event_handler(headless_timer, ^{ mix(d, w, 480); });   /* 10 ms of audio per tick */
+        dispatch_source_set_event_handler(headless_timer, ^{ mix_frames_of(d, w, 480); });   /* 10 ms of audio per tick */
         dispatch_resume(headless_timer);
         return true;
     }
@@ -323,6 +458,17 @@ static bool start_output(void)
     [engine connect:reverb to:engine.mainMixerNode format:fmt];
     NSError *err = nil;
     if (![engine startAndReturnError:&err]) { gp_log("audio output failed to start: %s", err.localizedDescription.UTF8String); engine = nil; return false; }
+    /* other headphones or loudspeakers: the engine has stopped, and goes on with them */
+    static dispatch_queue_t again;
+    again = dispatch_queue_create("sound output", DISPATCH_QUEUE_SERIAL);
+    [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification object:engine queue:nil usingBlock:^(NSNotification *note) {
+        (void)note;
+        dispatch_async(again, ^{
+            NSError *e = nil;
+            hear_out();
+            if (!engine.running && ![engine startAndReturnError:&e]) gp_log("audio output failed to go on: %s", e.localizedDescription.UTF8String);
+        });
+    }];
     return true;
 }
 
@@ -379,7 +525,7 @@ static uint32_t DsGetCaps_(gp_thread *t)
     wr32(c + 16, 1);                                           /* primary buffers */
     wr32(c + 20, 256); wr32(c + 24, 256); wr32(c + 28, 256);   /* max hw mixing buffers (all/static/streaming) */
     wr32(c + 32, 256); wr32(c + 36, 256); wr32(c + 40, 256);   /* free */
-    wr32(c + 44, 128); wr32(c + 48, 128); wr32(c + 52, 128);   /* max/free 3D buffers */
+    for (uint32_t o = 44; o <= 64; o += 4) wr32(c + o, 128);   /* max and free 3D buffers: with none free the game would mix everything in stereo itself */
     return DS_OK;
 }
 
@@ -401,6 +547,7 @@ static uint32_t CreateSoundBuffer_(gp_thread *t)
     b->p3 = (ds3d){ .cone_in = 360, .cone_out = 360, .min_dist = 1.0f, .max_dist = 1e9f };
     b->p3_deferred = b->p3;
     b->eax = (eax_buffer){ 0, 0, 0, 0, 0.0f, 0, 0.25f, 0, 0.25f, 1.5f, 0, 1.0f, 7 };
+    eax4_defaults(b);
     if (flags & DSBCAPS_PRIMARYBUFFER) {
         b->primary = true; b->channels = 2; b->rate = 44100; b->bits = 16; b->block = 4;
     } else {
@@ -528,6 +675,7 @@ static uint32_t Play_(gp_thread *t)
     if (!ds_t0) ds_t0 = (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
     dsbuf *b = buf(A(0));
     pthread_mutex_lock(&mix_lock);
+    if (!b->playing) { static uint32_t starts; b->serial = ++starts; b->gain = -1; }
     b->playing = true;
     b->looping = (A(3) & 1) != 0;
     if (getenv("GP_TRACE_DS")) gp_log("DS[%.1fs] Play buf %u: %uch %uHz %ubit %u bytes flags 0x%x freq %u looping %d volume %d", (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9 - ds_t0, rd32(A(0) + 8), b->channels, b->rate, b->bits, b->bytes, b->flags, b->freq, b->looping, b->volume);
@@ -655,10 +803,61 @@ static uint32_t L3CommitDeferredSettings_(gp_thread *t)
 /* ------------------------------------------------------------- EAX 2.0 (IKsPropertySet) */
 #define EAX2_LISTENER "0306A6A8-B224-11D2-99E5-0000E8D8C722"
 #define EAX2_BUFFER "0306A6A7-B224-11D2-99E5-0000E8D8C722"
+/* The game asks for EAX 4 in the part that it needs: the reverb in the first effect slot, and the sources. Not answered: the device's own
+   list of features (a private interface), so it does not use further slots. */
+#define EAX4_SLOT0 "C4D79F1E-F1AC-436B-A81D-A738E7045469"
+#define EAX4_SOURCE "1B86B823-22DF-4EAE-8B3C-1278CE544227"
+#define EAX4_CONTEXT "1D4870AD-0DEF-43C0-A40C-523632296342"
+static uint32_t slot4[28];                                    /* EAXREVERBPROPERTIES */
+static uint32_t eax4_reverb_io(uint32_t id, gaddr data, uint32_t len, bool set)
+{
+    static const uint8_t off[26] = { 0, 0, 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 56, 60, 64, 76, 80, 84, 88, 92, 96, 100, 104, 108 };
+    id &= 0x7fffffff;
+    if (id == 0 || id >= 0x10000) return DS_OK;               /* a commit; the slot's own settings (its effect, volume, lock) */
+    if (id > 25) return DSERR_INVALIDPARAM;
+    const uint32_t size = id == 1 ? 112 : id == 13 || id == 16 ? 12 : 4;
+    if (len < size) return DSERR_INVALIDPARAM;
+    pthread_mutex_lock(&mix_lock);
+    if (!set) memcpy(G(data), (uint8_t *)slot4 + off[id], size);
+    else {
+        memcpy((uint8_t *)slot4 + off[id], G(data), size);
+        const float *f = (const float *)slot4;
+        const int32_t *n = (const int32_t *)slot4;
+        eax_l = (eax_listener){ .room = n[3], .room_hf = n[4], .room_rolloff = f[26], .decay = f[6], .decay_hf = f[7], .reflections = n[9], .reflections_delay = f[10],
+                                .reverb = n[14], .reverb_delay = f[15], .environment = slot4[0], .size = f[1], .diffusion = f[2], .air_hf = f[23], .flags = slot4[27] };
+    }
+    pthread_mutex_unlock(&mix_lock);
+    if (set) apply_listener_eax();
+    return DS_OK;
+}
+static uint32_t eax4_source_io(dsbuf *b, uint32_t id, gaddr data, uint32_t len, bool set)
+{
+    id &= 0x7fffffff;
+    if (id == 0 || id >= 23) return DS_OK;                    /* a commit; which slots it goes to: always the first */
+    const uint32_t at = id == 1 ? 0 : id == 2 ? 4 : id == 3 ? 6 : id == 4 ? 10 : id - 5, size = id == 1 ? 72 : id == 2 || id == 4 ? 8 : id == 3 ? 16 : 4;
+    if (len < size) return DSERR_INVALIDPARAM;
+    pthread_mutex_lock(&mix_lock);
+    if (!set) memcpy(G(data), b->source4 + at, size);
+    else {
+        memcpy(b->source4 + at, G(data), size);
+        const float *f = (const float *)b->source4;
+        const int32_t *n = (const int32_t *)b->source4;
+        b->eax = (eax_buffer){ .direct = n[0], .direct_hf = n[1], .room = n[2], .room_hf = n[3], .room_rolloff = f[15], .obstruction = n[4], .obstruction_lf = f[5],
+                               .occlusion = n[6], .occlusion_lf = f[7], .occlusion_room = f[8], .outside_hf = n[12], .air_abs = f[16], .flags = b->source4[17] };
+    }
+    pthread_mutex_unlock(&mix_lock);
+    return DS_OK;
+}
+static void eax4_defaults(dsbuf *b)
+{
+    const float f[18] = { [5] = 0, [7] = 0.25f, [8] = 1.5f, [9] = 1, [11] = 1, [13] = 1, [16] = 1 };
+    memcpy(b->source4, f, sizeof f);
+    b->source4[17] = 7;
+}
 static uint32_t KsQuerySupport_(gp_thread *t)
 {
-    bool ok = guid_is(A(1), EAX2_LISTENER) || guid_is(A(1), EAX2_BUFFER);
-    if (!ok) return E_NOTIMPL;                                /* EAX 3/4 are not provided by this device */
+    bool ok = guid_is(A(1), EAX2_LISTENER) || guid_is(A(1), EAX2_BUFFER) || guid_is(A(1), EAX4_SLOT0) || guid_is(A(1), EAX4_SOURCE) || guid_is(A(1), EAX4_CONTEXT);
+    if (!ok) return E_NOTIMPL;
     wr32(A(3), 3);                                            /* KSPROPERTY_SUPPORT_GET | SET */
     return DS_OK;
 }
@@ -697,6 +896,9 @@ static uint32_t KsSet_(gp_thread *t)
     /* (this, guid, id, pInstanceData, cbInstance, pPropData, cbPropData) */
     if (guid_is(A(1), EAX2_LISTENER)) return eax_listener_io(A(2), A(5), A(6), true);
     if (guid_is(A(1), EAX2_BUFFER)) return eax_buffer_io(buf(A(0)), A(2), A(5), A(6), true);
+    if (guid_is(A(1), EAX4_SLOT0)) return eax4_reverb_io(A(2), A(5), A(6), true);
+    if (guid_is(A(1), EAX4_SOURCE)) return eax4_source_io(buf(A(0)), A(2), A(5), A(6), true);
+    if (guid_is(A(1), EAX4_CONTEXT)) return DS_OK;
     return E_NOTIMPL;
 }
 static uint32_t KsGet_(gp_thread *t)
@@ -705,6 +907,8 @@ static uint32_t KsGet_(gp_thread *t)
     uint32_t r = E_NOTIMPL, n = 0;
     if (guid_is(A(1), EAX2_LISTENER)) { r = eax_listener_io(A(2), A(5), A(6), false); n = (A(2) & 0x7fffffff) == 1 ? 56 : 4; }
     else if (guid_is(A(1), EAX2_BUFFER)) { r = eax_buffer_io(buf(A(0)), A(2), A(5), A(6), false); n = (A(2) & 0x7fffffff) == 1 ? 52 : 4; }
+    else if (guid_is(A(1), EAX4_SLOT0)) { r = eax4_reverb_io(A(2), A(5), A(6), false); n = A(6); }
+    else if (guid_is(A(1), EAX4_SOURCE)) { r = eax4_source_io(buf(A(0)), A(2), A(5), A(6), false); n = A(6); }
     if (A(7)) wr32(A(7), r == DS_OK ? n : 0);
     return r;
 }

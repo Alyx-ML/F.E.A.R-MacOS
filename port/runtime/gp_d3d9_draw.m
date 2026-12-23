@@ -285,7 +285,7 @@ static void make_tables(void)
 {
     if (vtable) return;
     MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new];
-    d.maxBufferBindCount = 19; d.maxTextureBindCount = 21; d.maxSamplerStateBindCount = 16;
+    d.maxBufferBindCount = 19; d.maxTextureBindCount = 23; d.maxSamplerStateBindCount = 16;
     d.supportAttributeStrides = YES; d.initializeBindings = YES;
     NSError *e = nil;
     vtable = [gp_mtl newArgumentTableWithDescriptor:d error:&e];
@@ -494,7 +494,10 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     sm_key pkk = {0};
     float soft = 0;
     uint32_t specular = 0, diffuse = 0, bumps = 0;
-    id<MTLTexture> normal = nil;
+    id<MTLTexture> normal = nil, relief = nil;
+    float relief_view[4] = {0};
+    uint32_t lamp[4] = { 255, 255, 255, 255 };
+    int lamp_reg = -1;
     id<MTLFunction> ps;
     gp_res *psr = gp_res_at(D.ps);
     sm_info pinfo = {0};
@@ -506,11 +509,15 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pkk.shadow_mask = enh == GP_ENH_MASKED;
         pkk.calm = gp_enh.calm;
         bool model = false;
-        for (uint32_t i = 0; gp_enh.pbr && i < decl->n; i++) model |= decl->e[i].usage == 1 || decl->e[i].usage == 2;      /* D3DDECLUSAGE_BLENDWEIGHT, _BLENDINDICES */
+        for (uint32_t i = 0; i < decl->n; i++) model |= decl->e[i].usage == 1 || decl->e[i].usage == 2;      /* D3DDECLUSAGE_BLENDWEIGHT, _BLENDINDICES */
         pkk.pbr = (uint8_t)gp_enh_surface(model, &specular, &diffuse, &bumps, &normal);
         pkk.material = !D.pass_gbuffer || D.rs[27] ? 0 : D.material_map ? 2 : 1;
         pkk.material_color = pkk.material && D.color_map;
         pkk.held = gp_enh_held();
+        if (pkk.material) relief = gp_enh_bumps(model, relief_view);
+        pkk.bump = relief ? model ? 2 : 1 : 0;
+        lamp_reg = gp_enh_fill_lamps(lamp);
+        pkk.lamps = (uint8_t)(lamp_reg + 1);
         soft = gp_enh_soft();
         pkk.soft = soft > 0 ? D.rs[19] == 5 ? 1 : 2 : 0;
         pkk.lit = pkk.soft && gp_enh_smoke_light();
@@ -525,8 +532,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pk.write[i] = i == 0 ? (D.rs[168] & 0xf) : (D.rs[189 + i] & 0xf);
     }
     if (D.pass_gbuffer) {
-        pk.color[1] = D.pass_gbuffer.pixelFormat; pk.color[2] = D.gbuffer_color.pixelFormat;
-        pk.write[1] = pk.write[2] = pkk.material ? 0xf : 0;
+        pk.color[1] = D.pass_gbuffer.pixelFormat; pk.color[2] = D.gbuffer_color.pixelFormat; pk.color[3] = D.gbuffer_bump.pixelFormat;
+        pk.write[1] = pk.write[2] = pk.write[3] = pkk.material ? 0xf : 0;
     }
     gp_res *dsr = gp_res_at(D.ds);
     pk.depth = dsr ? dsr->tex.pixelFormat : MTLPixelFormatInvalid;
@@ -605,6 +612,7 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         for (int s = 0; s < 16; s++) memcpy(&pm.lod_bias[s], &D.ss[s][8], 4);
         if (D.mip_bias != 0 && D.rt[0] == D.backbuffer) for (int s = 0; s < 16; s++) pm.lod_bias[s] += D.mip_bias;
         pm.spec_power = D.material_power; pm.soft = soft;
+        memcpy(pm.view, relief_view, sizeof pm.view); memcpy(pm.lamp, lamp, sizeof pm.lamp);
         for (int s = 0; s < 8; s++) for (int k = 0; k < 4; k++) memcpy(&pm.bumpenv[s][k], &D.tss[s][7 + k], 4);
         [ftable setAddress:gp_transient(D.ps_const, sizeof D.ps_const, 256, NULL) atIndex:0];
         [ftable setAddress:gp_transient(&pm, sizeof pm, 256, NULL) atIndex:1];
@@ -629,6 +637,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     if (pkk.material == 2) [ftable setTexture:gp_res_at(D.material_map)->tex.gpuResourceID atIndex:17];
     if (pkk.soft) [ftable setTexture:gp_enh_geometry().gpuResourceID atIndex:19];
     if (pkk.lit) [ftable setTexture:gp_enh_smoke_light().gpuResourceID atIndex:20];
+    if (pkk.bump) [ftable setTexture:relief.gpuResourceID atIndex:21];
+    if (pkk.lamps) [ftable setTexture:gp_enh_lamp_masks().gpuResourceID atIndex:22];
     if (pkk.material_color) [ftable setTexture:gp_res_at(D.color_map)->tex.gpuResourceID atIndex:18];
     [D.enc setArgumentTable:ftable atStages:MTLRenderStageFragment];
     if (vsr && !(D.streams[0].freq & 0x80000000u) && gp_enh_torch_casts()) {
@@ -848,6 +858,11 @@ static uint32_t DrawIndexedPrimitive_impl(gp_thread *t)
     stream_bind s[16];
     bind_streams(s);
     if (!prepare(s, 0)) return D3D_OK;
+    if (type == 4 && isize == 2) {                             /* the level's vertices are in one large buffer */
+        const gp_res *vb = gp_res_at(D.streams[0].vb);
+        if (vb && vb->size > 1 << 20 && D.streams[0].stride >= 12 && !D.streams[0].offset && (uint64_t)(start + nv) * 2 <= ib->size)
+            gp_enh_level(G(vb->sysmem), D.streams[0].stride, vb->size / D.streams[0].stride, (const uint16_t *)G(ib->sysmem) + start, nv, base);
+    }
     uint64_t addr = gp_d3d9_buffer_gpu(ib) + (uint64_t)start * isize;
     if (is_caster) {
         if (type != 4 && type != 5) gp_fatal("a shadow volume of primitive type %u", type);

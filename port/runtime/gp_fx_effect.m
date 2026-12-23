@@ -764,7 +764,7 @@ static uint32_t IsParameterUsed_(gp_thread *t)
     if (!p || !tq) return 0;
     /* The game sets only the parameters that a technique uses. The reflections and the indirect light (gp_enhance.m) need the
        maps of the material while the ambient pass draws, which itself does not read all of them. */
-    if (tq->name && !strcmp(tq->name, "Ambient") && p->name && (!strcmp(p->name, "tSpecularMap") || !strcmp(p->name, "tDiffuseMap") || !strcmp(p->name, "fMaxSpecularPower"))) return 1;
+    if (tq->name && !strcmp(tq->name, "Ambient") && p->name && (!strcmp(p->name, "tSpecularMap") || !strcmp(p->name, "tDiffuseMap") || !strcmp(p->name, "tNormalMap") || !strcmp(p->name, "fMaxSpecularPower"))) return 1;
     fx_param *top = p->top;
     for (uint32_t k = 0; k < tq->npasses; k++)
         for (uint32_t s = 0; s < tq->passes[k].nstates; s++) {
@@ -915,10 +915,12 @@ void gp_fx_pack(const fx_param *p, const fx_ctab_const *c, float *regs)
     if (weaker != 1.0f) for (uint32_t i = 0; i < 4 * done; i++) if ((i & 3) != 3) regs[i] *= weaker;
 }
 
+static const fx_shader *applied_pixels;                    /* the pixel shader of the pass that was applied last */
 static void upload_shader_inputs(fx_inst *e, fx_shader *sh)
 {
     if (!sh) return;
     bool px = sh->pixel;
+    if (px) applied_pixels = sh;
     for (uint32_t k = 0; k < sh->ctab.n; k++) {
         fx_ctab_const *c = &sh->ctab.c[k];
         if (!c->param) continue;
@@ -994,6 +996,35 @@ bool gp_fx_applied_param(const char *name, uint32_t rows, uint32_t cols, float *
         return true;
     }
     return false;
+}
+
+/* the same for an array of vectors; returns the number of its elements */
+uint32_t gp_fx_applied_array(const char *name, uint32_t cols, uint32_t most, float *out)
+{
+    if (!applied) return 0;
+    fx_effect *fx = applied->fx;
+    for (uint32_t i = 0; i < fx->nparams; i++) {
+        fx_param *p = &fx->params[i];
+        if (!p->name || strcmp(p->name, name)) continue;
+        if (!p->elements) return 0;
+        const uint32_t n = p->elements < most ? p->elements : most;
+        for (uint32_t e = 0; e < n; e++) {
+            fx_param *m = &p->members[e];
+            if (!m->data || !numeric(m) || m->cols < cols) return 0;
+            for (uint32_t c = 0; c < cols; c++) out[e * cols + c] = getf(m, mindex(m, 0, c));
+        }
+        return n;
+    }
+    return 0;
+}
+
+/* the first constant register in which the pixel shader of that pass reads a parameter; negative: it does not */
+int gp_fx_applied_register(const char *name)
+{
+    if (!applied || !applied_pixels) return -1;
+    for (uint32_t i = 0; i < applied_pixels->ctab.n; i++)
+        if (applied_pixels->ctab.c[i].regset == RS_FLOAT4 && !strcmp(applied_pixels->ctab.c[i].name, name)) return applied_pixels->ctab.c[i].reg;
+    return -1;
 }
 
 /* the texture object a texture parameter of that effect holds, 0: none */

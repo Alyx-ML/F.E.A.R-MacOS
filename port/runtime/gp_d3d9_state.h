@@ -29,6 +29,7 @@ typedef struct {
     float scale_x, scale_y, mip_bias; /* texture pixels per game pixel of the back buffer; the matching mipmap bias */
     id<MTLTexture> gbuffer, pass_gbuffer;     /* second color target of the next draw / of the open pass: specular color and gloss */
     id<MTLTexture> gbuffer_color;     /* the third one, always together with the second: the surface's own color */
+    id<MTLTexture> gbuffer_bump;      /* the fourth, as well: the normal of its normal map */
     float jitter[2];                  /* SMAA T2x, temporal MetalFX: the 3D scene is drawn this many pixels further right and down */
     bool material_clear;              /* the next pass with it starts from zero */
     uint32_t material_map, color_map; /* specular and diffuse map of the next draw (resource index), 0: none */

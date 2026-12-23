@@ -29,6 +29,8 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
   Fernando Navarro, Diego Gutierrez). Notices: `port/third_party/licenses` and `port/third_party/CORTAO`.
 - Screen Space Shadows by Bend Studio: Apache-2.0, Copyright 2023 Sony Interactive Entertainment. Modified for this port
   (`port/runtime/shaders/contact.metal`, `port/runtime/gp_contact.c`).
+- Steam Audio 4.8.1 by Valve (`port/third_party/SteamAudio`, the official macOS library, arm64 part): Apache-2.0. The third-party code in it is named in
+  `port/third_party/SteamAudio/THIRDPARTY.md`.
 - EchoPatch (github.com/Wemino/EchoPatch, GPL-3.0, Wemino and contributors): the byte signatures for the game's input
   functions (`port/tools/hooks.py`) and the default controller layout follow it. No EchoPatch code is included.
 Licence texts for the bundled binaries are inside the app in Contents/Resources/licenses.

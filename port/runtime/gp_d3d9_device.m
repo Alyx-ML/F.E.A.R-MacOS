@@ -223,6 +223,10 @@ void gp_d3d9_begin_pass(bool clear_color, uint32_t color, bool clear_depth, floa
         rp.colorAttachments[2].loadAction = rp.colorAttachments[1].loadAction;
         rp.colorAttachments[2].clearColor = MTLClearColorMake(0, 0, 0, 0);
         rp.colorAttachments[2].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[3].texture = D.gbuffer_bump;
+        rp.colorAttachments[3].loadAction = rp.colorAttachments[1].loadAction;
+        rp.colorAttachments[3].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        rp.colorAttachments[3].storeAction = MTLStoreActionStore;
         D.material_clear = false;
     }
     gp_res *ds = gp_res_at(D.ds);
