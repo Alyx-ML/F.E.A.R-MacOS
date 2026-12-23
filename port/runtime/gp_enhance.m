@@ -2191,15 +2191,20 @@ int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bu
     if (!gp_enh.pbr || D.rt[0] != D.backbuffer) return 0;
     const bool lit = D.rs[27] && light_technique();
     if (!(lit || D.material_map) || !(*specular = applied_map("tSpecularMap"))) return 0;
+    /* The game draws the weapon and the arms before the camera with a depth bias of -0.5, so that they do not sink into walls. Soldiers
+       hold guns of the same materials, but without it. */
+    float bias;
+    memcpy(&bias, &D.rs[195], 4);
+    const bool mine = hands && bias < -0.1f;
     int type = 0;
     if ((*color = applied_map("tDiffuseMap"))) {
         /* the game sets only the maps a pass reads: outside the light passes the normal map is still that of another material */
         *bumps = lit ? applied_map("tNormalMap") : 0;
         id<MTLTexture> b = *bumps ? gp_res_at(*bumps)->tex : nil;
         if (b.width <= 16 && b.height <= 16) b = nil;      /* the engine's blank one */
-        gp_surface_of(gp_res_at(*color)->tex, b, !*bumps ? RELIEF_NONE : !model ? RELIEF : hands ? RELIEF_HELD : RELIEF_NONE, &type, normal);
-        surface_held = hands && type & SURFACE_HELD;
-        if (!hands && type & SURFACE_HELD) type = 0;
+        gp_surface_of(gp_res_at(*color)->tex, b, !*bumps ? RELIEF_NONE : mine ? RELIEF_HELD : !model ? RELIEF : RELIEF_NONE, &type, normal);
+        surface_held = mine && type & SURFACE_HELD;
+        if (type == (SURFACE_HELD | 20) && !surface_held) type = 0;       /* the gun of a soldier, or one that lies about */
         type &= SURFACE_HELD - 1;
         if (surface_held && D.material_map) view.held = true;
     }

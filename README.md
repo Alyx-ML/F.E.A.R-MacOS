@@ -79,7 +79,7 @@ your player profile.
 | Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Medium | Darkens corners, creases and the places where objects touch. |
 | Bloom (Dual Kawase) | Off, Low, Medium, Maximum | Low | Bright lights glow softly. |
 | Contact-Hardening Shadows (PCSS) | Off, Low, Medium, Maximum | Medium | Shadows are sharp at the point of contact and soften with distance. Off uses the original stencil shadows. |
-| HDR Display Output (EDR) | Off, On | Off | Lamps, windows, sparks and highlights shine brighter than normal white on Apple XDR and other HDR displays. |
+| HDR Display Output (EDR) | Off, On | Off | Lamps, windows, bright sky, sparks and highlights shine brighter than normal white on Apple XDR and other HDR displays. |
 | HDR Paper White | Automatic, 80 to 500 nits | Automatic | Brightness of the white of menus and normal surfaces. |
 | HDR Peak Brightness | Automatic, 400 to 4000 nits | Automatic | The brightest light the picture uses. |
 | HDR Test Image | Off, On | Off | With HDR on, shows a test image for the two settings above. |
@@ -87,7 +87,7 @@ your player profile.
 | Reduced Color Banding | Off, On | On | 16 bits per color and dithering, for smooth gradients in fog, smoke and dark rooms. |
 | MetalFX Upscaling | Off, Performance (50%), Balanced (59%), Quality (67%), Full Size | Off | Draws the 3D picture smaller and scales it up; menus and the HUD keep the full resolution. All settings also scale the finished picture to the window, and Full Size does only that. See MetalFX Temporal below. |
 | Screen-Space Reflections | Off, Low, Medium, Maximum | Medium | Polished floors, metal and glass mirror what is on the screen, using the game's own specular maps. |
-| Tone Mapping | Original, GT7 | GT7 | GT7 keeps detail and color in bright lights that the original clips to white. |
+| Tone Mapping | Original, GT7 | GT7 | GT7 deepens the blacks, brightens the middle and keeps detail and color in bright lights that the original clips to white. |
 
 **Contact Shadows** are a setting of the launcher, next to Resolution and Display, and on by default. They add small, sharp
 shadows where objects touch a surface, and need Contact-Hardening Shadows (PCSS).
@@ -163,7 +163,7 @@ While the larger network is still drawing, a frame takes about 0.8 milliseconds 
 use at most an eighth of the memory that macOS gives to graphics; textures beyond that stay as they are.
 
 The game's own automatic detection is switched off: it took every Mac for a slow computer and chose the lowest settings.
-**Auto-detect** on the Performance page therefore changes nothing.
+**Auto-detect** is gone from the Performance page, and so are the warnings about too little video memory.
 
 ## Supported
 

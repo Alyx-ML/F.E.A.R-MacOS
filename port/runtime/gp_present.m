@@ -37,6 +37,7 @@ void gp_present_setup(CAMetalLayer *layer, uint32_t game_w, uint32_t game_h)
     layer.pixelFormat = want_hdr ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
     layer.drawableSize = CGSizeMake(out_w, out_h);
     layer.wantsExtendedDynamicRangeContent = want_hdr;
+    if (@available(macOS 26.0, *)) layer.preferredDynamicRange = want_hdr ? CADynamicRangeHigh : CADynamicRangeStandard;
     if (want_hdr) {
         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
         layer.colorspace = cs;

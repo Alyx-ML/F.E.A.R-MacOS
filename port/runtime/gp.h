@@ -94,6 +94,7 @@ typedef struct gp_module {
 } gp_module;
 
 gp_module *gp_module_by_name(const char *name);
+void gp_no_detection(gp_module *m);                         /* gp_detect.c; after the image was read */
 gp_module *gp_module_by_address(gaddr a);
 gp_module *gp_module_by_file(const char *host_path);   /* by SHA-256 of the file */
 gaddr gp_module_export(gp_module *m, const char *name);

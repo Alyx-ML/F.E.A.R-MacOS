@@ -786,9 +786,9 @@ static float gt_ss(float x, float e0, float e1)
 static float gt_curve(float x, float peak)      // GTToneMappingCurveV2 with the parameters of GT7
 {
     // The reference toe strength is 1.280. It adds contrast to scene-referred images; F.E.A.R.'s frames already have their
-    // final contrast, and that toe would halve the brightness of its many dark areas. 1.06 with the brighter
-    // middle tones below keeps the darkest areas as the game drew them.
-    const float alpha = 0.25f, mid = 0.538f, lin = 0.444f, toe = 1.06f;
+    // final contrast, and that toe would halve the brightness of its many dark areas. 1.22 with the brighter
+    // middle tones below deepens the blacks a little and keeps the dark areas readable.
+    const float alpha = 0.25f, mid = 0.538f, lin = 0.444f, toe = 1.22f;
     float k = (lin - 1.0f) / (alpha - 1.0f);
     float ka = peak * lin + peak * k, kb = -peak * k * exp(lin / k), kc = -1.0f / (k * peak);
     if (x < 0.0f) return 0.0f;
@@ -833,7 +833,7 @@ static float3 gt7(float3 rgb, float target, float target_i)     // GT7ToneMappin
     return min(mix(sk, sc, 0.6f), float3(target));
 }
 
-constant float GT7_GAIN = 1.3f;
+constant float GT7_GAIN = 1.7f;
 struct TM { uint gt7, hdr; float headroom, white; BP bloom; };           // white: see gt7(); bloom.scale 0: none
 // The scene (gamma encoded, lights added without a limit) to the displayable range: 0..1, or 0..headroom for HDR.
 // 1.0 stays the display's SDR white, on which the game draws its HUD afterwards.
@@ -852,9 +852,10 @@ fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t 
     float peak = k.hdr != 0u ? k.headroom : 1.0f;
     if (peak > 1.01f) {
         // The game was made for 0..1 and hardly draws anything above it. Its bright parts (lamps, windows, sparks, highlights)
-        // rise into the range that the display has above white; everything darker stays as it is.
-        float gain = min(peak, 5.0f) - 1.0f;
-        c *= 1.0f + 0.7f * gain * smoothstep(0.2f, 0.85f, max3(c.r, c.g, c.b));
+        // rise into the range that the display has above white; everything darker stays as it is. The game is dark: with a start
+        // at 0.2 only what is almost white got above the display's white, and HDR was hardly seen.
+        float gain = min(peak, 6.0f) - 1.0f;
+        c *= 1.0f + gain * smoothstep(0.1f, 0.7f, max3(c.r, c.g, c.b));
     }
     if (k.gt7 != 0u) {
         const float3x3 to2020 = float3x3(float3(0.6274040f, 0.0690970f, 0.0163916f), float3(0.3292820f, 0.9195400f, 0.0880132f),

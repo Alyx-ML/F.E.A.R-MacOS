@@ -263,7 +263,7 @@ static void read_archive(NSString *path, NSMutableDictionary<NSString *, NSNumbe
 /* the color textures of people: faces and hands, or their clothes and gear */
 static int kind_of(NSString *c)
 {
-    if ([c hasPrefix:@"guns\\skins_pv\\"]) return SURFACE_GUN;      /* of the player's view; others see simpler ones */
+    if ([c hasPrefix:@"guns\\skins_pv\\"]) return SURFACE_GUN;      /* soldiers hold the same ones: gp_enhance.m tells whose it is */
     if ([c isEqualToString:@"chars\\skins\\player_new_d.dds"]) return SURFACE_ARMS;
     if (![c hasPrefix:@"chars\\"]) return SURFACE_THING;
     NSString *name = c.lastPathComponent;

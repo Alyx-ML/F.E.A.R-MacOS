@@ -92,7 +92,7 @@ extern const gp_api gp_api_kernel32_core[], gp_api_kernel32_io[], gp_api_winmm[]
     gp_api_idirect3ddevice9_shader[], gp_api_idirect3ddevice9_draw[], gp_api_idirect3dvertexshader9[], gp_api_idirect3dpixelshader9[],
     gp_api_idirect3dvertexdeclaration9[], gp_api_d3dx9_fx[], gp_api_id3dxeffectpool[], gp_api_id3dxeffect[], gp_api_d3dx9_util[], gp_api_idirect3dvolumetexture9[],
     gp_api_eax[], gp_api_idirectsound8[], gp_api_idirectsoundbuffer8[], gp_api_idirectsound3dbuffer[],
-    gp_api_idirectsound3dlistener[], gp_api_ikspropertyset[], gp_api_idirectsoundnotify[], gp_api_msacm32[], gp_api_wsock32[], gp_api_ws2_32[], gp_api_dsound[], gp_api_idirect3dquery9[];
+    gp_api_idirectsound3dlistener[], gp_api_ikspropertyset[], gp_api_idirectsoundnotify[], gp_api_msacm32[], gp_api_wsock32[], gp_api_ws2_32[], gp_api_dsound[], gp_api_idirect3dquery9[], gp_api_detect[];
 
 const gp_api *const gp_api_tables[] = {
     gp_api_kernel32_core,
@@ -105,6 +105,6 @@ const gp_api *const gp_api_tables[] = {
     gp_api_idirect3ddevice9_shader, gp_api_idirect3ddevice9_draw, gp_api_idirect3dvertexshader9, gp_api_idirect3dpixelshader9,
     gp_api_idirect3dvertexdeclaration9, gp_api_d3dx9_fx, gp_api_id3dxeffectpool, gp_api_id3dxeffect, gp_api_d3dx9_util, gp_api_idirect3dvolumetexture9,
     gp_api_eax, gp_api_idirectsound8, gp_api_idirectsoundbuffer8, gp_api_idirectsound3dbuffer,
-    gp_api_idirectsound3dlistener, gp_api_ikspropertyset, gp_api_idirectsoundnotify, gp_api_msacm32, gp_api_wsock32, gp_api_ws2_32, gp_api_dsound, gp_api_idirect3dquery9,
+    gp_api_idirectsound3dlistener, gp_api_ikspropertyset, gp_api_idirectsoundnotify, gp_api_msacm32, gp_api_wsock32, gp_api_ws2_32, gp_api_dsound, gp_api_idirect3dquery9, gp_api_detect,
     NULL
 };
