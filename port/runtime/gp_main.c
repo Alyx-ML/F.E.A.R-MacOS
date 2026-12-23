@@ -36,7 +36,7 @@ static void keep_log(void)
 int main(int argc, char **argv)
 {
     char cache[1024];
-    if (argc == 3 && (!strcmp(argv[1], "--sharpen") || !strcmp(argv[1], "--count-textures"))) {       /* --sharpen <game dir>: the launcher's, without the game */
+    if (argc == 3 && (!strcmp(argv[1], "--sharpen") || !strcmp(argv[1], "--count-textures"))) {       /* --sharpen <game dir>: for developers, without the game */
         if (!realpath(argv[2], gp_game_dir)) gp_fatal("game folder %s not found", argv[2]);
         return gp_upscale_all(argv[1][2] == 'c');
     }

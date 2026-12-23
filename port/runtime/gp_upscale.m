@@ -8,7 +8,7 @@
    finds them): no smoke, fire or flashes, which are soft on purpose, no HUD, and no maps that hold numbers instead of colors.
    A texture is drawn as it is until its sharper version is ready. The best result of each is kept as a HEIC file in the caches folder,
    under a hash of the texture's pixels; the transparency comes from the game's texture each time.
-   gp_upscale_all() does the same for every texture of the game at once, without the game: the launcher starts it. */
+   gp_upscale_all() does the same for every texture of the game at once, without the game (--sharpen, for developers). */
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreML/CoreML.h>
 #import <ImageIO/ImageIO.h>

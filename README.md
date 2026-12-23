@@ -132,14 +132,10 @@ goes on the next time you are there. Only the best version of each texture stays
 Your weapon, sleeves and gloves go through the larger network a second time and end up at four times their size. That takes about
 a minute for each weapon, once, after you first hold it.
 
-To have the whole game done in advance, press **Do All Now** next to Sharper Textures and leave the launcher open. It goes
-through all 2,338 pictures that the original game shows on surfaces: colors, glowing signs and screens, bullet holes, blood, and
-the paintings of the menus. On an M4 Pro the first network takes about half an hour for all of them, and the larger one several
-hours more. You can stop at any time and go on later. It mostly uses the Neural Engine; the GPU helps while nobody has touched
-the Mac for two minutes. It waits while you play, on battery power, and when the Mac gets hot. The finished textures should take
-about 550 megabytes on the disk. Smoke, fire and flashes stay as they are, because they are soft on purpose, and so do the HUD,
-skies that are cube maps, pictures smaller than 16 pixels, and the maps that hold numbers instead of colors, such as shininess;
-Realistic Materials takes care of the relief.
+The original game shows 2,338 pictures on surfaces: colors, glowing signs and screens, bullet holes, blood, and the paintings of the
+menus. The finished textures of all of them should take about 550 megabytes on the disk. Smoke, fire and flashes stay as they are,
+because they are soft on purpose, and so do the HUD, skies that are cube maps, pictures smaller than 16 pixels, and the maps that
+hold numbers instead of colors, such as shininess; Realistic Materials takes care of the relief.
 
 **New weapons, gloves and sleeves** are part of the game for everyone, on the game's own animations. Every weapon keeps the shape, the parts,
 the markings and the colors that it has in the game, but is made again from scratch with 14 to 34 times the triangles: round barrels, real

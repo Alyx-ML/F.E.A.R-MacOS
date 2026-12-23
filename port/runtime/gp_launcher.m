@@ -360,8 +360,7 @@ typedef NS_ENUM(int, launcher_state) { SEARCHING, NO_GAME, SETUP, WEAPONS, FAILE
 @property (strong) NSTextField *status;
 @property (strong) NSPopUpButton *resolution, *display, *contact, *volumetric, *torch, *flash, *pbr, *sound;
 @property (copy) NSString *game, *problem, *details, *weapons_problem;
-@property (strong) NSTask *task, *sharpener;                /* sharpener: gp_upscale_all() */
-@property (strong) NSButton *sharpen_all;
+@property (strong) NSTask *task;
 @property (strong) NSTextField *hint;
 @property (strong) id<NSObject> awake;
 @property launcher_state state;
@@ -540,9 +539,6 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         [body addObject:[self row:@[text(@"Flashlight Shadows", 13, NSFontWeightRegular, C_TEXT), self.torch]]];
         [body addObject:[self row:@[text(@"Gunfire Light", 13, NSFontWeightRegular, C_TEXT), self.flash]]];
         [body addObject:[self row:@[text(@"Realistic Materials", 13, NSFontWeightRegular, C_TEXT), self.pbr]]];
-        self.sharpen_all = [NSButton buttonWithTitle:@"Do All Now" target:self action:@selector(sharpen:)];
-        self.sharpen_all.toolTip = @"Textures get sharper by themselves while you play. This does the whole game in advance, while this window is open. It takes hours, mostly on the Neural Engine, and is faster while nobody uses the Mac. You can stop at any time and go on later; what is done is kept.";
-        [body addObject:[self row:@[text(@"Sharper Textures", 13, NSFontWeightRegular, C_TEXT), self.sharpen_all]]];
         [body addObject:[self row:@[text(@"3D Sound", 13, NSFontWeightRegular, C_TEXT), self.sound]]];
         [body addObject:play];
         if (self.untested) [body addObject:text(@"This version of F.E.A.R. hasn't been tested with this app. If something doesn't work, please report it on GitHub.", 12, NSFontWeightRegular, C_WARN)];
@@ -769,59 +765,8 @@ static const int sizes[][2] = { {1280,720}, {1600,900}, {1920,1080}, {2560,1440}
         });
     });
 }
-/* the textures of the whole game, in a process of its own: this app without the game (gp_main.c) */
-- (void)stop_sharpening
-{
-    NSTask *t = self.sharpener;
-    self.sharpener = nil;
-    if (t.isRunning) { [t terminate]; [t waitUntilExit]; }
-}
-- (IBAction)sharpen:(id)sender
-{
-    (void)sender;
-    if (self.sharpener) {
-        [self stop_sharpening];
-        self.sharpen_all.title = @"Do All Now";
-        self.hint.stringValue = @"Stopped. What is done is kept, and Do All Now goes on from there.";
-        return;
-    }
-    NSPipe *out = [NSPipe pipe];
-    NSTask *t = [NSTask new];
-    t.executableURL = NSBundle.mainBundle.executableURL;
-    t.arguments = @[@"--sharpen", self.game];
-    t.standardOutput = out; t.standardError = NSFileHandle.fileHandleWithNullDevice;
-    NSMutableData *partial = [NSMutableData data];
-    out.fileHandleForReading.readabilityHandler = ^(NSFileHandle *h) {
-        NSData *data = h.availableData;
-        if (!data.length) h.readabilityHandler = nil;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (t != self.sharpener) return;
-            if (!data.length) {
-                [t waitUntilExit];
-                self.sharpener = nil;
-                self.sharpen_all.title = @"Do All Now";
-                if (t.terminationStatus == 0) self.hint.stringValue = @"The textures of the whole game are sharp.";
-                else if (t.terminationStatus != 2) self.hint.stringValue = @"Not all textures could be sharpened. Do All Now tries the rest again.";
-                return;
-            }
-            [partial appendData:data];
-            NSRange nl;
-            while ((nl = [partial rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, partial.length)]).location != NSNotFound) {
-                NSString *line = [[NSString alloc] initWithData:[partial subdataWithRange:NSMakeRange(0, nl.location)] encoding:NSUTF8StringEncoding];
-                [partial replaceBytesInRange:NSMakeRange(0, nl.location + 1) withBytes:NULL length:0];
-                NSRange after = [line hasPrefix:@"PROGRESS "] ? [line rangeOfString:@" " options:0 range:NSMakeRange(9, line.length - 9)] : NSMakeRange(NSNotFound, 0);
-                if (after.location != NSNotFound) self.hint.stringValue = [line substringFromIndex:after.location + 1];
-                else if ([line hasPrefix:@"The"]) self.hint.stringValue = line;      /* why it cannot start */
-            }
-        });
-    };
-    if (![t launchAndReturnError:nil]) { out.fileHandleForReading.readabilityHandler = nil; self.hint.stringValue = @"This app is damaged. Download it again."; return; }
-    self.sharpener = t;
-    self.sharpen_all.title = @"Stop";
-}
 - (void)stop_task
 {
-    [self stop_sharpening];
     if (self.task.isRunning) {
         NSTask *t = self.task;
         stop_tree(t.processIdentifier);
