@@ -1023,9 +1023,36 @@ static void smooth_mask(id<MTL4ComputeCommandEncoder> ce, kept_mask *m, const do
     shown_mask = m->t[m->cur];
 }
 
-/* Where the flashlight is, from the eye: in the left hand. From right beside the eye, its shadows would hide behind what casts them. A wall
-   beside the player may be nearer than the hand: TORCH_NEAR lets the light through what is that close to it. */
-static const double torch_offset[3] = { -32, 0, 4 }, torch_down = 55;      /* down in the world, wherever the eye looks */
+/* Where the flashlight is, from the eye: held out to the left, a little above the eyes. From right beside the eye, its shadows would hide
+   behind what casts them. From lower down, those of tables and chairs would go up the walls and leave the floor. Beside a wall it is
+   nearer (torch_reach), and TORCH_NEAR lets the light through what is still too close to it. */
+static const double torch_offset[3] = { -50, 0, 4 }, torch_up = 10;         /* up in the world, wherever the eye looks */
+static float torch_reach = 1;                              /* how much of that way is free, 0 to 1 */
+/* How far a line gets from `from` before it meets a triangle of the level (Moeller and Trumbore): 0 to 1 of `way` */
+static float free_way(const float from[3], const float way[3], const void *v, uint32_t stride, uint32_t nv, const uint16_t *index, uint32_t count, int32_t base)
+{
+    float low[3], high[3], most = 1;
+    for (int k = 0; k < 3; k++) { low[k] = fminf(from[k], from[k] + way[k]); high[k] = fmaxf(from[k], from[k] + way[k]); }
+    for (uint32_t i = 0; i + 2 < count; i += 3) {
+        float p[3][3];
+        for (int j = 0; j < 3; j++) {
+            const int64_t at = base + (int64_t)index[i + (uint32_t)j];
+            if (at < 0 || at >= nv) return most;
+            memcpy(p[j], (const uint8_t *)v + (size_t)at * stride, 12);
+        }
+        bool away = false;
+        for (int k = 0; k < 3 && !away; k++) away = (p[0][k] < low[k] && p[1][k] < low[k] && p[2][k] < low[k]) || (p[0][k] > high[k] && p[1][k] > high[k] && p[2][k] > high[k]);
+        if (away) continue;
+        float a[3], b[3], c[3], n[3], m[3];
+        for (int k = 0; k < 3; k++) { a[k] = p[1][k] - p[0][k]; b[k] = p[2][k] - p[0][k]; c[k] = from[k] - p[0][k]; }
+        for (int k = 0; k < 3; k++) { const int x = (k + 1) % 3, y = (k + 2) % 3; n[k] = way[x] * b[y] - way[y] * b[x]; m[k] = c[x] * a[y] - c[y] * a[x]; }
+        const float det = a[0] * n[0] + a[1] * n[1] + a[2] * n[2];
+        if (fabsf(det) < 1e-6f) continue;
+        const float u = (c[0] * n[0] + c[1] * n[1] + c[2] * n[2]) / det, w = (way[0] * m[0] + way[1] * m[1] + way[2] * m[2]) / det, t = (b[0] * m[0] + b[1] * m[1] + b[2] * m[2]) / det;
+        if (u >= 0 && w >= 0 && u + w <= 1 && t >= 0 && t < most) most = t;
+    }
+    return most;
+}
 static id<MTL4ArgumentTable> ttable;                       /* surfaces with holes in the light of the flashlight */
 static void begin_casters(id<MTL4RenderCommandEncoder> enc, uint32_t res, bool clip)
 {
@@ -1261,7 +1288,7 @@ static bool torch_light(void)
     light_reset();
     light.casters = torch.casters; light.n = torch.n; light.torch = true; light.directional = false; light.cam = c; light.range = 1.0 / inv;
     const double up = sqrt(world.c.r[0][1] * world.c.r[0][1] + world.c.r[1][1] * world.c.r[1][1] + world.c.r[2][1] * world.c.r[2][1]);
-    for (int i = 0; i < 3; i++) light.light[i] = at[i] + torch_offset[i] - torch_down * world.c.r[i][1] / up;
+    for (int i = 0; i < 3; i++) light.light[i] = at[i] + torch_reach * (torch_offset[i] + torch_up * world.c.r[i][1] / up);
     torch.ready = light_resolve();
     light = game;
     if (torch.ready) ran[RAN_TORCH]++;
@@ -2665,11 +2692,12 @@ static void opaque_done(void)
     if (gp_enh.temporal) keep_opaque();
 }
 
-/* The level for the sound: what is drawn with the matrix that most of the "Ambient" block has. Only known after it. */
+static bool torch_on(void) { return gp_enh.torch && torch.seen && frame_number - torch.seen <= 1; }
+/* The level for the sound and the flashlight: what is drawn with the matrix that most of the "Ambient" block has. Only known after it. */
 static struct { int view; uint32_t n; struct { int vote; const void *v; uint32_t stride, nv; const uint16_t *i; uint32_t count; int32_t base; } part[1024]; } heard;
 void gp_enh_level(const void *v, uint32_t stride, uint32_t nv, const uint16_t *i, uint32_t count, int32_t base)
 {
-    if (!gp_ac_ready() || view.vote < 0 || view.index != view.main || D.rt[0] != D.backbuffer || !D.rs[14] || strcmp(gp_fx_last_technique, "Ambient")) return;
+    if (!(gp_ac_ready() || torch_on()) || view.vote < 0 || view.index != view.main || D.rt[0] != D.backbuffer || !D.rs[14] || strcmp(gp_fx_last_technique, "Ambient")) return;
     if (heard.view != view.index) { heard.view = view.index; heard.n = 0; }
     if (heard.n < 1024) heard.part[heard.n++] = (__typeof__(heard.part[0])){ view.vote, v, stride, nv, i, count, base };
 }
@@ -2684,6 +2712,13 @@ static void level_done(void)
     if (heard.view == view.index && best >= 0 && camera_of(view.votes[best].m, &c)) {
         double at[3] = { 0 };
         for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) at[i] -= c.r[j][i] * c.t[j];
+        /* the way from the eye to the flashlight and a little beyond */
+        const float gap = 12;
+        float from[3], way[3], room = 1, reach = 0;
+        for (int i = 0; i < 3; i++) { from[i] = (float)at[i]; way[i] = i == 1 ? (float)torch_up : 0; for (int j = 0; j < 3; j++) way[i] += (float)(c.r[j][i] * torch_offset[j]); reach += way[i] * way[i]; }
+        reach = sqrtf(reach);
+        for (int i = 0; i < 3; i++) way[i] *= (reach + gap) / reach;
+        reach += gap;
         const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         const bool pause = now - last > 500000000ull;
         last = now;
@@ -2696,9 +2731,12 @@ static void level_done(void)
                 if (pause || !level || nknown == 16) { level++; nknown = 0; }
                 known[nknown++] = id;
             }
+            if (torch_on()) room = fminf(room, free_way(from, way, heard.part[k].v, heard.part[k].stride, heard.part[k].nv, heard.part[k].i, heard.part[k].count, heard.part[k].base));
             gp_ac_level(level, heard.part[k].v, heard.part[k].stride, heard.part[k].nv, heard.part[k].i, heard.part[k].count, heard.part[k].base);
         }
         gp_ac_camera(at);
+        const float free = fmaxf(room * reach - gap, 0) / (reach - gap);
+        torch_reach = free < torch_reach ? free : torch_reach + (free - torch_reach) * fminf(6 * (float)frame_time, 1);
     }
     heard.n = 0;
 }
@@ -2736,7 +2774,7 @@ int gp_enh_draw_begin(void)
         if (gp_enh.tonemap || gp_enh.hdr || gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.smaa || gp_enh.soft || gp_enh.torch || gp_enh.flash || gp_enh.blur || gp_enh.temporal || gp_ac_ready()) vote_for();
         if ((gp_enh.tonemap || gp_enh.hdr || gp_enh.ao || gp_enh.pcss || gp_enh.ssr || gp_enh.gi || gp_enh.flash) && view.index == view.main) take_material();
         /* gunfire comes without a warning */
-        torch.casts = (gp_enh.pcss || gp_enh.flash || (gp_enh.torch && torch.seen && frame_number - torch.seen <= 1)) && view.index == view.main;
+        torch.casts = (gp_enh.pcss || gp_enh.flash || torch_on()) && view.index == view.main;
         return GP_ENH_PLAIN;
     }
     const bool filling = color && !strcmp(gp_fx_last_technique, "PointFill");

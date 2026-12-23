@@ -98,7 +98,8 @@ glows a little, and what stands in the light throws its shadow through it. Gun s
 under a lamp and dark in the shadow. It needs Contact-Hardening Shadows (PCSS) too.
 
 The flashlight always throws shadows, which the original game does not have: people, walls and objects throw moving shadows in
-its light, with soft edges further from what casts them. They do not depend on any setting.
+its light, with soft edges further from what casts them. They do not depend on any setting. The light is held out to the left, at
+about the height of the eyes, so that furniture throws its shadow onto the floor.
 
 **Gunfire Light** is off by default. In the original game the light of a shot ends after a few meters. Switch it on in the
 launcher, and shots and other flashes light up what is around them about three times as far, with moving shadows. It needs

@@ -136,11 +136,12 @@ struct Disk {
 static uint tap_count(float texels, constant PC &k) { return clamp(uint(texels * 8.0f), min(12u, k.taps), k.taps); }
 
 // a pixel as the light sees it
-struct LP { float3 P, N, T, B; float dr, pd, bias, angle, z; bool plane; float known; };           // known: 0 or 1 when nothing has to be searched
+// known: 0 or 1 when nothing has to be searched; skims: the light runs almost along the surface
+struct LP { float3 P, N, T, B; float dr, pd, bias, angle, z; bool plane, skims; float known; };
 static LP lit_point(uint2 g, uint2 p, constant PC &k)
 {
     LP o;
-    o.known = 1.0f; o.z = 1.0e9f;
+    o.known = 1.0f; o.z = 1.0e9f; o.skims = false;
     if (g.y == 0u) return o;
     o.z = geo_z(g);
     o.P = to_light(geo_pos(float2(p) - k.shift, o.z, k), k); o.dr = length(o.P); // shadows compare distances closely, for them the shift counts
@@ -151,12 +152,12 @@ static LP lit_point(uint2 g, uint2 p, constant PC &k)
     o.known = 0.0f;
     if (facing < -0.1f && !geo_held(g)) return o;                                                // turned away from the light
     o.known = -1.0f;
-    o.plane = facing > 0.05f;
+    o.plane = facing > 0.05f; o.skims = !o.plane && facing > 0.0f;
     o.pd = dot(o.N, o.P);
     if (geo_held(g)) {
         // Its tip may be inside a wall: like the game's own shadows, the light is looked for near the eyes. Faces that turn away from
         // it get none anyway, by their normal maps.
-        o.known = -1.0f; o.plane = false;
+        o.known = -1.0f; o.plane = o.skims = false;
         o.P = to_light(geo_pos(float2(p) - k.shift, 0.4f * o.z, k), k); o.dr = max(length(o.P), 1e-3f); dir = o.P / o.dr;
     }
     o.T = normalize(abs(dir.y) < 0.9f ? cross(dir, float3(0, 1, 0)) : cross(dir, float3(1, 0, 0))); o.B = cross(dir, o.T);
@@ -172,8 +173,11 @@ static LP lit_point(uint2 g, uint2 p, constant PC &k)
 static float caster(depthcube<float> map, thread const LP &o, float2 at, constant PC &k)
 {
     float3 q = o.P + o.T * at.x + o.B * at.y, a = abs(q), s = q / max3(a.x, a.y, a.z);
-    float3 h = select((floor((s * 0.5f + 0.5f) / k.texel) + 0.5f) * k.texel * 2.0f - 1.0f, s, abs(s) > 0.999999f || !o.plane);
+    float3 h = select((floor((s * 0.5f + 0.5f) / k.texel) + 0.5f) * k.texel * 2.0f - 1.0f, s, abs(s) > 0.999999f || !(o.plane || o.skims));
     float len = length(h), tb = k.near * k.far / (k.far - map.sample(s_near, h) * (k.far - k.near)) * len;
+    // Where the light skims, one texel of the map covers a long piece of the surface, at very different distances: what stands above
+    // the plane of the surface throws a shadow, the surface itself never does.
+    if (o.skims) return tb < length(q) - 0.6f && dot(o.N, h) / len * tb - o.pd > 0.1f + k.slack + 0.0006f * (o.dr + o.z) ? tb : -1.0f;
     // the plane comes from the depth buffer: a small error of its slope grows with the distance from the pixel
     float tr = o.plane ? clamp(o.pd / min(dot(o.N, h) / len, -0.02f), 0.6f * o.dr, 1.5f * o.dr) - 0.012f * length(at) : length(q);
     return tb < tr - o.bias ? tb : -1.0f;
