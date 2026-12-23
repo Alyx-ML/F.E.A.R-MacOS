@@ -188,3 +188,80 @@ kernel void smoke_light(texture3d<float, access::read_write> grid [[texture(1)]]
     // in the game's own units, in which the lights of a surface are added up
     grid.write(grid.read(g) + float4(min(light * max(k.color.rgb, 0.0f) * 0.25f, 4.0f), 0.0f), g);
 }
+
+// ------------------------------------------------------------------------------------------------ lamps outside of the screen
+// For the light probes (probes.metal): what the camera has not seen yet is lit all the same. A small shadow map of all six sides around a
+// lamp, of the level alone (gp_enhance.m, unseen_light), tells where its light arrives. The color of those surfaces is not known: they count as a medium gray. Once the
+// camera sees them, dd_remember puts in what they really look like, and dd_lamp leaves them alone.
+constant float UNSEEN_COLOR = 0.45f;                                     // as the game stores colors
+static float3 dd_side(uint face, float2 u)                               // through the point u, -1..1, of a face of the cube
+{
+    switch (face) {
+    case 0u: return float3(1.0f, -u.y, -u.x); case 1u: return float3(-1.0f, -u.y, u.x);
+    case 2u: return float3(u.x, 1.0f, u.y);   case 3u: return float3(u.x, -1.0f, -u.y);
+    case 4u: return float3(u.x, -u.y, 1.0f);  default: return float3(-u.x, -u.y, -1.0f);
+    }
+}
+// where the ray d meets something, from the lamp; w: 0 nothing
+static float4 dd_met(depthcube<float> map, float3 d, constant VL &k)
+{
+    constexpr sampler s(filter::nearest);
+    const float z = map.sample(s, d), m = k.near / max(1.0f - z * (k.far - k.near) / k.far, 1e-6f);
+    return z >= 1.0f || z <= 0.0f ? float4(0.0f) : float4(d * (m / max3(abs(d.x), abs(d.y), abs(d.z))), 1.0f);
+}
+kernel void dd_lamp(device Cell *cells [[buffer(1)]], constant DD &k [[buffer(0)]], constant VL &l [[buffer(5)]], texture2d<uint, access::read> geo [[texture(0)]],
+                    depthcube<float> map [[texture(2)]], texture2d<float> image [[texture(4)]], texturecube<float> around [[texture(5)]], uint3 g [[thread_position_in_grid]])
+{
+    constexpr sampler lin(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    const float side = float(map.get_width()), one = 2.0f / side;
+    const float2 u = (float2(g.xy) + 0.5f) * one - 1.0f;
+    const float4 q = dd_met(map, dd_side(g.z, u), l);
+    const float r = length(q.xyz), s = r / l.light.w;
+    if (q.w == 0.0f || r < 24.0f || s >= 1.0f) return;
+    // the surface through the neighbors, on the side where they are nearer to this place
+    const float4 a = dd_met(map, dd_side(g.z, u + float2(one, 0.0f)), l), b = dd_met(map, dd_side(g.z, u - float2(one, 0.0f)), l);
+    const float4 c = dd_met(map, dd_side(g.z, u + float2(0.0f, one)), l), d = dd_met(map, dd_side(g.z, u - float2(0.0f, one)), l);
+    const float da = a.w > 0.0f ? distance(a.xyz, q.xyz) : 1e9f, db = b.w > 0.0f ? distance(b.xyz, q.xyz) : 1e9f;
+    const float dc = c.w > 0.0f ? distance(c.xyz, q.xyz) : 1e9f, dd = d.w > 0.0f ? distance(d.xyz, q.xyz) : 1e9f;
+    if (min(da, db) > 1e8f || min(dc, dd) > 1e8f) return;
+    float3 n = cross(da < db ? a.xyz - q.xyz : q.xyz - b.xyz, dc < dd ? c.xyz - q.xyz : q.xyz - d.xyz);
+    if (dot(n, n) < 1e-8f) return;
+    n = normalize(n);
+    float lit = -dot(n, q.xyz) / r;
+    if (lit < 0.0f) { n = -n; lit = -lit; }
+    if (lit < 0.05f) return;                                             // two surfaces, one behind the other, look like a steep one
+    // Near the lamp many of these rays end in one cell. About one of them is to count, or the lamps that reach a cell would push each other out.
+    const float slant = 1.0f + dot(u, u), rays = k.cell * k.cell * lit * slant * sqrt(slant) / (r * r * one * one);
+    uint h = (g.x * 73856093u) ^ (g.y * 19349663u) ^ (g.z * 83492791u) ^ (k.frame * 2654435761u); h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+    if (float(h & 0xffffu) / 65536.0f * rays > 1.0f) return;
+    const float3 w = dd_move(k.to_world, l.light.xyz) + q.xyz, v = dd_move(k.to_view, w);
+    const int3 at = int3(floor((w - n * 0.15f * k.cell) / k.cell)), o = at - k.cell0.xyz;
+    if (any(o < 0) || any(o >= CELLS)) return;
+    // what the camera sees, or sees through, it knows better
+    if (v.z > 1.0f) {
+        const float2 p = (v.xy * k.proj.xy / v.z * float2(1.0f, -1.0f) * 0.5f + 0.5f) * float2(k.size);
+        if (all(p >= 0.0f) && all(p < float2(k.size) - 1.0f)) {
+            const uint2 seen = geo.read(uint2(p) >> 1u, 1u).xy;
+            if (seen.y == 0u || geo_z(seen) > v.z - 2.0f * k.cell) return;
+        }
+    }
+    const float4 e = float4(v, 1.0f);
+    float3 color = max(l.color.rgb, 0.0f) * lit * (1.0f - s * s) * UNSEEN_COLOR;
+    if (l.kind == V_SPOT) {
+        const float across = dot(l.tex[3], e);
+        const float2 t = float2(dot(l.tex[0], e), dot(l.tex[1], e)) / max(across, 1e-5f);
+        if (across <= 0.0f || any(t < 0.0f) || any(t > 1.0f)) return;
+        color *= image.sample(lin, t, level(2.0f)).rgb;
+    } else if (l.kind == V_CUBE) color *= around.sample(lin, float3(dot(l.tex[0], e), dot(l.tex[1], e), dot(l.tex[2], e)), level(2.0f)).rgb;
+    color = decode_near(min(color, 0.95f));
+    if (max3(color.r, color.g, color.b) < 0.0005f) return;
+    device Cell &cell = cells[dd_at(at, CELLS)];
+    const uint stamp = dd_stamp(at, CELLS, k.cell0.w);
+    if (cell.stamp == stamp) {
+        if (cell.light.a > GUESSED || dot(dd_normal(cell.normal), n) < 0.3f) return;      // seen before; the other side of a thin wall
+        // the lamps take turns: the brighter ones count more, and one that goes dark still fades
+        const float3 was = float3(cell.light.rgb);
+        color = mix(was, color, max3(color.r, color.g, color.b) > max3(was.r, was.g, was.b) ? 0.25f : 0.06f);
+    }
+    cell.light = half4(half3(color), GUESSED); cell.normal = dd_pack(n); cell.stamp = stamp;
+}

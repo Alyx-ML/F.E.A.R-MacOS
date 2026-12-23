@@ -604,11 +604,26 @@ static void light_begin(void)
     light.range = 1.0 / inv;
 }
 
+/* the object about to be drawn is part of the level: it stands where the level stands */
+static bool stands_still(void)
+{
+    float m[16];
+    camera c;
+    if (!world.ok || world.frame != frame_number + 1 || !gp_fx_applied_param("mObjectToClip", 4, 4, m) || !camera_of(m, &c)) return false;
+    if (fabs(c.px / world.c.px - 1) > 1e-4 || fabs(c.py / world.c.py - 1) > 1e-4) return false;
+    for (int i = 0; i < 3; i++) {
+        if (fabs(c.t[i] - world.c.t[i]) > 0.05) return false;
+        for (int j = 0; j < 3; j++) if (fabs(c.r[i][j] - world.c.r[i][j]) > 1e-4) return false;
+    }
+    return true;
+}
 void gp_enh_caster(const gp_enh_draw *d)
 {
     if (!light.casters) light.casters = calloc(MAX_CASTERS, sizeof *light.casters);
     if (light.n == MAX_CASTERS) { gp_log("PCSS: more than %d casters for one light", MAX_CASTERS); return; }
-    light.casters[light.n++] = *d;
+    light.casters[light.n] = *d;
+    light.casters[light.n].held = false;
+    light.casters[light.n++].vote = gp_enh.gi && stands_still() ? world_vote() : -1;
 }
 
 /* The cube faces that the visible part of the light's sphere lies in: only there the mask reads the map. rect: pixels; returns
@@ -1103,6 +1118,7 @@ static float lamp_size(double range)
     if (q > 1e-9 && u > 1e-9) size *= fminf(fmaxf((float)(q / u) * 0.8f, 0.35f), 1.2f);
     return size;
 }
+static void unseen_light(const mask_constants *mask_, const int32_t rect[4]);
 /* draws the casters around the light and makes the mask; false when the light cannot be handled */
 static bool light_resolve(void)
 {
@@ -1188,6 +1204,7 @@ static bool light_resolve(void)
     for (int i = 0; i < light.n && layers; i++) if (!light.torch || !light.casters[i].held) draw_caster(enc, &light.casters[i], layers);
     [enc endEncoding];
     gp_gputime_mark("shadow map");
+    unseen_light(&k, rect);
 
     /* 2. the mask */
     k.proj[0] = (float)light.cam.px; k.proj[1] = (float)light.cam.py; k.proj[2] = (float)light.cam.a; k.proj[3] = (float)light.cam.b;
@@ -1573,13 +1590,14 @@ int gp_enh_fill_lamps(uint32_t channel[4])
     return fill.reg;
 }
 
-static void fill_cube(fill_lamp *l, id<MTLTexture> map, bool still, bool fresh, const double light_[3])
+/* casters: surfaces, or the shadow volumes of the lamp */
+static void fill_cube(fill_lamp *l, id<MTLTexture> map, bool still, bool fresh, const double light_[3], const gp_enh_draw *casters, int ncasters, bool surfaces)
 {
     static int list[MAX_CASTERS];
     const int still_vote = world_vote();
     int n = 0;
     if (still && fresh && l->walls) { memset(l->walls, 0, WALLS * sizeof *l->walls); l->nwalls = 0; }
-    for (int i = 0; i < torch.n; i++) if (!torch.casters[i].held && (torch.casters[i].vote == still_vote) == still && (!still || new_wall(l, &torch.casters[i]))) list[n++] = i;
+    for (int i = 0; i < ncasters; i++) if (!casters[i].held && (casters[i].vote == still_vote) == still && (!still || new_wall(l, &casters[i]))) list[n++] = i;
     if (!n && !fresh) return;
     MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
     rp.depthAttachment.texture = map;
@@ -1591,7 +1609,7 @@ static void fill_cube(fill_lamp *l, id<MTLTexture> map, bool still, bool fresh, 
     id<MTL4RenderCommandEncoder> enc = [D.cmd renderCommandEncoderWithDescriptor:rp];
     if (!enc) gp_fatal("Metal: cannot open the shadow map pass");
     GP_SYNC_BARRIER(enc);
-    begin_casters(enc, (uint32_t)map.width, true);
+    begin_casters(enc, (uint32_t)map.width, surfaces);
     caster_constants cc = { .near = FILL_NEAR, .far = l->range * 1.05f, .faces = 0 | 1 << 3 | 2 << 6 | 3 << 9 | 4 << 12 | 5 << 15 };
     for (int i = 0; i < 3; i++) {
         double t = 0;
@@ -1599,8 +1617,51 @@ static void fill_cube(fill_lamp *l, id<MTLTexture> map, bool still, bool fresh, 
         cc.m[i][0] = (float)(world.c.r[0][i] / world.c.px); cc.m[i][1] = (float)(world.c.r[1][i] / world.c.py); cc.m[i][2] = (float)world.c.r[2][i]; cc.m[i][3] = (float)t;
     }
     [vtable setAddress:gp_transient(&cc, sizeof cc, 256, NULL) atIndex:19];
-    for (int i = 0; i < n; i++) draw_caster(enc, &torch.casters[list[i]], 6);
+    for (int i = 0; i < n; i++) draw_caster(enc, &casters[list[i]], 6);
     [enc endEncoding];
+}
+/* What the lamps shine on where the camera does not look, for the light probes. The large shadow maps have only the sides that the screen
+   needs. So each lamp with shadows also gets a small map of all six sides that stays, as those of the fill lamps do: of its shadow
+   volumes that stand still and of the level's surfaces, each drawn once. In each frame one of the lamps has its turn: probes() reads
+   its map (volumetric.metal, dd_lamp). */
+enum { UNSEEN = 32, UNSEEN_MAP = 64 };
+static struct { fill_lamp lamp[UNSEEN]; volume v; uint32_t frame, lamps, before; double time; bool ready; } unseen;
+static void unseen_light(const mask_constants *mask_, const int32_t rect[4])
+{
+    if (!gp_enh.gi || !stays || light.directional || light.torch || light.flash || view.index != view.main || !world_frame_ok()) return;
+    if (unseen.frame != frame_number + 1) {
+        const double time = CACurrentMediaTime();
+        if (time - unseen.time > 0.7) for (int i = 0; i < UNSEEN; i++) unseen.lamp[i].drawn = 0;       /* a level was loaded: other walls */
+        unseen.time = time;
+        unseen.before = unseen.frame == frame_number ? unseen.lamps : 0;
+        unseen.frame = frame_number + 1; unseen.lamps = 0; unseen.ready = false;
+    }
+    if (unseen.lamps++ != frame_number % MAX(unseen.before, 1u)) return;
+    double at[3];
+    to_world(light.light, at);
+    fill_lamp *l = NULL, *oldest = &unseen.lamp[0];
+    for (int i = 0; i < UNSEEN && !l; i++) {
+        fill_lamp *o = &unseen.lamp[i];
+        if (o->seen < oldest->seen) oldest = o;
+        if (o->seen && fabs(o->range / light.range - 1) < 0.02 && fabs(o->at[0] - at[0]) + fabs(o->at[1] - at[1]) + fabs(o->at[2] - at[2]) < 3) l = o;
+    }
+    if (!l) { l = oldest; memcpy(l->at, at, sizeof l->at); l->range = (float)light.range; l->drawn = 0; }
+    l->seen = frame_number + 1;
+    if (!l->still) l->still = texture(MTLTextureTypeCube, GP_ENH_MAP_FORMAT, UNSEEN_MAP, UNSEEN_MAP, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    mask_constants k = *mask_;
+    k.near = FILL_NEAR; k.far = l->range * 1.05f;                           /* as in fill_cube */
+    if (!light_volume(&unseen.v, rect, l->still, &k) || unseen.v.k.hands > 0) return;
+    double from[3];                                                       /* where the map was begun, not where a swinging lamp is now */
+    for (int j = 0; j < 3; j++) { from[j] = world.c.t[j]; for (int o = 0; o < 3; o++) from[j] += world.c.r[j][o] * l->at[o]; unseen.v.k.light[j] = (float)from[j]; }
+    const bool fresh = !l->drawn;
+    fill_cube(l, l->still, true, fresh, from, torch.casters, torch.n, true);
+    if (light.n) {
+        /* the hash table is kept: only a fresh map empties it */
+        fill_cube(l, l->still, true, false, from, light.casters, light.n, false);
+    }
+    l->drawn++;
+    gp_gputime_mark("unseen: shadow map");
+    unseen.ready = true;
 }
 /* before the first lamp, with the geometry and the ambient occlusion of this frame */
 static void fill_masks(void)
@@ -1664,9 +1725,9 @@ static void fill_masks(void)
             l->drawn = 0;
         }
         const bool first = !l->drawn;
-        if (!first || fresh++ < 3) { fill_cube(l, l->still, true, first, light_[i]); l->drawn++; }
+        if (!first || fresh++ < 3) { fill_cube(l, l->still, true, first, light_[i], torch.casters, torch.n, true); l->drawn++; }
         l->moves = moving && far[i] < 1200;
-        if (l->moves) fill_cube(l, l->moving, false, true, light_[i]);
+        if (l->moves) fill_cube(l, l->moving, false, true, light_[i], torch.casters, torch.n, true);
     }
     gp_gputime_mark("fill lamps: shadow maps");
     /* 2. the masks */
@@ -1962,6 +2023,13 @@ static void probes(id<MTL4ComputeCommandEncoder> ce)
     between_dispatches(ce);
     STEP("dd_remember", (k.half_size[0] + 1) / 2, (k.half_size[1] + 1) / 2, 1, 8, 8, 1);
     between_dispatches(ce);
+    if (unseen.ready && unseen.frame == frame_number + 1) {
+        bind_volume(&unseen.v, scene);                     /* gives every kind of texture something to hold */
+        [ctable setAddress:far.constants atIndex:0];
+        [ctable setAddress:gp_transient(&unseen.v.k, sizeof unseen.v.k, 256, NULL) atIndex:5];
+        STEP("dd_lamp", UNSEEN_MAP, UNSEEN_MAP, 6, 8, 8, 1);
+        between_dispatches(ce);
+    }
     gp_gputime_mark_in(ce, "dd_remember");
     STEP("dd_trace", PROBE_RAYS, k.count, 1, 32, 1, 1);
     between_dispatches(ce);

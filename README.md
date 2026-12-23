@@ -226,8 +226,9 @@ The game's own switches for EAX and hardware sound in Options > Audio have no ef
 - Offscreen views, such as security monitors and mirrors, keep the original shadows and have no ambient occlusion,
   screen-space reflections, indirect light or volumetric light.
 - Screen-space reflections only know what is on the screen: reflections fade out towards its edges.
-  Bounce light remembers what you have seen within about 16 meters, so a room you enter needs a moment to fill with light, and
-  a lamp that goes out behind you still lights the room until you look at that place again.
+  Bounce light remembers what you have seen within about 16 meters, and adds what the shadow-casting lamps on the screen shine on
+  outside of it. The color of those places is not known until you look at them: until then they count as gray. A lamp that goes out
+  behind you still lights the room until you look at that place again.
 
 ## Build from source
 
