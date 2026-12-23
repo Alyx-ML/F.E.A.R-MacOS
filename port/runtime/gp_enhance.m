@@ -960,7 +960,7 @@ static void apply_volumetric(void)
     full_screen(@"vol_apply_fs", glow_map, gp_res_at(D.backbuffer)->tex, OVER, NULL, 0);
 }
 
-#define TORCH_NEAR 24.0f
+#define TORCH_NEAR 40.0f
 /* The game holds the flashlight almost at the eye, which sees no shadows from there. They fall as from a hand below and beside it:
    view space, still inside the space that the player takes up. */
 /* ================================================================ between the ambient light and the lamps (shaders/lamps.metal) */
@@ -1023,7 +1023,9 @@ static void smooth_mask(id<MTL4ComputeCommandEncoder> ce, kept_mask *m, const do
     shown_mask = m->t[m->cur];
 }
 
-static const double torch_offset[3] = { -8, -16, -13 };
+/* Where the flashlight is, from the eye: in the left hand. From right beside the eye, its shadows would hide behind what casts them. A wall
+   beside the player may be nearer than the hand: TORCH_NEAR lets the light through what is that close to it. */
+static const double torch_offset[3] = { -30, -38, 4 };
 static id<MTL4ArgumentTable> ttable;                       /* surfaces with holes in the light of the flashlight */
 static void begin_casters(id<MTL4RenderCommandEncoder> enc, uint32_t res, bool clip)
 {
@@ -2570,7 +2572,7 @@ static void settle_light(void)
 {
     if (!view.material || !view.based) return;
     gp_res *bb = gp_res_at(D.backbuffer);
-    struct { float shade; uint32_t on; float pad[2]; } k = { 0.4f, (gp_enh.ao ? 1 : 0) | (bb->tex.pixelFormat == MTLPixelFormatRGBA16Float ? 2 : 0), { 0 } };
+    struct { float shade; uint32_t on; float pad[2]; } k = { 0.9f, (gp_enh.ao ? 1 : 0) | (bb->tex.pixelFormat == MTLPixelFormatRGBA16Float ? 2 : 0), { 0 } };
     if (!k.on) return;
     need_geometry(&world.c);
     bind_extra(1, geometry); bind_extra(2, surface_color); bind_extra(3, scene_base);

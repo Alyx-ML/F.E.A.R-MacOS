@@ -574,7 +574,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
             sum += s.rgb * w; n += w;
         }
         float3 e = n > 0.0f ? bounced(sum / n, k.light, c) : float3(0.0f);
-        if (k.on & ON_AO) e *= mix(1.0f, saturate(visibility.read(uint2(p)).x), 0.6f);      // corners stay dark: the bounced light does not get there either
+        if (k.on & ON_AO) e *= mix(1.0f, saturate(visibility.read(uint2(p)).x), 0.85f);     // corners stay dark: the bounced light does not get there either
         if (k.on & SHOW_GI) return float4(encode(e), dst.a);
         c += e * decode(albedo.read(uint2(p)).rgb);
     }
@@ -634,7 +634,8 @@ fragment float4 settle_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d
         // where no color of the surface is known, there is nothing to divide by
         c = max(mix(c, held, smoothstep(0.04f, 0.15f, own)), before);
     }
-    if ((k.on & 1u) && !geo_held(g)) c = before + (c - before) * pow(mix(1.0f, saturate(visibility.read(p).x), k.shade), 1.0f / 2.2f);
+    // open surfaces keep all of the light: only corners, gaps and what lies on the floor get darker
+    if ((k.on & 1u) && !geo_held(g)) c = before + (c - before) * pow(mix(1.0f, saturate(visibility.read(p).x / 0.85f), k.shade), 1.0f / 2.2f);
     return float4(c, dst.a);
 }
 

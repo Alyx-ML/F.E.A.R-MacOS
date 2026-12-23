@@ -61,6 +61,10 @@ typedef struct {
     float gain;                       /* at the end of the last block; negative: it has just started */
     bool placed;                      /* the game knows where it is, and does not say so (find_places) */
     vec3 at;                          /* from the listener, in the axes of the world */
+    bool gun;                         /* the sound of a weapon */
+    enum { NOT_OWN, IN_HANDS, AT_FEET } own;     /* the player's: the game gives these no place at all */
+    float louder;                     /* as loud from there as it was on both sides */
+    uint32_t fresh;                   /* just started, and its place not known yet: the blocks that it waits for it at the most */
     float inner;                      /* in the middle of it the sound is all around; centimeters */
     int refs;                         /* guest COM objects referencing this buffer */
 } dsbuf;
@@ -146,7 +150,7 @@ static void event_set(uint32_t h) { gp_event_set(h); }
 /* The game has three kinds of sounds. Only one of them gets a place in DirectSound. The "ambient" ones (machines, fires, drips) have one as
    well, but the game puts them straight ahead of the player, wherever that is, or in the middle. What it reads from the disk while it plays,
    and what it finds no 3D buffer for, goes only to the left or right. All of their places are in the engine's list of sounds. */
-static struct { gaddr manager; bool looked; } engine_list;
+static struct { gaddr manager; bool looked, names; } engine_list;
 static gaddr find_bytes(const char *module, const uint8_t *what, uint32_t n)
 {
     const gp_module *m = gp_module_by_name(module);
@@ -168,10 +172,26 @@ static void look_for_list(void)
         const gp_module *m = gp_module_by_name("FEAR.exe");
         if (f >= m->base && f < m->base + m->size - 6 && rd8(f) == 0xa1 && rd8(f + 5) == 0xc3) engine_list.manager = rd32(f + 1);
     }
+    /* mov eax, [edi+8]; test eax, eax; ..; mov eax, [eax+8]; mov ecx, [eax+18h] (the file's name) */
+    static const uint8_t name[] = { 0x8b, 0x47, 0x08, 0x85, 0xc0, 0x74, 0x13, 0x83, 0xf9, 0x01, 0x7c, 0x21, 0x8b, 0x40, 0x08, 0x8b, 0x48, 0x18 };
+    engine_list.names = engine_list.manager && find_bytes("FEAR.exe", name, sizeof name);
+    gp_log("sound: %s", engine_list.names ? "the player's own weapon is heard from the hands" : "this version of the game does not tell which sounds are the player's weapon");
     gp_log("sound: %s", engine_list.manager ? "every sound with a place is heard from there" : "this version of the game does not tell the places of its ambient sounds");
 }
 static bool in_guest(gaddr a) { return a >= 0x10000 && a < 0xfffe0000u; }
 static float rdf(gaddr a) { float f; memcpy(&f, G(a), 4); return f; }
+/* the file that a sound of the engine's list comes from, such as guns\\Snd\\Pistol\\fire.wav */
+static void name_of(gaddr s, char name[128])
+{
+    name[0] = 0;
+    gaddr p = engine_list.names ? rd32(s + 8) : 0;
+    if (in_guest(p)) p = rd32(p + 8); else return;
+    if (in_guest(p)) p = rd32(p + 0x18); else return;
+    if (!in_guest(p)) return;
+    int i = 0;
+    for (; i < 127; i++) if (!(name[i] = (char)rd8(p + (uint32_t)i))) break;
+    name[i] = 0;
+}
 /* on the game's thread, once per frame and when a sound starts */
 static void find_places(void)
 {
@@ -183,12 +203,12 @@ static void find_places(void)
     if (n > (0x718 - 0x31c) / 4) return;
     const vec3 ear = { rdf(m + 0x734), rdf(m + 0x738), rdf(m + 0x73c) };
     os_unfair_lock_lock(&mix_lock);
-    for (int i = 0; i < MAX_BUF; i++) bufs[i].placed = false;
+    for (int i = 0; i < MAX_BUF; i++) { bufs[i].placed = bufs[i].gun = false; bufs[i].own = NOT_OWN; bufs[i].fresh = 0; }
     for (uint32_t i = 0; i < n; i++) {
         const gaddr s = rd32(m + 0x31c + 4 * i);
         if (!in_guest(s)) continue;
         const uint32_t kind = rd32(s + 4);                    /* 0: has no place (music, menus, what is in the player's hands and ears) */
-        if (kind != 1 && kind != 2) continue;
+        if (kind > 2) continue;
         const gaddr mixed = rd32(s + 0xb4), solid = rd32(s + 0xb8), stream = rd32(s + 0xbc);
         const gaddr sample = solid ? solid + 0x74 : mixed ? mixed : stream;
         if (!in_guest(sample)) continue;
@@ -196,9 +216,19 @@ static void find_places(void)
         if (!in_guest(o) || rd32(o) != buf_vt || rd32(o + 8) >= MAX_BUF) continue;
         dsbuf *b = &bufs[rd32(o + 8)];
         if (!b->used || b->primary) continue;
+        char name[128];
+        name_of(s, name);
+        const bool weapon = strcasestr(name, "guns") != NULL, lies = strcasestr(name, "impacts") || strcasestr(name, "shells");
+        b->gun = weapon && !lies;
+        if (kind == 0) {
+            b->own = weapon ? IN_HANDS : strcasestr(name, "footsteps") ? AT_FEET : NOT_OWN;
+            b->louder = b->flags & DSBCAPS_CTRL3D ? 1 : 1.4142f;
+            continue;
+        }
         const vec3 at = { rdf(s + 0xd4) - ear.x, rdf(s + 0xd8) - ear.y, rdf(s + 0xdc) - ear.z };
         if (!isfinite(at.x + at.y + at.z)) continue;
         b->placed = true; b->at = at;
+        if (b->gun && at.x * at.x + at.y * at.y + at.z * at.z < 100 * 100) { b->own = IN_HANDS; b->louder = 1; }
         b->inner = kind == 1 ? fminf(fmaxf(rdf(s + 0xe0), 0), 2000) : 0;
     }
     os_unfair_lock_unlock(&mix_lock);
@@ -306,7 +336,8 @@ static void mix(float *dry, float *wet, uint32_t frames, bool steam)
         float vol = mb_gain(b->volume);
         float gl = vol * (b->pan > 0 ? mb_gain(-b->pan) : 1.0f), gr = vol * (b->pan < 0 ? mb_gain(b->pan) : 1.0f);
         double pitch = (double)(b->freq ? b->freq : b->rate) / RATE;
-        const bool solid = (b->flags & DSBCAPS_CTRL3D) && b->channels == 1, somewhere = ds_mode != 2 && (solid || b->placed);
+        const bool solid = (b->flags & DSBCAPS_CTRL3D) && b->channels == 1, somewhere = ds_mode != 2 && (solid || b->placed || b->own);
+        if (b->fresh) { b->fresh--; continue; }
         float to[3] = { 0, 0, 1 }, meters = 0, blend = 1;
         if (somewhere) {
             if (solid) vol *= place(b, to, &meters, &pitch);
@@ -316,6 +347,11 @@ static void mix(float *dry, float *wet, uint32_t frames, bool steam)
                 to[0] = d.x * r.x + d.y * r.y + d.z * r.z; to[1] = d.x * u.x + d.y * u.y + d.z * u.z; to[2] = d.x * f.x + d.y * f.y + d.z * f.z;
                 meters = dist * METERS;
                 if (b->inner > 0) blend = fminf(dist / (0.5f * b->inner), 1);
+            }
+            if (b->own) {                                     /* it moves with the head: right, up, ahead */
+                static const float hands[3] = { 0.30f, -0.25f, 0.65f }, feet[3] = { 0, -1.6f, 0.15f };
+                memcpy(to, b->own == IN_HANDS ? hands : feet, sizeof to);
+                meters = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]); blend = 1; vol *= b->louder;
             }
             const float flat = sqrtf(to[0] * to[0] + to[2] * to[2]), pan = flat > 1e-6f ? blend * to[0] / flat : 0;
             gl = vol * sqrtf((1 - pan) * 0.5f); gr = vol * sqrtf((1 + pan) * 0.5f);
@@ -365,7 +401,7 @@ static void mix(float *dry, float *wet, uint32_t frames, bool steam)
             const float low = (float)e->direct + (float)e->obstruction * e->obstruction_lf + (float)e->occlusion * e->occlusion_lf;
             const float high = (float)(e->direct + e->direct_hf + e->obstruction + e->occlusion);
             h->band[0] = mb_gain((int32_t)low); h->band[1] = mb_gain((int32_t)((low + high) / 2)); h->band[2] = mb_gain((int32_t)high);
-            h->echo = ds_mode == 1 || vol <= 0 ? 0 : echo_of(b, vol, meters) / vol;
+            h->echo = ds_mode == 1 || vol <= 0 ? 0 : (b->gun ? 2.0f : 1.0f) * echo_of(b, vol, meters) / vol;       /* a shot fills the room */
             for (uint32_t f = 0; f < frames; f++) h->mono[f] = f < n ? line[0][f] * (was + (vol - was) * (float)(f + 1) / (float)frames) : 0;
             continue;
         }
@@ -756,7 +792,12 @@ static uint32_t Play_(gp_thread *t)
     if (!ds_t0) ds_t0 = (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
     dsbuf *b = buf(A(0));
     os_unfair_lock_lock(&mix_lock);
-    if (!b->playing) { static uint32_t starts; b->serial = ++starts; b->gain = -1; }
+    if (!b->playing) {
+        static uint32_t starts;
+        b->serial = ++starts; b->gain = -1;
+        /* The engine puts it into its list right after this. A shot is over its loudest part before the next frame, so it waits for its place. */
+        b->fresh = engine_list.manager && gp_ds_surround() ? 48000 / 30 / GP_AC_FRAMES + 1 : 0;
+    }
     b->playing = true;
     b->looping = (A(3) & 1) != 0;
     if (getenv("GP_TRACE_DS")) gp_log("DS[%.1fs] Play buf %u: %uch %uHz %ubit %u bytes flags 0x%x freq %u looping %d volume %d", (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9 - ds_t0, rd32(A(0) + 8), b->channels, b->rate, b->bits, b->bytes, b->flags, b->freq, b->looping, b->volume);
