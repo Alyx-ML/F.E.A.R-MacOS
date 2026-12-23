@@ -196,7 +196,7 @@ static float2 blockers(depthcube<float> map, thread const LP &o, constant PC &k)
     return float2(1.0f - n / float(k.blockers), n > 0.0f ? sum / n : -1.0f);
 }
 
-// The search runs for one pixel of each 2x2. Most of the screen is fully lit or in the umbra: pcss_tiles finds the tiles of 8x8
+// The search runs for one pixel of each 4x4: it looks at a disk much wider than that. Most of the screen is fully lit or in the umbra: pcss_tiles finds the tiles of 8x8
 // pixels where that is so all around, and pcss_point has nothing to do there. Where the light does not arrive at all, contact
 // shadows need not be looked for either.
 #define TILE_FAR 0.75f                          // beyond the light's reach
@@ -205,20 +205,26 @@ kernel void pcss_search(texture2d<uint, access::read> geo [[texture(0)]], depthc
                         texture2d<float, access::write> out [[texture(2)]], constant PC &k [[buffer(0)]],
                         uint2 g [[thread_position_in_grid]])
 {
-    uint2 cell = g + k.origin / 2u;
-    LP o = lit_point(geo.read(cell, 1u).xy, cell * 2u, k);
+    const uint2 cell = g + k.origin / 4u, at = cell * 2u + uint2(k.frame, k.frame >> 1u) % 2u;       // another pixel of the cell in each frame
+    LP o = lit_point(geo.read(at, 1u).xy, at * 2u, k);
     float2 b = o.known >= 0.0f ? float2(o.known, -1.0f) : blockers(map, o, k);
     out.write(float4(b, min(o.z, 6.0e4f), o.known == 1.0f && o.z < 1.0e9f ? 1.0f : 0.0f), cell);
 }
 kernel void pcss_tiles(texture2d<float, access::read> found [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
-                       constant PC &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
+                       texture2d<uint, access::read> geo [[texture(2)]], constant PC &k [[buffer(0)]], uint2 g [[thread_position_in_grid]])
 {
     uint2 tile = g + k.origin / 8u;
-    int2 first = int2(k.origin / 2u), last = int2(k.last);
-    float low = 1.0f, high = 0.0f, far = 1.0f;
-    for (int y = -1; y <= 4 && !(low < 1.0f && high > 0.0f); y++) for (int x = -1; x <= 4; x++) {
-        float4 f = found.read(uint2(clamp(int2(tile * 4u) + int2(x, y), first, last)));
-        low = min(low, f.x); high = max(high, f.x); far = min(far, f.w);
+    int2 first = int2(k.origin / 4u), last = int2(k.last);
+    float low = 1.0f, high = 0.0f, far = 1.0f, front = 1.0e9f, back = 0.0f;
+    for (int y = -1; y <= 2 && !(low < 1.0f && high > 0.0f); y++) for (int x = -1; x <= 2; x++) {
+        float4 f = found.read(uint2(clamp(int2(tile * 2u) + int2(x, y), first, last)));
+        low = min(low, f.x); high = max(high, f.x); far = min(far, f.w); front = min(front, f.z); back = max(back, f.z);
+    }
+    // something thin that the search did not hit, such as a railing, may be lit differently from what is around it
+    if (low == 1.0f || high == 0.0f) for (uint i = 0u; i < 16u; i++) {
+        const uint2 q = geo.read(tile * 4u + uint2(i & 3u, i >> 2u), 1u).xy;
+        const float z = q.y == 0u ? 6.0e4f : min(geo_z(q), 6.0e4f);
+        if (z < 0.97f * front || z > 1.03f * back) { low = far = 0.0f; high = 1.0f; break; }
     }
     out.write(float4(far == 1.0f ? TILE_FAR : low == 1.0f ? 1.0f : high == 0.0f ? 0.0f : 0.5f), tile);
 }
@@ -237,7 +243,7 @@ kernel void pcss_point(texture2d<uint, access::read> geo [[texture(0)]], depthcu
     LP o = lit_point(gp, p, k);
     if (o.known >= 0.0f || most <= 0.0f) { mask.write(float4(min(o.known, most)), p); return; }
     float low = 1.0f, high = 0.0f, sum = 0.0f, n = 0.0f;
-    int2 first = int2(k.origin / 2u), last = int2(k.last), at = int2(p / 2u);
+    int2 first = int2(k.origin / 4u), last = int2(k.last), at = int2(p / 4u);
     for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
         float4 f = found.read(uint2(clamp(at + int2(x, y), first, last)));
         if (abs(f.z - o.z) > 2.0f + 0.05f * o.z) continue;                       // another surface

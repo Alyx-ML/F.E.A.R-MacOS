@@ -77,7 +77,7 @@ your player profile.
 | Option | Values | Default | What it does |
 |---|---|---|---|
 | Anti-Aliasing | Off, SMAA 1x, MetalFX Temporal, SMAA 2x | SMAA 2x | Smooths jagged edges. SMAA 2x (T2x) also combines two frames, which calms fine lines that flicker. MetalFX Temporal combines many and takes the place of SMAA. |
-| Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Medium | Keeps bounced light out of corners, creases and the places where objects touch, down to the relief of a surface. Direct light stays clean, and colored surfaces tint their own corners. |
+| Ambient Occlusion (CORTAO) | Off, Low, Medium, Maximum | Medium | Keeps bounced light out of corners, creases and the places where objects touch, down to the relief of a surface. The light of lamps and of the flashlight keeps some of that darkness too, and colored surfaces tint their own corners. |
 | Bloom (Dual Kawase) | Off, Low, Medium, Maximum | Low | Bright lights glow softly. |
 | Contact-Hardening Shadows (PCSS) | Off, Low, Medium, Maximum | Medium | Shadows are sharp at the point of contact and soften with distance, more so under large lamps. The game's fill lamps, which have no shadows in the original, get them too. Off uses the original stencil shadows. |
 | HDR Display Output (EDR) | Off, On | On | Lamps, bright sky, sparks and highlights rise above normal white, with their color and detail, on Apple XDR and other HDR displays. Shadows and midtones stay as they are. |
@@ -99,7 +99,8 @@ under a lamp and dark in the shadow. It needs Contact-Hardening Shadows (PCSS) t
 
 The flashlight always throws shadows, which the original game does not have: people, walls and objects throw moving shadows in
 its light, with soft edges further from what casts them. They do not depend on any setting. The light is held out to the left, at
-about the height of the eyes, so that furniture throws its shadow onto the floor.
+about the height of the eyes, so that furniture throws its shadow onto the floor. With ambient
+occlusion on, corners and the places where things touch also stay darker in the light of lamps and of the flashlight.
 
 **Gunfire Light** is off by default. In the original game the light of a shot ends after a few meters. Switch it on in the
 launcher, and shots and other flashes light up what is around them about three times as far, with moving shadows. It needs

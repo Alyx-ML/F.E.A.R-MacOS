@@ -1,7 +1,8 @@
 // What lies between the game's ambient light and its lamps, and what makes both smooth over several frames (gp_enhance.m):
 //   ao_accum     the mean of the ambient occlusion over the last frames
 //   ao_fs        darkens the ambient light, before any lamp is added; what is colored tints its own corners
-//   mask_accum   the mean of a lamp's shadow mask over the last frames
+//   ao_open      what the ambient occlusion leaves of the lamps' own light: corners keep some darkness when a lamp shines into them
+//   mask_accum   the mean of a lamp's shadow mask over the last frames; shown: times ao_open
 //   lamp_shade   the shadows of one of the game's fill lamps, which have none of their own, at half size
 //   lamp_accum   their mean over the last frames
 //   lamp_apply   all of them at full size, times the ambient occlusion: the game's fill lamps are multiplied by it (gp_sm.c, sm_key.lamps)
@@ -63,14 +64,21 @@ fragment float4 ao_fs(FV in [[stage_in]], texture2d<float, access::read> visibil
     return float4(pow(saturate(max(float3(v), ((v * x + y) * v + w) * v)), 1.0f / 2.2f), 1.0f);
 }
 
+kernel void ao_open(texture2d<float, access::read> visibility [[texture(0)]], texture2d<float, access::write> out [[texture(1)]], texture2d<uint, access::read> geo [[texture(2)]],
+                    uint2 p [[thread_position_in_grid]])
+{
+    const uint2 g = geo.read(p).xy;
+    // the scene is gamma encoded; what is as good as open stays as bright as it was
+    out.write(float4(g.y == 0u || geo_held(g) ? 1.0f : pow(mix(1.0f, saturate(visibility.read(p).x / 0.9f), 0.8f), 1.0f / 2.2f)), p);
+}
 kernel void mask_accum(texture2d<float, access::read> now [[texture(0)]], texture2d<float> hist [[texture(1)]], texture2d<float, access::write> out [[texture(2)]],
-                       texture2d<uint, access::read> geo [[texture(3)]], texture2d<uint, access::read> was [[texture(4)]], constant LM &k [[buffer(0)]],
-                       uint2 at [[thread_position_in_grid]])
+                       texture2d<uint, access::read> geo [[texture(3)]], texture2d<uint, access::read> was [[texture(4)]], texture2d<float, access::read> open [[texture(5)]],
+                       texture2d<float, access::write> shown [[texture(6)]], constant LM &k [[buffer(0)]], uint2 at [[thread_position_in_grid]])
 {
     const int2 p = int2(at) + k.rect.xy;
     float c = now.read(uint2(p)).x;
     const uint2 g = geo.read(uint2(p)).xy;
-    if (g.y == 0u || geo_held(g)) { out.write(float4(c), uint2(p)); return; }
+    if (g.y == 0u || geo_held(g)) { out.write(float4(c), uint2(p)); shown.write(float4(c), uint2(p)); return; }
     float sum = 0.0f, sq = 0.0f, low = 1.0f, high = 0.0f;
     for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
         float s = now.read(uint2(clamp(p + int2(x, y) * 2, k.rect.xy, k.rect.zw - 1))).x;
@@ -85,6 +93,7 @@ kernel void mask_accum(texture2d<float, access::read> now [[texture(0)]], textur
         }
     }
     out.write(float4(c), uint2(p));
+    shown.write(float4(k.on != 0u ? c * open.read(uint2(p)).x : c), uint2(p));
 }
 
 // The nearer of what stands still around the lamp and what is on the screen now and moves, as caster()
