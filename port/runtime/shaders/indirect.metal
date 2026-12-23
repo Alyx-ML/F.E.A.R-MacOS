@@ -119,7 +119,7 @@ kernel void gi_accum(texture2d<float, access::read> now [[texture(0)]], texture2
             }
             m1 /= 9.0f;
             float3 dev = sqrt(max(m2 / 9.0f - m1 * m1, 0.0f)) + 0.002f;
-            c.rgb = mix(clamp(hist.sample(lin, uv).rgb, m1 - dev, m1 + dev), c.rgb, 0.07f);
+            c.rgb = mix(clamp(hist.sample(lin, uv).rgb, m1 - dev, m1 + dev), c.rgb, 0.05f);
         }
     }
     out.write(c, g);

@@ -567,7 +567,7 @@ static struct {
     bool open, volumes, blurless;     /* open: since the stencil was cleared no light was drawn; volumes: some went into the stencil;
                                          blurless: the game's blur of the stencil was left out */
 } light;
-static id<MTLTexture> mask, shown, found, tiles, contact_mask, cube_map, flat_map, torch_map;
+static id<MTLTexture> mask, found, tiles, contact_mask, cube_map, flat_map, torch_map;
 
 /* the constants of the layered caster pass: gp_sm.c, struct sm_shadow */
 typedef struct { float m[3][4]; float near, far; uint32_t directional, faces; } caster_constants;
@@ -988,11 +988,7 @@ static bool geometry_before(void) { return world.valid && geometry_was && geomet
 enum { LAMP_STANDS, LAMP_FAR, LAMP_IN_HAND, MASKS = 10 };
 typedef struct { int kind; double at[3]; uint32_t frame; int32_t rect[4]; id<MTLTexture> t[2]; int cur; } kept_mask;
 static kept_mask kept_masks[MASKS];
-static id<MTLTexture> shown_mask;                         /* the mask of the last light with shadows */
-static id<MTLTexture> open_mask;                          /* what the ambient occlusion leaves of a lamp's light, 1 in the open */
-static uint32_t open_frame;
-static bool only_open;                                    /* the light about to be drawn has no shadows: open_mask alone */
-static bool open_ready(void) { return gp_enh.ao && open_mask && open_frame == frame_number + 1 && view.index == view.main; }
+static id<MTLTexture> shown_mask;                         /* what gp_enh_mask() returns */
 static kept_mask *mask_of(int kind, const double at[3])
 {
     kept_mask *oldest = NULL;
@@ -1010,7 +1006,6 @@ static void smooth_mask(id<MTL4ComputeCommandEncoder> ce, kept_mask *m, const do
 {
     between_constants k = between();
     k.valid = m->frame == frame_number && geometry_before();
-    k.on = open_ready();
     memcpy(k.rect, rect, sizeof k.rect); memcpy(k.rect_was, m->rect, sizeof k.rect_was);
     for (int i = 0; i < 2; i++) {
         if (m->t[i] && (m->t[i].width != mask.width || m->t[i].height != mask.height)) { drop(&m->t[i]); k.valid = 0; }
@@ -1018,14 +1013,14 @@ static void smooth_mask(id<MTL4ComputeCommandEncoder> ce, kept_mask *m, const do
     }
     between_dispatches(ce);
     [ctable setAddress:gp_transient(&k, sizeof k, 256, NULL) atIndex:0];
-    id<MTLTexture> const t[7] = { mask, m->t[m->cur], m->t[m->cur ^ 1], geometry, k.valid ? geometry_was : geometry, k.on ? open_mask : mask, shown };
-    for (NSUInteger i = 0; i < 7; i++) [ctable setTexture:t[i].gpuResourceID atIndex:i];
+    id<MTLTexture> const t[5] = { mask, m->t[m->cur], m->t[m->cur ^ 1], geometry, k.valid ? geometry_was : geometry };
+    for (NSUInteger i = 0; i < 5; i++) [ctable setTexture:t[i].gpuResourceID atIndex:i];
     [ce setArgumentTable:ctable];
     [ce setComputePipelineState:kernel("mask_accum", -1)];
     [ce dispatchThreads:MTLSizeMake((NSUInteger)(rect[2] - rect[0]), (NSUInteger)(rect[3] - rect[1]), 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     m->cur ^= 1; m->frame = frame_number + 1;
     memcpy(m->at, at, sizeof m->at); memcpy(m->rect, rect, sizeof m->rect);
-    shown_mask = shown;
+    shown_mask = m->t[m->cur];
 }
 
 /* Where the flashlight is, from the eye: held out to the left, a little above the eyes. From right beside the eye, its shadows would hide
@@ -1111,7 +1106,7 @@ static float lamp_size(double range)
 /* draws the casters around the light and makes the mask; false when the light cannot be handled */
 static bool light_resolve(void)
 {
-    static const struct { uint32_t cube, flat, blockers, taps, kept; } quality[4] = { { 0, 0, 0, 0, 0 }, { 512, 1024, 12, 16, 12 }, { 768, 2048, 16, 32, 16 }, { 1024, 2048, 24, 64, 24 } };
+    static const struct { uint32_t cube, flat, blockers, taps, kept; } quality[4] = { { 0, 0, 0, 0, 0 }, { 512, 1024, 12, 16, 12 }, { 768, 2048, 16, 32, 16 }, { 1024, 2048, 24, 64, 16 } };
     static const float softness[4] = { 0, 1.0f, 1.1f, 1.2f };                  /* the size of the lights: with larger ones little is left of a shadow */
     const int level = gp_enh.pcss ? gp_enh.pcss : 2;       /* the flashlight has shadows without PCSS too */
     const uint32_t blockers = quality[level].blockers, taps = quality[level].taps;
@@ -1157,9 +1152,8 @@ static bool light_resolve(void)
     if (!*map) *map = texture(light.directional ? MTLTextureType2D : MTLTextureTypeCube, GP_ENH_MAP_FORMAT, res, res, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     gp_res *bb = gp_res_at(D.backbuffer);
     const uint32_t sw = (uint32_t)bb->tex.width, sh = (uint32_t)bb->tex.height;
-    if (mask && (mask.width != sw || mask.height != sh)) { drop(&mask); drop(&shown); drop(&found); drop(&tiles); drop(&contact_mask); }
+    if (mask && (mask.width != sw || mask.height != sh)) { drop(&mask); drop(&found); drop(&tiles); drop(&contact_mask); }
     if (!mask) mask = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, sw, sh, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
-    if (!shown) shown = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, sw, sh, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
     if (!tiles) tiles = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, (sw + 7) / 8, (sh + 7) / 8, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
     if (!contact_mask) contact_mask = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, sw, sh, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
     if (!found) found = texture(MTLTextureType2D, MTLPixelFormatRGBA16Float, (sw + 3) / 4, (sh + 3) / 4, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
@@ -1210,7 +1204,7 @@ static bool light_resolve(void)
     const int kind = light.directional ? LAMP_FAR : light.torch ? LAMP_IN_HAND : LAMP_STANDS;
     kept_mask *keep = !light.flash && view.index == view.main && world_frame_ok() ? mask_of(kind, place) : NULL;
     k.frame = keep ? 1 + frame_number % 1024 : 0;
-    if (keep) k.taps = quality[level].kept;               /* the mean of many frames needs fewer in each */
+    if (keep) { k.taps = quality[level].kept; if (k.blockers > 16) k.blockers = 16; }      /* the mean of many frames needs fewer in each */
     shown_mask = mask;
     /* What does not need each other runs side by side: the search and the clearing; contact shadows and the light in the air. */
     volume v = {0};
@@ -1259,7 +1253,7 @@ static bool light_resolve(void)
     if (gp_debug_tracing()) gp_log("T PCSS %s light: %d casters, %dx%d pixels", light.directional ? "directional" : "point", light.n, r - l, b - t);
     return true;
 }
-id<MTLTexture> gp_enh_mask(void) { return only_open ? open_mask : shown_mask; }
+id<MTLTexture> gp_enh_mask(void) { return shown_mask; }
 
 /* ---------------------------------------------------------------- the shadows of the flashlight */
 static struct {
@@ -1819,7 +1813,7 @@ static void near_depth(id<MTL4ComputeCommandEncoder> ce, int part)       /* 0, a
 /* returns the reflected light of this frame */
 static id<MTLTexture> reflections(id<MTL4ComputeCommandEncoder> ce, uint32_t before, id<MTLTexture> light_map)
 {
-    static const struct { uint32_t div, steps; } quality[4] = { { 0, 0 }, { 2, 32 }, { 2, 56 }, { 2, 88 } };
+    static const struct { uint32_t div, steps; } quality[4] = { { 0, 0 }, { 2, 32 }, { 2, 56 }, { 2, 72 } };
     static id<MTLTexture> now, hist[2], zhist[2];
     static uint32_t last_frame;
     static int cur;
@@ -1989,7 +1983,7 @@ _Static_assert(sizeof(indirect_constants) == 128, "indirect_constants differs fr
 /* returns the light on the surfaces, at half size */
 static id<MTLTexture> indirect_light(id<MTL4ComputeCommandEncoder> ce, uint32_t before)
 {
-    static const struct { uint32_t slices, steps; } quality[4] = { { 0, 0 }, { 1, 8 }, { 2, 8 }, { 3, 12 } };
+    static const struct { uint32_t slices, steps; } quality[4] = { { 0, 0 }, { 1, 8 }, { 2, 8 }, { 2, 12 } };
     static const float part[4] = { 0, 0.55f, 0.8f, 1.0f };
     const float strength[4] = { 0, part[1] * bounce_most, part[2] * bounce_most, bounce_most };
     static id<MTLTexture> now, hist[2], smooth[2];
@@ -2670,14 +2664,6 @@ static void ambient_done(void)
         id<MTL4ComputeCommandEncoder> ce = [D.cmd computeCommandEncoder];
         GP_SYNC_BARRIER(ce);
         ambient_occlusion(ce, &world.c);
-        if (open_mask && (open_mask.width != visibility.width || open_mask.height != visibility.height)) drop(&open_mask);
-        if (!open_mask) open_mask = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, visibility.width, visibility.height, 1, MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead);
-        id<MTLTexture> const t[3] = { visibility, open_mask, geometry };
-        for (NSUInteger i = 0; i < 3; i++) [ctable setTexture:t[i].gpuResourceID atIndex:i];
-        [ce setArgumentTable:ctable];
-        [ce setComputePipelineState:kernel("ao_open", -1)];
-        [ce dispatchThreads:MTLSizeMake(visibility.width, visibility.height, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-        open_frame = frame_number + 1;
         [ce endEncoding];
         D.pass_invalid = true;
         bind_extra(1, geometry); bind_extra(2, surface_color);
@@ -2760,7 +2746,7 @@ static void level_done(void)
 int gp_enh_draw_begin(void)
 {
     D.gbuffer = nil; D.material_map = D.color_map = 0;
-    torch.casts = only_open = false;
+    torch.casts = false;
     fill.reg = -1;
     /* The game softens a light's shadow by drawing the stencil into the alpha channel of another target, blurring it and copying it
        into the scene's alpha. Where PCSS makes the shadow, or nothing went into the stencil, these three passes have no use. */
@@ -2810,18 +2796,11 @@ int gp_enh_draw_begin(void)
             if (!light.ready) { torch.ready = false; if ((light.ready = light_resolve())) ran[RAN_SHADOWS]++; }
             if (light.ready) { light.open = false; return GP_ENH_MASKED; }
         }
-        if (light.blurless) {
-            light.open = false;
-            smoke_plain_light();
-            if (gp_enh.volumetric) plain_light();
-            only_open = open_ready() && gp_res_at(D.ps);
-            return only_open ? GP_ENH_MASKED : GP_ENH_LIT;
-        }
+        if (light.blurless) { light.open = false; smoke_plain_light(); if (gp_enh.volumetric) plain_light(); return GP_ENH_LIT; }
     } else if (light_technique() && color) {
         if (torch_light()) return GP_ENH_MASKED;
         smoke_plain_light();
         if (gp_enh.volumetric) plain_light();
-        if (open_ready() && gp_res_at(D.ps) && D.rs[27] && !D.rs[52]) { only_open = true; return GP_ENH_MASKED; }
     }
     return GP_ENH_PLAIN;
 }

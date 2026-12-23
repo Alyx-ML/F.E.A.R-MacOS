@@ -637,7 +637,7 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
                 r /= sum;
             }
             if (k.on & SHOW_SSR) return r;
-            float fresnel = pow(1.0f - saturate(dot(normalize(even_bump(bump, geo, p, N, hi, -1, 1)), -normalize(v))), 4.0f);
+            float fresnel = r.a < 0.002f ? 0.0f : pow(1.0f - saturate(dot(normalize(even_bump(bump, geo, p, N, hi, -1, 1)), -normalize(v))), 4.0f);
             float3 F = saturate(saturate(m.rgb) * mirror(m.a) * (0.22f + 0.78f * fresnel) * k.mirror);
             c = c * (1.0f - F * r.a) + r.rgb * F;
         }
@@ -675,8 +675,9 @@ fragment float4 settle_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d
         c = max(mix(c, held, smoothstep(0.04f, 0.15f, own)), before);
     }
     // open surfaces keep all of the light: only corners, gaps and what lies on the floor get darker
-    const float open = saturate(visibility.read(p).x / 0.85f);
-    if ((k.on & 1u) && !geo_held(g)) c = before + (c - before) * pow(mix(1.0f, open * open, k.shade), 1.0f / 2.2f);
+    const float seen = visibility.read(p).x, open = saturate(seen / 0.85f), deep = mix(0.75f, 1.0f, saturate(seen / 0.6f));
+    // deep: where things touch the light goes further down, without a wider dark edge around them
+    if ((k.on & 1u) && !geo_held(g)) c = before + (c - before) * pow(mix(1.0f, open * open, k.shade), 1.0f / 2.2f) * deep;
     return float4(c, dst.a);
 }
 
