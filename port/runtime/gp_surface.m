@@ -312,6 +312,7 @@ static void read_types(void)
     for (NSString *dir in expansion ? @[root.stringByDeletingLastPathComponent, root] : @[root])
         for (NSString *f in [[fm contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)])
             if ([f.pathExtension caseInsensitiveCompare:@"Arch00"] == NSOrderedSame) read_archive([dir stringByAppendingPathComponent:f], materials, textures, named);
+    if (*gp_files_models_used()) read_archive(@(gp_files_models_used()), materials, textures, named);        /* last, as in the engine: it replaces the game's */
     [glows minusSet:named];
     colors = calloc(named.count + glows.count + 1, sizeof *colors);
     for (NSString *c in named) if (textures[c]) colors[ncolors++] = (struct color_of){ [textures[c] unsignedLongLongValue], kind_of(c) };
@@ -612,7 +613,9 @@ void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, int detail, int *
             uint64_t hash = 0;
             uint8_t *fine = NULL;                          /* the sharper texture, twice as large */
             const uint32_t w = (uint32_t)color.width, h = (uint32_t)color.height, own_w = (uint32_t)bumps.width, own_h = (uint32_t)bumps.height;
-            if (relief && ready && !flat && usable(color) && (!bumps || usable(bumps)) && (px = gp_surface_pixels(color, 0)) && (!bumps || (own = gp_surface_pixels(bumps, 0)))) {
+            /* a weapon's texture of this size is the player's own finer one (port/blender), and so is its normal map, relief and all */
+            const bool drawn = whose == SURFACE_GUN && w > LARGEST / 2;
+            if (relief && !drawn && ready && !flat && usable(color) && (!bumps || usable(bumps)) && (px = gp_surface_pixels(color, 0)) && (!bumps || (own = gp_surface_pixels(bumps, 0)))) {
                 hash = gp_surface_hash(px.contents, (size_t)w * h * 4, w, h);
                 fine = held && w <= LARGEST / 2 && h <= LARGEST / 2 ? gp_upscale_finer(hash, w, h) : NULL;
                 name = [NSString stringWithFormat:@"%llx %d %llx", hash, fine != NULL, own ? gp_surface_hash(own.contents, (size_t)own_w * own_h * 4, own_w, own_h) : 0ull];

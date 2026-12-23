@@ -606,7 +606,18 @@ fragment float4 apply_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<
 }
 
 // ------------------------------------------------------------------------------------------------ the weapon before the camera
-struct HA { float4 proj; uint2 size; uint on, pad; float radius, mirror, light, dark; };       // radius: how far surfaces shade each other
+constant float HELD_DETAIL = 0.7f;                                    // how much of the normal map's detail the weapon's reflection shows
+struct HA { float4 proj; uint2 size; uint on, fine; float radius, mirror, light, dark; };       // radius: how far surfaces shade each other
+// Part of the image around a place that the weapon does not cover: it must not mirror its own dark outline
+static float beside_weapon(texture2d<uint, access::read> geo, float2 uv, constant HA &k)
+{
+    float open = 0.0f;
+    for (int i = 0; i < 16; i++) {
+        float a = float(i) * 2.3999632f, r = sqrt((float(i) + 0.5f) / 16.0f) * 0.07f * float(k.size.y);
+        open += geo_held(geo.read(uint2(clamp(int2(uv * float2(k.size) + float2(cos(a), sin(a)) * r), int2(0), int2(k.size) - 1))).xy) ? 0.0f : 0.0625f;
+    }
+    return smoothstep(0.3f, 1.0f, open);
+}
 // Alchemy ambient occlusion (McGuire et al. 2011): samples on a spiral, turned for each pixel
 kernel void held_shade(texture2d<uint, access::read> geo [[texture(0)]], texture2d<float, access::write> out [[texture(1)]],
                        texture2d<float, access::read> color [[texture(2)]], constant HA &k [[buffer(0)]], uint2 p [[thread_position_in_grid]])
@@ -632,7 +643,8 @@ kernel void held_shade(texture2d<uint, access::read> geo [[texture(0)]], texture
     out.write(float4(saturate(1.0f - k.dark * sum / float(N))), p);
 }
 fragment float4 held_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<float, access::read> shade [[texture(0)]], texture2d<uint, access::read> geo [[texture(1)]],
-                        texture2d<float> room [[texture(2)]], texture2d<float, access::read> albedo [[texture(3)]], texture2d<float, access::read> mat [[texture(4)]], constant HA &k [[buffer(0)]])
+                        texture2d<float> room [[texture(2)]], texture2d<float, access::read> albedo [[texture(3)]], texture2d<float, access::read> mat [[texture(4)]],
+                        texture2d<float, access::read> bump [[texture(5)]], constant HA &k [[buffer(0)]])
 {
     int2 p = int2(in.pos.xy), hi = int2(k.size) - 1;
     const float4 color = albedo.read(uint2(p));
@@ -668,12 +680,35 @@ fragment float4 held_fs(FV in [[stage_in]], float4 dst [[color(0)]], texture2d<f
         if (k.on & 2u) c += room.sample(lin, 0.5f + 0.4f * float2(n.x, -n.y), level(5.0f)).rgb * decode(color.rgb) * (k.light * open);
         float4 m = mat.read(uint2(p));
         if ((k.on & 4u) && mirrors(m)) {
-            float3 r = reflect(to, n);
-            float fresnel = pow(1.0f - saturate(dot(n, -to)), 4.0f);
+            // the grooves and scratches of the normal map, turned with the face onto the averaged normal. A sharper mirror shows
+            // the faces again unless the mean is taken once more, further out and compared with the first one instead of the face.
+            float3 even = k.fine ? flat_n : n;                             // a fine model has the right normals itself
+            for (int i = 0; i < 24 && !k.fine; i++) {
+                float a = float(i) * 2.3999632f, d = sqrt((float(i) + 0.5f) / 24.0f), far = d * 0.022f * float(k.size.y);
+                uint2 s = geo.read(uint2(clamp(p + int2(float2(cos(a), sin(a)) * far), int2(0), hi))).xy;
+                if (s.y == 0u || !geo_held(s) || abs(geo_z(s) - z) > 0.06f * z) continue;
+                float3 o = geo_normal(s);
+                even += o * smoothstep(0.5f, 0.95f, dot(o, n)) * (1.0f - 0.8f * d * d);
+            }
+            even = normalize(even);
+            const float3 b = normalize(reflect(reflect(geo_bumped(bump.read(uint2(p)).xy, flat_n, k.fine ? 1.0f : HELD_DETAIL), flat_n), normalize(flat_n + even)));
+            const float3 r = reflect(to, b);
+            float fresnel = pow(1.0f - saturate(dot(b, -to)), 4.0f);
             float3 F = saturate(saturate(m.rgb) * mirror(m.a) * (0.3f + 0.7f * fresnel) * k.mirror);
             // a guess at what is behind the player: neither sharp nor bright, and with half of its color
-            float3 e = min(room.sample(lin, 0.5f + 0.42f * float2(r.x, -r.y), level(mix(5.0f, 3.5f, m.a))).rgb, 0.6f);
-            c = c * (1.0f - 0.5f * F) + mix(float3(dot(e, float3(0.3f, 0.59f, 0.11f))), e, 0.5f) * F * open;
+            const float sharp = smoothstep(0.35f, 0.75f, m.a);
+            const float2 ball = 0.5f + 0.42f * float2(r.x, -r.y);
+            float3 e = min(room.sample(lin, ball, level(mix(5.0f, 3.0f, sharp * beside_weapon(geo, ball, k)))).rgb, 0.7f);
+            e = mix(float3(dot(e, float3(0.3f, 0.59f, 0.11f))), e, 0.5f);
+            // What lies ahead is on the screen: the room is far away compared with the weapon, so the direction alone tells where.
+            if (r.z > 0.05f) {
+                const float2 at = r.xy / r.z * k.proj.xy, uv = 0.5f + 0.5f * float2(at.x, -at.y);
+                const float2 in_view = 1.0f - smoothstep(0.7f, 1.0f, abs(at));
+                float seen = in_view.x * in_view.y;
+                if (seen > 0.0f) seen *= beside_weapon(geo, uv, k);
+                if (seen > 0.0f) e = mix(e, min(room.sample(lin, uv, level(mix(5.0f, 2.0f, sharp))).rgb, 2.0f), seen);
+            }
+            c = c * (1.0f - 0.5f * F) + e * F * open;
         }
     }
     return float4(encode(c), dst.a);

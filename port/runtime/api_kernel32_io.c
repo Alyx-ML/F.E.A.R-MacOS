@@ -179,6 +179,7 @@ bool gp_files_models(const char *cache, char *out, size_t cap)
     snprintf(out, cap, "%s/../Models/" MODELS_ARCHIVE, cache);
     return access(out, R_OK) == 0;
 }
+const char *gp_files_models_used(void) { return models_archive; }
 static bool wants_models(void)
 {
     const char *v = getenv("GP_MODELS");                   /* developers: 0 for the game's own */

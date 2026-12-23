@@ -2550,7 +2550,8 @@ static void surface_effects(void)
 }
 
 /* the opaque part of the weapon and the arms is finished */
-typedef struct { float proj[4]; uint32_t size[2], on, pad; float radius, mirror, light, dark; } held_constants;       /* struct HA of enhance.metal */
+static bool held_fine;                                    /* the weapon's model is a fine one, whose faces are as they should look */
+typedef struct { float proj[4]; uint32_t size[2], on, fine; float radius, mirror, light, dark; } held_constants;       /* struct HA of enhance.metal */
 _Static_assert(sizeof(held_constants) == 48, "held_constants differs from the shader's struct");
 static void held_effects(void)
 {
@@ -2563,7 +2564,7 @@ static void held_effects(void)
     const bool room = scene && scene_frame == frame_number;
     held_constants k = { .proj = { (float)c.px, (float)c.py, (float)c.a, (float)c.b }, .size = { (uint32_t)w, (uint32_t)h },
                          .on = (gp_enh.ao ? ON_AO : 0) | (gp_enh.ssr && room ? ON_SSR : 0) | (gp_enh.gi && room ? ON_GI : 0),
-                         .radius = 7.0f, .mirror = mirror[gp_enh.ssr], .light = light[gp_enh.gi], .dark = 2.6f };
+                         .fine = held_fine, .radius = 7.0f, .mirror = mirror[gp_enh.ssr], .light = light[gp_enh.gi], .dark = 2.6f };
     if (shade && (shade.width != w || shade.height != h)) drop(&shade);
     if (!shade) shade = texture(MTLTextureType2D, MTLPixelFormatR8Unorm, w, h, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
     if (k.on & ON_AO) {
@@ -2581,7 +2582,7 @@ static void held_effects(void)
         D.pass_invalid = true;
     }
     id<MTLTexture> const none = geometry_level[3];
-    bind_extra(1, geometry); bind_extra(2, room ? scene : none); bind_extra(3, surface_color); bind_extra(4, material);
+    bind_extra(1, geometry); bind_extra(2, room ? scene : none); bind_extra(3, surface_color); bind_extra(4, material); bind_extra(5, relief);
     full_screen(@"held_fs", shade, bb->tex, OVER, &k, sizeof k);
     ran[RAN_HANDS]++;
 }
@@ -2759,7 +2760,10 @@ int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bu
         if (type == (SURFACE_HELD | 20) && !surface_held) type = 0;       /* the gun of a soldier, or one that lies about */
         if (lit && type & SURFACE_SKIN) { ran[RAN_PBR]++; return 3; }
         type &= SURFACE_HELD - 1;
-        if (surface_held && D.material_map) view.held = true;
+        if (surface_held && D.material_map) {
+            view.held = true;
+            if (type >= 20) held_fine = gp_res_at(*color)->tex.width > 1024;          /* as gp_surface.m: a weapon of port/blender */
+        }
     }
     /* 20 to 29 and 77 are kinds of metal, 9 is a wire fence */
     const bool metal = (type >= 20 && type <= 29) || type == 77 || type == 9;

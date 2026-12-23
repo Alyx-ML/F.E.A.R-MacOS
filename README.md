@@ -141,11 +141,15 @@ about 550 megabytes on the disk. Smoke, fire and flashes stay as they are, becau
 skies that are cube maps, pictures smaller than 16 pixels, and the maps that hold numbers instead of colors, such as shininess;
 Realistic Materials takes care of the relief.
 
-**Weapon and Hands** appears in the launcher once you have made finer models of the pistol, the gloves and the sleeves: rounder
-shapes, stitching, folds and worn edges, on the game's own animations. A script makes them from your copy of the game in less than
-a minute; no models are in this repository or in the app. It needs Python 3 with numpy, scipy, opencv-python and Pillow. From a
-copy of this repository, run `python3 port/blender/make.py "<your game folder>"`. *Original* in the launcher switches back to the game's own
-models. The other weapons keep their shapes so far.
+**Weapon and Hands** appears in the launcher once you have made finer models of the weapons, the gloves and the sleeves, on the game's
+own animations. Every weapon keeps the shape, the parts, the markings and the colors that it has in the game, but is made again from
+scratch with 14 to 29 times the triangles: round barrels, real screws, seams, vents and checkering, engraved lettering, and
+surfaces that tell bare steel, paint, polymer and rubber apart. There are 13: the pistol, also when you carry two, the submachine gun,
+the assault rifle, the shotgun, the semi-automatic rifle, the nail gun, the particle weapon, the repeating cannon, the rocket
+launcher, the grenade, the proximity mine, the remote bomb and its detonator. A script puts them together with your copy of the game in
+15 to 20 minutes; none of the game's own models are in this repository or in the app. It needs Python 3 with numpy, scipy,
+opencv-python and Pillow. From a copy of this repository, run `python3 port/blender/make.py "<your game folder>"`. *Original* in the
+launcher switches back to the game's own models.
 
 **Motion Blur** is off by default as well. In the launcher, *Moving Objects* blurs people and things that move quickly, and
 *Objects and Camera* also blurs the picture when you turn. Your weapon stays sharp while you turn, and the blur is equally

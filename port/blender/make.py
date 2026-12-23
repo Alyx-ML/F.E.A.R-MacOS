@@ -1,20 +1,39 @@
 #!/usr/bin/env python3
-"""Makes finer models of the pistol, the gloves and the sleeves from a player's own copy of F.E.A.R., as an archive that the port loads
-after the game's. Nothing of the game is in this folder, and what this writes is the game's artwork: keep it on your Mac.
+"""Makes new weapons and finer gloves and sleeves for a player's own copy of F.E.A.R., as an archive that the port loads after the
+game's. Nothing of the game is in this folder, but what this writes holds the game's artwork: keep it on your Mac.
 
     python3 make.py <game folder> [output archive]
 
-Needs numpy, scipy, opencv-python and Pillow. model00p.py reads and writes the models, refine.py makes the shapes, detail.py the maps,
-and scene.py shows the results in Blender. Without an output archive it goes where the app looks for it:
-~/Library/Application Support/FEAR Native/Models/FEARMacModels.Arch00"""
-import io, os, struct, sys
+Needs numpy, scipy, opencv-python and Pillow. model00p.py reads and writes the models, solid.py makes the weapons from the files named after them,
+refine.py the shapes of the hands, detail.py their maps, and scene.py shows the results in Blender. Without an output archive it goes where the app
+looks for it: ~/Library/Application Support/FEAR Native/Models/FEARMacModels.Arch00"""
+import importlib, io, os, re, sys
+from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from PIL import Image
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools')]
-import archive, detail, ltar, model00p, refine
+import archive, detail, ltar, model00p, refine, solid
 
-PISTOL, PLAYER = 'guns/models_hh/pistol.model00p', 'chars/models/player.model00p'
-GUN, ARMS = 'guns/skins_pv/pistol_%s.dds', 'chars/skins/player_new_%s.dds'
+PLAYER, ARMS, SKIN, HH = 'chars/models/player.model00p', 'chars/skins/player_new_%s.dds', 'guns/skins_pv/%s_%s.dds', 'guns/models_hh/%s.model00p'
+GLOW = 1.3                                                     # a weapon to pick up glows by its highlights, which are brighter in the game
+
+# Where a new weapon goes in the game's model. levels: for each distance the meshes that can hold it; a part goes to the first that knows its joint. own:
+# parts that stay in a mesh of their own. far: the joint that stands in where the game's far model does without one. hide: what the new shape replaces.
+# dark: a pane that keeps its place, but shows a dark spot of the new texture. skin: the name of the textures; none: maps that the new ones do without.
+WEAPONS = dict(
+    pistol=dict(models=['pistol', 'ldpistol', 'rdpistol'], skin='pistol', levels=[(0, 3), (1, 4), (2, 5)], second=lambda part: part not in ('frame', 'slide')),
+    smg=dict(models=['submachinegun'], skin='smg', levels=[(3,), (4,), (5,)], hide=(0, 1, 2), dark=(6, 7), none='ei'),
+    assaultrifle=dict(models=['assaultrifle'], skin='assaultrifle3', levels=[(3,), (4,), (5,)], hide=(0, 1, 2)),
+    shotgun=dict(models=['shotgun'], skin='shotgun', levels=[(0,), (1,), (2,)], hide=(3, 4, 5)),
+    semiauto=dict(models=['semiauto'], skin='semiauto', levels=[(3, 0), (4, 1), (5, 2)], hide=(6,), none='a'),
+    nailgun=dict(models=['nailgun'], skin='nailgun', levels=[(2,), (3,)]),
+    plasmagun=dict(models=['plasmagun'], skin='plasmagun', levels=[(2, 0), (3, 1)]),
+    cannon=dict(models=['cannon', 'cannon_turret'], skin='cannon2', levels=[(6, 2), (7, 3)], hide=(8, 9), far=dict(Cannon_Shell1='Cannon_Loader', Cannon_Shell2='Cannon_Offset', Cannon_Hammer='Cannon_Offset')),
+    missilelauncher=dict(models=['missilelauncher'], skin='missilelauncher', levels=[(0,), (1,)], none='m', shines=True),
+    stun=dict(models=['stun', 'guns/projectiles/models/frag.model00p'], skin='stun', levels=[(0,)], own=dict(lever=1), none='m', shines=True, relief=1024, pickup='guns/materials/grenade_pu.mat00'),
+    proxgrenade=dict(models=['proxgrenade'], skin='proxgrenade', levels=[(1,)], own=dict(drum=0, clip=2, ends=2), relief=1024),
+    remotecharge=dict(models=['remotecharge'], skin='remotecharge', levels=[(0,)], relief=1024),
+    remotedetonator=dict(models=['remotedetonator'], skin='remotedetonator', levels=[(0,)], own=dict(button=1), none='e', relief=1024))
 
 
 def picture(dds):
@@ -25,42 +44,82 @@ def like(alpha, shape):
     return np.asarray(Image.fromarray(alpha).resize((shape[1], shape[0]), Image.BICUBIC))
 
 
-def files(game):
-    def get(name):
-        e = ltar.newest(game, name)
-        if not e: raise SystemExit('%s is not in the game folder' % name)
-        return e[1]
-    maps = {n % k: picture(get(n % k)) for n in (GUN, ARMS) for k in 'dns'}
-    flat = lambda n: maps[n][..., :3] / 127.5 - 1
-    out, fine = [], {}
+def small(a, size):
+    import cv2
+    return a if a.shape[0] <= size else cv2.resize(a.astype('f4'), (size, size), interpolation=cv2.INTER_AREA)
 
-    m = model00p.Model(get(PISTOL)); new = {}
-    for i, size in ((0, .6), (3, .4)):                         # the two meshes seen from nearby
-        v, t = m.mesh(i); x = refine.Fine(v, t)
-        x.faces(refine.inside(flat(GUN % 'n'), x.uv, t)); x.divide(lambda p, w: size); print('pistol', i, x.rounded(), flush=True)
-        new[i] = refine.rows(x, model00p.VERTEX), x.tri; fine[i] = dict(uv=x.uv, tri=x.tri, pos=x.pos)
-    out.append((PISTOL, m.with_meshes(new)))
 
-    m = model00p.Model(get(PLAYER)); new = {}
+def with_weapon(name, w, m, color):
+    """the model with the new weapon in place of its meshes"""
+    gun = importlib.import_module(name); z = np.load(os.path.join(solid.HERE, name + '.npz')); joints = [j.name for j in m.joints]; new = {}; put = {}
+    for level, meshes in enumerate(w['levels']):
+        for number, (part, _, joint, _) in enumerate(gun.PARTS):
+            if 'own' in w and part in w['own']: i = w['own'][part]
+            elif 'second' in w: i = meshes[w['second'](part)]
+            else: i = next((i for i in meshes if joints.index(joint) in m.meshes[i].joints), None)
+            j = joints.index(joint)
+            if i is None and joint in w.get('far', {}): j = joints.index(w['far'][joint]); i = next(i for i in meshes if j in m.meshes[i].joints)
+            if i is None: i = meshes[0]
+            own = m.meshes[i].joints; put.setdefault((level, i), {})[number] = own.index(j) if j in own else 0
+    for (level, i), parts in put.items():
+        v, t = z['v%d' % level], z['t%d' % level]; part = v[:, 14].astype(int); f = t[np.isin(part[t[:, 0]], list(parts))]
+        if not len(f): continue
+        ids, f = np.unique(f, return_inverse=True); q = v[ids]; r = np.zeros(len(q), model00p.VERTEX)
+        for k, a, b in (('pos', 0, 3), ('normal', 3, 6), ('uv', 6, 8), ('tangent', 8, 11), ('binormal', 11, 14)): r[k] = q[:, a:b]
+        r['joints'][:, 0] = np.array([parts.get(k, 0) for k in range(len(gun.PARTS))])[part[ids]]; r['weights'][:, 2] = 255; new[i] = r, f.reshape(-1, 3)
+        m.meshes[i].material = 0
+    for i in list(w.get('hide', ())) + [i for l in w['levels'] for i in l if i not in new]:                      # a mesh cannot be empty: a triangle without a size, inside
+        v, _ = m.mesh(i); r = v[:3].copy(); r['pos'] = z['v0'][:, :3].mean(0); new[i] = r, np.array([[0, 1, 2]]); m.meshes[i].material = 0
+    if 'dark' in w:
+        c = small(color.max(-1), 64).copy(); c[[0, -1]] = c[:, [0, -1]] = 255; y, x = np.unravel_index(c.argmin(), c.shape)
+        for i in w['dark']: v, t = m.mesh(i); v = v.copy(); v['uv'] = (x + .5) / 64, (y + .5) / 64; new[i] = v, t
+    return m.with_meshes(new)
+
+
+def weapon(job):
+    """the files of one weapon"""
+    name, game = job; w = WEAPONS[name]; get = lambda n: ltar.newest(game, n); out = []; c, s, n, light = solid.maps(importlib.import_module(name)); gloss = s[..., 3]
+    for k in w['models']:
+        k = k if '/' in k else HH % k; e = get(k)
+        if not e: raise SystemExit('%s is not in the game folder' % k)
+        out.append((k, with_weapon(name, w, model00p.Model(e[1]), c)))
+    q = small(np.dstack([n, gloss]), w.get('relief', 2048)); v = q[..., :3] / 127.5 - 1; q = np.dstack([(v / np.linalg.norm(v, axis=-1, keepdims=True) + 1) * 127.5, q[..., 3]]); skin = lambda k: SKIN % (w['skin'], k)
+    out += [(skin('d'), detail.dxt5(np.dstack([c, gloss]))), (skin('n'), detail.dds(q)), (skin('s'), detail.dxt5(s))]
+    if w.get('shines'): out.append((skin('e'), detail.dxt5(small(np.dstack([light, gloss * 0 + 255]), 1024))))
+    for k in w.get('none', ''): out.append((skin(k), detail.dxt5(np.dstack([np.zeros((4, 4, 3)), np.full((4, 4), 255)]))))
+    for mat in sorted(e for e in ('guns/materials/%s_pu.mat00' % k for k in {name, w['skin']} | ({'submachinegun'} if name == 'smg' else set()) | ({'cannon'} if name == 'cannon' else set())) if get(e)):
+        d = get(mat)[1]; paths = {p.lower(): p for p in re.findall(rb'[\w\\ .-]+\.dds', d, re.I)}; hit = [p for p in paths.values() if p.lower().endswith(('\\%s_s.dds' % w['skin']).encode())]
+        if len(hit) == 1:
+            to = skin('pickup').replace('/', '\\').encode(); old, new = (len(x).to_bytes(2, 'little') + x for x in (hit[0], to))
+            if d.count(old) == 1: out += [(mat, d.replace(old, new)), (skin('pickup'), detail.dxt5(small(np.dstack([(s[..., :3] * GLOW).clip(0, 255), gloss]), 1024)))]
+        if any(p.endswith(('\\%s_pu_d.dds' % w['skin']).encode()) for p in paths): out.append((skin('pu_d'), detail.dxt5(small(np.dstack([(c * GLOW).clip(0, 255), gloss]), 1024))))
+    if w.get('pickup'):                                        # this pickup shows the texture of another, older grenade: it does not fit
+        d = get(w['pickup'])[1]
+        for old, new in ((b'guns\\skins_pv\\grenade.dds', 'pickup'), (b'Tex\\flat_normal_map.dds', 'n')):
+            if d.count(old) != 1: raise SystemExit('%s is not as expected' % w['pickup'])
+            to = skin(new).replace('/', '\\').encode(); d = d.replace(len(old).to_bytes(2, 'little') + old, len(to).to_bytes(2, 'little') + to)
+        out += [(w['pickup'], d), (skin('pickup'), detail.dxt5(small(np.dstack([(c * GLOW).clip(0, 255), gloss]), 1024)))]
+    print(name, ', '.join('%s %.1f MB' % (os.path.basename(k), len(d) / 1e6) for k, d in out), flush=True)
+    return out
+
+
+def arms(game):
+    """finer hands and sleeves"""
+    get = lambda n: ltar.newest(game, n)[1]; maps = {ARMS % k: picture(get(ARMS % k)) for k in 'dns'}; flat = lambda n: maps[n][..., :3] / 127.5 - 1; m = model00p.Model(get(PLAYER)); new = {}
     for i in (2, 5, 7):                                        # the body, the right and the left hand of the player's own view
         v, t = m.mesh(i); x = refine.Fine(v, t)
         arm = np.array([any(k in m.joints[j].name for k in ('arm', 'hand', 'shoulder')) for j in m.meshes[i].joints])
         x.divide((lambda p, w: np.where(w @ arm[:w.shape[1]] > .02, 1.02, 3.5)) if i == 2 else lambda p, w: .45)
         print('player', i, x.shape(refine.inside(flat(ARMS % 'n'), v['uv'].astype(float), t), smooth=.02, even=0 if i == 2 else 2), flush=True)
         new[i] = refine.rows(x, model00p.VERTEX), x.tri
-    out.append((PLAYER, m.with_meshes(new)))
-
     n, s = detail.arms(maps[ARMS % 'd'], maps[ARMS % 'n'], maps[ARMS % 's'])
-    out += [(ARMS % 'n', detail.dds(np.dstack([n, like(maps[ARMS % 'n'][..., 3], n.shape)]))), (ARMS % 's', detail.dds(s))]
-    n, s, _ = detail.pistol(maps[GUN % 'd'], maps[GUN % 'n'], maps[GUN % 's'], fine)
-    out += [(GUN % 'n', detail.dds(np.dstack([n, like(maps[GUN % 'n'][..., 3], n.shape)]))), (GUN % 's', detail.dds(s))]
-    return out
+    return [(PLAYER, m.with_meshes(new)), (ARMS % 'n', detail.dds(np.dstack([n, like(maps[ARMS % 'n'][..., 3], n.shape)]))), (ARMS % 's', detail.dds(s))]
 
 
 def main():
     if len(sys.argv) not in (2, 3): raise SystemExit(__doc__)
     path = sys.argv[2] if len(sys.argv) == 3 else os.path.expanduser('~/Library/Application Support/FEAR Native/Models/FEARMacModels.Arch00')
-    made = files(sys.argv[1])
+    with ProcessPoolExecutor(2) as pool: made = arms(sys.argv[1]) + [f for part in pool.map(weapon, [(w, sys.argv[1]) for w in WEAPONS]) for f in part]
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     archive.write(path, made)
     print('%s: %d files, %.1f MB' % (path, len(made), os.path.getsize(path) / 1e6))

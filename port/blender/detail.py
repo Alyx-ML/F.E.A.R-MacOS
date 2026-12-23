@@ -1,5 +1,5 @@
-"""Finer maps for the weapon and the hands: the game's own, enlarged without their blocks, with stitches, leather grain, stipple,
-scratches and worn edges. They are in the same tangent frames as the game's, so every mesh that uses them stays right."""
+"""Finer maps for the hands: the game's own, enlarged without their blocks, with stitches and leather grain. They are in the same tangent
+frames as the game's, so every mesh that uses them stays right."""
 import struct
 import numpy as np
 import cv2
@@ -55,15 +55,6 @@ def stitches(shape, mask, off, stitch=7, gap=4, width=1.6):
     return out + 2.6 * t, t
 
 
-def places(fine, shape):
-    """where on the model each pixel is: {number of the mesh: (n, 3)} -> positions, h w 3, and the mesh plus one"""
-    h, w = shape; P = np.zeros((h, w, 3), 'f4'); M = np.zeros((h, w), 'i4')
-    for k, z in fine.items():
-        uv = z['uv'][z['tri']]; uv = uv - np.floor(uv.mean(1, keepdims=True)); q = np.round(uv * (w * 16, h * 16)).astype('i4'); c = z['pos'][z['tri']].mean(1)
-        for a, b in zip(q, c): cv2.fillConvexPoly(P, a, b.tolist(), cv2.LINE_8, 4); cv2.fillConvexPoly(M, a, k + 1, cv2.LINE_8, 4)
-    return P, M
-
-
 def arms(color, normal, spec):
     h, w = normal.shape[0] * 2, normal.shape[1] * 2
     s = slopes(normal[..., :3], 2)
@@ -88,34 +79,6 @@ def arms(color, normal, spec):
     return normals(s), sp.clip(0, 255).astype('u1')
 
 
-def pistol(color, normal, spec, fine):
-    h, w = normal.shape[0] * 4, normal.shape[1] * 4
-    s = slopes(normal[..., :3], 4)
-    P, M = places(fine, (h, w)); there = M > 0
-    y, z = P[..., 1], P[..., 2]
-    poly = (M == 1) & (y < 2.9); grip = poly & (y < 1.2) & (z < -3); steel = there & ~poly
-    soft = lambda m, r=3: cv2.GaussianBlur(m.astype('f4'), (0, 0), r)
-    height = soft(poly) * .10 * cells((h, w), 7, 11) + soft(grip) * .14 * cells((h, w), 11, 12)
-    height += soft(steel) * .015 * noise((h, w), 2.2, 13)
-    r = np.random.default_rng(5); scratch = np.zeros((h, w), 'u1')
-    for _ in range(420):                                       # mostly along the slide, which is upright in the texture
-        x0, y0 = r.integers(0, w), r.integers(0, h); a = r.normal(np.pi / 2, .35); l = r.gamma(2, 26)
-        x1, y1 = x0 + l * np.cos(a), y0 + l * np.sin(a)
-        cv2.line(scratch, (int(x0 * 8), int(y0 * 8)), (int(x1 * 8), int(y1 * 8)), int(r.integers(70, 255)), 1, cv2.LINE_AA, 3)
-    scratch = scratch.astype('f4') / 255 * soft(steel, 1)
-    height -= .45 * scratch
-    b = np.stack([cv2.GaussianBlur(s[..., k], (0, 0), 2.5) for k in (0, 1)], -1)
-    bend = np.gradient(b[..., 0], axis=1) - np.gradient(b[..., 1], axis=0)                  # more than 0 on outer edges
-    rough = .5 + .5 * np.clip(noise((h, w), 26, 21) * .7 + noise((h, w), 6, 22) * .5, -1, 1)
-    wear = np.clip((bend - .035) / .08, 0, 1) * np.clip(rough * 2 - .7, 0, 1) * there * np.where(poly, .35, 1)
-    wear = cv2.GaussianBlur(wear.astype('f4'), (0, 0), 1)
-    s = raised(s, height)
-    q = lambda a: cv2.resize(a.astype('f4'), (w // 2, h // 2), interpolation=cv2.INTER_AREA)[..., None]
-    sp = cv2.resize(spec, (w // 2, h // 2), interpolation=cv2.INTER_CUBIC).astype('f4')
-    sp[..., :3] = sp[..., :3] * (1 - .35 * q(soft(poly))) + 95 * q(wear) + 45 * q(scratch)
-    return normals(s), sp.clip(0, 255).astype('u1'), wear
-
-
 def dds(rgba):
     """uncompressed, with all its smaller levels, as the game's own normal maps"""
     h, w = rgba.shape[:2]; levels = []; a = rgba.astype('f4')
@@ -125,5 +88,44 @@ def dds(rgba):
         a = cv2.resize(a, (max(1, a.shape[1] // 2), max(1, a.shape[0] // 2)), interpolation=cv2.INTER_AREA)
     head = struct.pack('<4s7I44x', b'DDS ', 124, 0xa100f, h, w, 4 * w, 0, len(levels))
     head += struct.pack('<2I4x5I', 32, 0x41, 32, 0xff0000, 0xff00, 0xff, 0xff000000) + struct.pack('<5I', 0x401008, 0, 0, 0, 0)
+    assert len(head) == 128
+    return head + b''.join(levels)
+
+
+def blocks(a):
+    """4 x 4 pixels at a time"""
+    h, w = a.shape[:2]; return a.reshape(h // 4, 4, w // 4, 4, -1).transpose(0, 2, 1, 3, 4).reshape(-1, 16, a.shape[-1])
+
+
+def four_colors(b):
+    """the color half of the blocks: two colors in 16 bits and for each pixel how far it is from one to the other"""
+    def ends(p, q):
+        f = np.array([31, 63, 31.]); i, j = (np.round(x.clip(0, 255) / 255 * f).astype(int) for x in (p, q)); return i, j, (i / f * 255), (j / f * 255)
+
+    def pick(p, q):
+        i, j, p, q = ends(p, q); e = q - p; t = np.round((((b - p[:, None]) * e[:, None]).sum(2) / np.maximum((e * e).sum(1), 1e-6)[:, None]).clip(0, 1) * 3)
+        err = ((b - p[:, None] - e[:, None] * (t / 3)[..., None]) ** 2).sum((1, 2)); return i, j, t.astype(int), err
+    mid = b.mean(1, keepdims=True); d = b - mid; c = np.einsum('nij,nik->njk', d, d); v = np.ones((len(b), 3)) * (.6, 1, .5)
+    for _ in range(8): v = np.einsum('njk,nk->nj', c, v); v /= np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9)
+    along = (d * v[:, None]).sum(2); lo, hi = along.min(1), along.max(1); best = pick(mid[:, 0] + v * (lo + (hi - lo) / 32)[:, None], mid[:, 0] + v * (hi - (hi - lo) / 32)[:, None])
+    for _ in range(2):                                         # the ends that fit these steps best
+        t = best[2] / 3.; a, m, z = ((1 - t) ** 2).sum(1), (t * (1 - t)).sum(1), (t ** 2).sum(1); det = a * z - m * m; ok = det > 1e-3; det[~ok] = 1
+        x, y = ((1 - t)[..., None] * b).sum(1), (t[..., None] * b).sum(1); n = pick((x * z[:, None] - y * m[:, None]) / det[:, None], (y * a[:, None] - x * m[:, None]) / det[:, None]); better = ok & (n[3] < best[3])
+        best = tuple(np.where(better.reshape(-1, *[1] * (k.ndim - 1)), g, k) for g, k in zip(n, best))
+    i, j, t, _ = best; word = lambda k: k[:, 0] << 11 | k[:, 1] << 5 | k[:, 2]; p, q = word(i), word(j); swap = p < q; p, q = np.where(swap, q, p), np.where(swap, p, q); t = np.where(swap[:, None], 3 - t, t); t[p == q] = 0
+    code = np.array([0, 2, 3, 1])[t]; return p.astype('<u2'), q.astype('<u2'), (code << (2 * np.arange(16))).sum(1).astype('<u4')
+
+
+def dxt5(rgba):
+    """packed to a quarter, with all its smaller levels"""
+    h, w = rgba.shape[:2]; levels = []; a = rgba.astype('f4')
+    while True:
+        k = a if min(a.shape[:2]) >= 4 else np.pad(a, [(0, max(0, 4 - a.shape[0])), (0, max(0, 4 - a.shape[1])), (0, 0)], 'edge')
+        b = np.round(k).clip(0, 255).astype(float); b = blocks(b); g = b[..., 3]; hi, lo = g.max(1), g.min(1); t = np.round((hi[:, None] - g) / np.maximum(hi - lo, 1)[:, None] * 7).astype('u8'); t[hi == lo] = 0
+        code = np.array([0, 2, 3, 4, 5, 6, 7, 1], 'u8')[t.astype(int)]; bits = (code << (3 * np.arange(16)).astype('u8')).sum(1).astype('<u8'); out = np.zeros(len(b), [('hi', 'u1'), ('lo', 'u1'), ('a', 'u1', 6), ('p', '<u2'), ('q', '<u2'), ('t', '<u4')])
+        out['hi'], out['lo'], out['a'] = hi, lo, bits.view('u1').reshape(-1, 8)[:, :6]; out['p'], out['q'], out['t'] = four_colors(b[..., :3]); levels.append(out.tobytes())
+        if a.shape[0] == 1 and a.shape[1] == 1: break
+        a = cv2.resize(a, (max(1, a.shape[1] // 2), max(1, a.shape[0] // 2)), interpolation=cv2.INTER_AREA)
+    head = struct.pack('<4s7I44x', b'DDS ', 124, 0xa1007, h, w, w * h, 0, len(levels)) + struct.pack('<2I4s5I', 32, 4, b'DXT5', 0, 0, 0, 0, 0) + struct.pack('<5I', 0x401008, 0, 0, 0, 0)
     assert len(head) == 128
     return head + b''.join(levels)

@@ -116,4 +116,5 @@ static inline uint32_t gp_arg(gp_thread *t, int i) { return rd32(t->cpu._esp + 4
 /* api_kernel32_io.c, gp_launcher.m */
 #define GP_MODELS_KEY "OriginalWeaponModels"               /* setting: the game's own weapon and arms although there are finer ones */
 bool gp_files_models(const char *cache, char *out, size_t cap);         /* false: the player has made no finer models */
+const char *gp_files_models_used(void);                    /* the archive with them that the game reads; "": none */
 #endif
