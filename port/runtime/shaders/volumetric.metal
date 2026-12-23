@@ -119,10 +119,11 @@ kernel void vol_blur(texture2d<uint, access::read> geo [[texture(0)]], texture2d
         float w = 1.0f / (0.02f + abs((gq.y == 0u ? 2.0e4f : geo_z(gq)) - z) / z);
         sum += in.read(q).rgb * w; n += w;
     }
-    // A faint glow all over would only turn the dark parts of the picture gray. What is weak fades out, the beams stay.
+    // The beams are to be a hint, not smoke. A faint glow all over would only turn the dark parts of the picture gray: what is weak
+    // fades out. And what is strong is held back, so that one always sees what lies behind a beam.
     sum /= n;
     float m = max3(sum.r, sum.g, sum.b);
-    out.write(float4(sum * m / (m + 0.006f), z), g);
+    out.write(float4(sum * 0.5f * m / (m + 0.016f) / (1.0f + m / 0.08f), z), g);
 }
 
 static float3 glow_at(texture2d<float, access::read> light, uint2 p, uint2 gp)
