@@ -88,16 +88,7 @@ your player profile.
 | Reduced Color Banding | Off, On | On | 16 bits per color and dithering, for smooth gradients in fog, smoke and dark rooms. |
 | MetalFX Upscaling | Off, Performance (50%), Balanced (59%), Quality (67%), Full Size | Off | Draws the 3D picture smaller and scales it up; menus and the HUD keep the full resolution. All settings also scale the finished picture to the window, and Full Size does only that. See MetalFX Temporal below. |
 | Screen-Space Reflections | Off, Low, Medium, Maximum | Medium | Polished floors, metal and glass mirror what is on the screen, using the game's own specular maps. |
-| Tone Mapping | Original, GT7 | GT7 | GT7 brightens the middle and keeps detail and color in bright lights that the original clips to white. Shadows stay about as dark as in the original. GT7 also brings the [look of a film camera](#the-look-of-a-film-camera); Original leaves it out. |
-
-#### The look of a film camera
-
-With GT7 tone mapping the picture gets a color grade: cool shadows, warm lights and more contrast in the middle tones, while the
-picture as a whole stays as bright as it was. The corners are slightly darker, except in dim rooms, the glow of lamps (Bloom) turns
-reddish at its edge, and there is a very fine film grain. The HUD and the menus stay as they are.
-
-The background gets soft in scenes where you hold no weapon, in slow motion and, a little, while aiming. What you look at, everything
-in front of it and your weapon stay sharp. In all other play nothing is blurred.
+| Tone Mapping | Original, GT7 | GT7 | GT7 brightens the middle and keeps detail and color in bright lights that the original clips to white. Shadows stay as dark as in the original. |
 
 **Contact Shadows** are a setting of the launcher, next to Resolution and Display, and on by default. They add small, sharp
 shadows where objects touch a surface, and need Contact-Hardening Shadows (PCSS).
@@ -189,8 +180,6 @@ Gunfire Light took about 2.5 milliseconds more while firing in Docks, everything
 MetalFX Temporal takes about 5 milliseconds at 1920x1080 and more on larger screens. In Bishop Rescue with everything on Maximum,
 a frame took 13.4 milliseconds at full resolution with SMAA, 9.4 with MetalFX Performance and Temporal, and 5.2 with MetalFX
 Performance alone; if you need every frame, choose SMAA.
-The film look takes about 0.9 milliseconds, and the soft background about 1 more while there is one (1920x1080, measured with saved
-pictures and a made-up room, not in the game).
 The bounce light that stays takes about 0.3 milliseconds (Bishop Rescue). Since then it also looks at the walls of the level, and
 shapes the game's flat light. The main parts of that added about 0.2 to 0.3 milliseconds in a made-up test room at 960x540; it
 has not been measured in the game.

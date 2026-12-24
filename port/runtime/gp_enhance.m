@@ -53,7 +53,6 @@
 #include "gp_surface.h"
 #include "gp_upscale.h"
 #include "gp_walls.h"
-#include "gp_slowmo.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -108,7 +107,6 @@ static float fill_dark = 0.2f;                           /* what a shadow leaves
 /* bounce: the level's lamps make its shadows and its mood. Much more than this lights the shadows as if nothing stood in front of a lamp:
    at 17 they were five times as bright as in the original, and what a lamp shines on no brighter */
 static float bounce_most = 4.5f, probes_most = 0.4f, fill_left = 1.0f, flat_left = 1.0f;       /* at the highest setting; developers can change them */
-static int film_on = 3;                                    /* 1: grading, darker corners, grain; 2: depth of field; developers can switch them off */
 static int swap_on = 1;                                    /* the game's flat light takes the shape of the indirect light; developers can switch it off */
 static int walls_on = 1;                                   /* the light probes know the walls of the level; developers can switch it off */
 static int stays = 1;                                      /* bounce light that stays: goes with indirect light; developers can switch it off */
@@ -240,7 +238,6 @@ void gp_enh_override(const char *name, int value)
     if (!strcmp(name, "temporal")) { temporal_when = value; return; }
     if (!strcmp(name, "bounce")) { bounce_most = (float)value; return; }
     if (!strcmp(name, "probes")) { probes_most = 0.01f * (float)value; return; }
-    if (!strcmp(name, "film")) { film_on = value; return; }
     if (!strcmp(name, "swap")) { swap_on = value != 0; return; }
     if (!strcmp(name, "walls")) { walls_on = value != 0; return; }
     if (!strcmp(name, "fill")) { fill_left = 0.01f * (float)value; return; }
@@ -267,8 +264,7 @@ static const char enhance_src[] = {
 #embed "shaders/volumetric.metal" suffix(,)
 #embed "shaders/lamps.metal" suffix(,)
 #embed "shaders/smaa.metal" suffix(,)
-#embed "shaders/blur.metal" suffix(,)
-#embed "shaders/film.metal" suffix(, 0)
+#embed "shaders/blur.metal" suffix(, 0)
 };
 static const char cortao_src[] = {
 #embed "../third_party/CORTAO/cortao.metal" suffix(, 0)
@@ -2634,80 +2630,11 @@ static void aside(uint32_t n, float scale, float out[2])
 }
 
 /* the end of the 3D scene: bloom, tone mapping, MetalFX. Without a scene the smaller image is only scaled up. */
-/* ---------------------------------------------------------------- the look of a film camera (shaders/film.metal) */
-/* Part of the GT7 tone mapping: with the original one the picture stays the original's. */
-typedef struct { uint32_t size[2]; float aim, slow, passed, scale; uint32_t grain, fresh; } film_constants;        /* struct FM */
-_Static_assert(sizeof(film_constants) == 32, "film_constants differs from the shader's struct");
-static id<MTLBuffer> film_state;                          /* struct FilmFocus, and at FILM_TONE struct FilmTone */
-enum { FILM_TONE = 256 };
-static void film_measure(const char *name, id<MTLTexture> from, const film_constants *k, NSUInteger offset)
-{
-    if (!film_state) {
-        if (!(film_state = [gp_mtl newBufferWithLength:2 * FILM_TONE options:MTLResourceStorageModePrivate])) gp_fatal("Metal: no memory for the look of the picture");
-        gp_residency_add(film_state);
-    }
-    gp_d3d9_begin_frame();
-    gp_d3d9_end_pass();
-    id<MTL4ComputeCommandEncoder> ce = [D.cmd computeCommandEncoder];
-    GP_SYNC_BARRIER(ce);
-    [ctable setAddress:gp_transient(k, sizeof *k, 256, NULL) atIndex:0];
-    [ctable setAddress:film_state.gpuAddress + offset atIndex:1];
-    [ctable setTexture:from.gpuResourceID atIndex:0];
-    [ce setArgumentTable:ctable];
-    [ce setComputePipelineState:kernel(name, -1)];
-    [ce setThreadgroupMemoryLength:256 * 16 atIndex:0];
-    [ce dispatchThreads:MTLSizeMake(256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-    [ce endEncoding];
-    D.pass_invalid = true;
-}
-/* Soft backgrounds in scenes without a weapon in the hands, in slow motion and, less, when aiming. In all other play the lens draws everything sharp. */
-static void depth_of_field(void)
-{
-    static double seen, ran_at, wide_since;
-    static float wide, aim, slow;
-    if (!gp_enh.tonemap || !(film_on & 2) || !world.ok || !geometry || geometry_frame != frame_number + 1) return;
-    gp_res *bb = gp_res_at(D.backbuffer);
-    const double time = CACurrentMediaTime(), passed = fmin(time - seen, 0.1);
-    const bool fresh = time - seen > 1;
-    seen = time;
-    /* the widest view is the normal one: aiming narrows it */
-    const float now = (float)world.c.py;
-    if (fresh || !(wide > 0) || now <= wide * 1.02f) { if (fresh || !(wide > 0) || now < wide) wide = now; wide_since = time; }
-    else if (!view.held && time - wide_since > 8) wide = now;                     /* another camera */
-    const float zoomed = fminf(fmaxf((now / wide - 1.03f) / 0.12f, 0), 1), speed = gp_game_speed(), slower = fminf(fmaxf((0.95f - speed) / 0.25f, 0), 1);
-    aim += (zoomed - aim) * (1 - expf(-(float)passed / 0.12f));
-    slow += (slower - slow) * (1 - expf(-(float)passed / 0.25f));
-    if (fresh) aim = slow = 0;
-    if (!view.held || aim > 0.02f || slow > 0.02f) {
-        film_constants k = { .size = { (uint32_t)bb->tex.width, (uint32_t)bb->tex.height }, .aim = aim, .slow = slow, .passed = (float)passed,
-                             .scale = (float)bb->tex.height / 1080, .fresh = fresh || time - ran_at > 0.2 };
-        ran_at = time;
-        film_measure("film_focus", geometry, &k, 0);
-        need_spare();
-        bind_extra(1, geometry); [ctable setAddress:film_state.gpuAddress atIndex:1];
-        full_screen(@"dof_fs", bb->tex, spare, REPLACE, &k, sizeof k);
-        swap_scene();
-    }
-}
-static void film_look(void)
-{
-    static double seen;
-    if (!gp_enh.tonemap || !(film_on & 1)) return;
-    gp_res *bb = gp_res_at(D.backbuffer);
-    const double time = CACurrentMediaTime();
-    film_constants k = { .size = { (uint32_t)bb->tex.width, (uint32_t)bb->tex.height }, .passed = (float)fmin(time - seen, 0.1),
-                         .scale = (float)bb->tex.height / 1080, .grain = (uint32_t)(fmod(time, 3600) * 24), .fresh = time - seen > 1 };
-    seen = time;
-    film_measure("film_sum", bb->tex, &k, FILM_TONE);
-    [ctable setAddress:film_state.gpuAddress + FILM_TONE atIndex:1];
-    full_screen(@"film_fs", geometry ? geometry : bb->tex, bb->tex, OVER, &k, sizeof k);
-}
-
 static void map_scene(void)
 {
     gp_res *bb = gp_res_at(D.backbuffer), *ds = gp_res_at(D.auto_depth);
     const bool scene = view.scene;
-    if (scene) { world_done(); hands_done(); depth_of_field(); }
+    if (scene) { world_done(); hands_done(); }
     view.mapped = true;
     const bool combine = scene && gp_enh.temporal && prepare_scaler();
     bloom_constants glow = {0};
@@ -2753,7 +2680,6 @@ static void map_scene(void)
         D.pass_invalid = true;
     }
     if (combine && gp_enh.blur) motion_blur();
-    if (scene) film_look();
     gp_res *copy = gp_res_at(last_copy);                  /* the game's copy of the finished scene, for its overlays */
     float one = 1.0f;
     if (copy && copy->tex) full_screen(@"copy_fs", bb->tex, copy->tex, REPLACE, &one, sizeof one);

@@ -1092,12 +1092,7 @@ fragment float4 tonemap_fs(FV in [[stage_in]], texture2d<float, access::read> t 
         float3 g = bloom_up8(glow, in.pos.xy * k.bloom.texel, k.bloom.step) * k.bloom.scale;
         // GT7 is given a brighter image (below), the glow is not to grow with it. Where it is strongest it is held back: one sees what
         // is in front of a lamp, such as the wires of its cage.
-        if (k.gt7 != 0u) {
-            g /= GT7_GAIN; g /= 1.0f + 0.5f * max3(g.r, g.g, g.b);
-            // Film glows red around a lamp, where its light comes back from behind. The glow as a whole stays as bright.
-            const float much = dot(g, float3(0.2126f, 0.7152f, 0.0722f));
-            g = mix(g, much * float3(2.08f, 0.75f, 0.31f), 0.3f * saturate(4.0f * much));
-        }
+        if (k.gt7 != 0u) { g /= GT7_GAIN; g /= 1.0f + 0.5f * max3(g.r, g.g, g.b); }
         c += g / (1.0f + 2.0f * max3(c.r, c.g, c.b));                    // what is bright itself keeps its drawing
     }
     // The game was made for 0..1 and hardly draws anything above it. With HDR, what shines or mirrors a lamp (lamps, screens, sparks, muzzle
