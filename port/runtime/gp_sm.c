@@ -389,8 +389,11 @@ static void follow_highlight(gen *g, const ins *in, const char *a, const char *b
                 if (g->key->held && g->key->pbr != 3) put(&g->b, "    pbr.x = min(0.5f * pbr.x, 0.9f);\n");      /* right before the eyes every lamp of the room would flash on it */
                 if (g->key->pbr != 3) put(&g->b, "    r%d.x *= pbr.y;\n", cosine);
                 if (g->key->pbr == 3)
-                    put(&g->b, "    pbr = sm_skin(pbr, pn%d, px%d, px%d, (%s).x, nl%d, pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb, in.t0.xy, in.pos.w, skin_tint);\n"
-                               "    r%d.x = pbr.y;\n", half, half, light, b, half, cosine);
+                    put(&g->b, "    pbr = sm_skin(%s, pbr, pn%d, px%d, px%d, (%s).x, nl%d, pbr_m, color_map.sample(pbr_s, in.t0.xy).rgb, in.t0.xy, in.pos.w, skin_tint);\n"
+                               "", g->key->clothed ? "true" : "false", half, half, light, b, half);
+                if (g->key->pbr == 3 && g->key->through)
+                    put(&g->b, "    skin_lit = pbr.y; skin_thin = skin_tint.w * sm_through(light_map, in.pos.xy, 1.0f / in.pos.w, m->through, px%d.z);\n    pbr.y += skin_thin.x;\n", light);
+                if (g->key->pbr == 3) put(&g->b, "    r%d.x = pbr.y;\n", cosine);
                 snprintf(calm, cap, "float4(pbr.x)");
                 break;
             }
@@ -558,9 +561,9 @@ static const char *prelude =
     "using namespace metal;\n"
     "struct sm_vs_misc { float4 pos_fixup; float4 clip[6]; };\n"
     "struct sm_ps_misc { float alpha_ref; uint alpha_func; uint fog_mode; float fog_start, fog_end, fog_density, spec_power, soft;"
-    " float4 fog_color; float lod_bias[16]; float4 bumpenv[8]; float4 view; uint4 lamp; };\n"
+    " float4 fog_color; float lod_bias[16]; float4 bumpenv[8]; float4 view; uint4 lamp; float4 rect; float per_unit; float pad[3]; float4 through[4]; };\n"
     "struct sm_ints { int4 i[16]; uint b[16]; };\n"
-    "static_assert(sizeof(sm_ps_misc) == 272, \"differs from the struct of gp_sm.h\");\n"
+    "static_assert(sizeof(sm_ps_misc) == 368, \"differs from the struct of gp_sm.h\");\n"
     "static inline float sm_log(float x) { float a = abs(x); return a == 0.0f ? -3.402823466e38f : log2(a); }\n"
     "static inline float4 sm_expp(float x) { float f = floor(x); return float4(exp2(f), x - f, exp2(x), 1.0f); }\n"
     "static inline float4 sm_logp(float x) { float a = abs(x); if (a == 0.0f) return float4(-3.402823466e38f, 1.0f, -3.402823466e38f, 1.0f);"
@@ -686,7 +689,8 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         if ((material && key->material_color) || key->pbr >= 2) put(b, ", texture2d<float> color_map [[texture(18)]]");
         if (material && key->bump) put(b, ", texture2d<float> bump_map [[texture(21)]]");
         if (key->lamps) put(b, ", texture2d_array<float, access::read> lamps [[texture(22)]]");
-        if (key->soft) put(b, ", texture2d<uint, access::read> geo [[texture(19)]]");
+        if (key->soft || (key->pbr == 3 && key->shadow_mask)) put(b, ", texture2d<uint, access::read> geo [[texture(19)]]");
+        if (key->pbr == 3 && key->through) put(b, ", %s<float> light_map [[texture(23)]]", key->through == 1 ? "depthcube" : "depth2d");
         if (key->soft && key->lit) put(b, ", texture3d<float> smoke_light [[texture(20)]]");
         for (int s = 0; s < 16; s++) {
             if (!(info->sampler_mask & (1u << s))) continue;
@@ -708,7 +712,7 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
         }
     }
     for (int r = 0; r < maxr; r++) put(b, "    float4 r%d = float4(0.0f);\n", r);
-    if (p.pixel && key->pbr == 3) put(b, "    float3 skin_tint = float3(1.0f);\n");
+    if (p.pixel && key->pbr == 3) put(b, "    float4 skin_tint = float4(1.0f, 1.0f, 1.0f, 0.0f);\n    float3 skin_thin = float3(0.0f); float skin_lit = 1.0f;\n");
     for (int k = 0; k < 256; k++) {
         if (!g.cdef[k]) continue;
         uint32_t u[4];
@@ -800,9 +804,13 @@ char *sm_translate(const uint32_t *code, uint32_t words, const sm_key *key, sm_i
                "        else f = exp(-(m->fog_density * z) * (m->fog_density * z));\n"
                "        oC0.xyz = mix(m->fog_color.xyz, oC0.xyz, saturate(f));\n"
                "    }\n");
-        if (key->pbr == 3) put(b, "    oC0.xyz *= skin_tint;\n");
         if (key->float_target) put(b, "    oC0 = float4(clamp(oC0.xyz, -64.0f, 64.0f), saturate(oC0.w));\n");
-        if (key->shadow_mask) put(b, "    oC0.xyz *= shadow.read(uint2(in.pos.xy)).x;\n");
+        if (key->shadow_mask && key->pbr == 3) {
+            put(b, "    float3 skin_seen = skin_tint.xyz * sm_skin_shadow(shadow, geo, in.pos.xy, in.pos.w, skin_tint.w, m->rect, m->per_unit);\n");
+            /* the color holds the red light of both, skin_lit + skin_thin.x: what shines through is not in the shadow of the skin itself */
+            put(b, key->through ? "    oC0.xyz *= skin_thin.x > 0.0f ? (skin_lit * skin_seen + skin_thin) / (skin_lit + skin_thin.x) : skin_seen;\n" : "    oC0.xyz *= skin_seen;\n");
+        } else if (key->pbr == 3) put(b, "    oC0.xyz *= skin_tint.xyz;\n");
+        else if (key->shadow_mask) put(b, "    oC0.xyz *= shadow.read(uint2(in.pos.xy)).x;\n");
         if (key->soft)                                             /* position.w is 1 / view depth; 0 in the geometry texture is the sky */
             put(b, "    float behind = as_type<float>(geo.read(uint2(in.pos.xy)).y), gap = behind - 1.0f / in.pos.w;\n"
                    "    if (behind > 0.0f) oC0.%s *= smoothstep(0.0f, 1.0f, gap / m->soft);\n", key->soft == 1 ? "w" : "xyz");

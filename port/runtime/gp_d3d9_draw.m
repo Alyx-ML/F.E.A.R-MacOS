@@ -286,7 +286,7 @@ static void make_tables(void)
 {
     if (vtable) return;
     MTL4ArgumentTableDescriptor *d = [MTL4ArgumentTableDescriptor new];
-    d.maxBufferBindCount = 19; d.maxTextureBindCount = 23; d.maxSamplerStateBindCount = 16;
+    d.maxBufferBindCount = 19; d.maxTextureBindCount = 24; d.maxSamplerStateBindCount = 16;
     d.supportAttributeStrides = YES; d.initializeBindings = YES;
     NSError *e = nil;
     vtable = [gp_mtl newArgumentTableWithDescriptor:d error:&e];
@@ -496,7 +496,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     float soft = 0;
     uint32_t specular = 0, diffuse = 0, bumps = 0;
     id<MTLTexture> normal = nil, relief = nil;
-    float relief_view[4] = {0};
+    float relief_view[4] = {0}, through[4][4] = {{0}};
+    id<MTLTexture> light_map = nil;
     uint32_t lamp[4] = { 255, 255, 255, 255 };
     int lamp_reg = -1;
     id<MTLFunction> ps;
@@ -515,6 +516,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pkk.material = !D.pass_gbuffer || D.rs[27] ? 0 : D.material_map ? 2 : 1;
         pkk.material_color = pkk.material && D.color_map;
         pkk.held = gp_enh_held();
+        pkk.clothed = pkk.pbr == 3 && gp_enh_clothed();
+        if (pkk.pbr == 3 && pkk.shadow_mask && (light_map = gp_enh_skin_through(through))) pkk.through = light_map.textureType == MTLTextureTypeCube ? 1 : 2;
         if (pkk.material) relief = gp_enh_bumps(model, relief_view);
         pkk.bump = relief ? model ? 2 : 1 : 0;
         lamp_reg = gp_enh_fill_lamps(lamp);
@@ -619,6 +622,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
         pm.spec_power = D.material_power; pm.soft = soft;
         memcpy(pm.view, relief_view, sizeof pm.view); memcpy(pm.lamp, lamp, sizeof pm.lamp);
         for (int s = 0; s < 8; s++) for (int k = 0; k < 4; k++) memcpy(&pm.bumpenv[s][k], &D.tss[s][7 + k], 4);
+        if (pkk.pbr == 3 && pkk.shadow_mask) pm.per_unit = gp_enh_skin_shadow(pm.rect);
+        memcpy(pm.through, through, sizeof pm.through);
         [ftable setAddress:gp_transient(D.ps_const, sizeof D.ps_const, 256, NULL) atIndex:0];
         [ftable setAddress:gp_transient(&pm, sizeof pm, 256, NULL) atIndex:1];
         struct { int32_t i[16][4]; uint32_t b[16]; } ints;
@@ -643,7 +648,8 @@ static bool prepare(stream_bind *streams, uint32_t nstreams_user)
     if (pkk.pbr >= 2) [ftable setTexture:gp_res_at(diffuse)->tex.gpuResourceID atIndex:18];
     if (enh == GP_ENH_MASKED) [ftable setTexture:gp_enh_mask().gpuResourceID atIndex:16];
     if (pkk.material == 2) [ftable setTexture:gp_res_at(D.material_map)->tex.gpuResourceID atIndex:17];
-    if (pkk.soft) [ftable setTexture:gp_enh_geometry().gpuResourceID atIndex:19];
+    if (pkk.soft || (pkk.pbr == 3 && pkk.shadow_mask)) [ftable setTexture:gp_enh_geometry().gpuResourceID atIndex:19];
+    if (pkk.through) [ftable setTexture:light_map.gpuResourceID atIndex:23];
     if (pkk.lit) [ftable setTexture:gp_enh_smoke_light().gpuResourceID atIndex:20];
     if (pkk.bump) [ftable setTexture:relief.gpuResourceID atIndex:21];
     if (pkk.lamps) [ftable setTexture:gp_enh_lamp_masks().gpuResourceID atIndex:22];

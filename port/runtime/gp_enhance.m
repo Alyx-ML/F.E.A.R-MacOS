@@ -1012,6 +1012,8 @@ static bool geometry_before(void) { return world.valid && geometry_was && geomet
 enum { LAMP_STANDS, LAMP_FAR, LAMP_IN_HAND, MASKS = 10 };
 typedef struct { int kind; double at[3]; uint32_t frame; int32_t rect[4]; id<MTLTexture> t[2]; int cur; } kept_mask;
 static kept_mask kept_masks[MASKS];
+static id<MTLTexture> mask_map;                           /* the shadow map that it was made from, and with what */
+static mask_constants mask_light;
 static id<MTLTexture> shown_mask;                         /* what gp_enh_mask() returns */
 static kept_mask *mask_of(int kind, const double at[3])
 {
@@ -1254,7 +1256,7 @@ static bool light_resolve(void)
     kept_mask *keep = !light.flash && view.index == view.main && world_frame_ok() ? mask_of(kind, place) : NULL;
     k.frame = keep ? 1 + frame_number % 1024 : 0;
     if (keep) { k.taps = quality[level].kept; if (k.blockers > 16) k.blockers = 16; }      /* the mean of many frames needs fewer in each */
-    shown_mask = mask;
+    shown_mask = mask; mask_map = *map; mask_light = k;
     /* What does not need each other runs side by side: the search and the clearing; contact shadows and the light in the air. */
     volume v = {0};
     const bool known = gp_enh.volumetric && !light.flash && view.index == view.main && light_volume(&v, rect, *map, &k);
@@ -1303,6 +1305,30 @@ static bool light_resolve(void)
     return true;
 }
 id<MTLTexture> gp_enh_mask(void) { return shown_mask; }
+float gp_enh_skin_shadow(float rect[4])
+{
+    int32_t r[4];
+    float m[16];
+    camera c;
+    if (!geometry || !light_rect(r) || !gp_fx_applied_param("mObjectToClip", 4, 4, m) || !camera_of(m, &c)) return 0;
+    for (int i = 0; i < 4; i++) rect[i] = (float)r[i];
+    return (float)(fabs(c.px) * gp_res_at(D.backbuffer)->tex.width / 2);
+}
+id<MTLTexture> gp_enh_skin_through(float v[4][4])
+{
+    if (!mask_map) return nil;
+    const mask_constants *k = &mask_light;
+    /* view = z * ((x - shift) * 2 / w - 1) / px, z * (1 - (y - shift) * 2 / h) / py, z; the pixel's own x and y are half a pixel further than its index */
+    const float x = 2 / ((float)k->size[0] * k->proj[0]), y = -2 / ((float)k->size[1] * k->proj[1]);
+    const float x0 = -1 / k->proj[0] - (0.5f + k->shift[0]) * x, y0 = 1 / k->proj[1] - (0.5f + k->shift[1]) * y;
+    for (int i = 0; i < 3; i++) {
+        v[0][i] = k->m[i][0] * x; v[1][i] = k->m[i][1] * y;
+        v[2][i] = k->m[i][0] * x0 + k->m[i][1] * y0 + k->m[i][2]; v[3][i] = k->m[i][3];
+    }
+    const bool flat = mask_map == flat_map;
+    v[0][3] = flat ? k->unit[2] : k->near; v[1][3] = flat ? 1 / fmaxf(k->unit[0], k->unit[1]) : k->far; v[2][3] = k->focus; v[3][3] = flat ? k->texel : 2 * k->texel;
+    return mask_map;
+}
 
 /* ---------------------------------------------------------------- the shadows of the flashlight */
 bool gp_enh_torch_casts(void) { return torch.casts; }
@@ -3071,12 +3097,13 @@ uint32_t gp_enh_opaque_texture(void)
 {
     return D.rt[0] == D.backbuffer && D.rs[14] && view.index == view.main && !strcmp(gp_fx_last_technique, "Ambient") ? applied_map("tDiffuseMap") : 0;
 }
-static bool surface_held;
+static bool surface_held, surface_clothed;
+bool gp_enh_clothed(void) { return surface_clothed; }
 bool gp_enh_held(void) { return surface_held; }
 int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bumps, id<MTLTexture> *normal)
 {
     *normal = nil;
-    surface_held = false;
+    surface_held = surface_clothed = false;
     if (!gp_enh.pbr || D.rt[0] != D.backbuffer) return 0;
     const bool lit = D.rs[27] && light_technique();
     if (!(lit || D.material_map) || !(*specular = applied_map("tSpecularMap"))) return 0;
@@ -3094,7 +3121,8 @@ int gp_enh_surface(bool model, uint32_t *specular, uint32_t *color, uint32_t *bu
         gp_surface_of(gp_res_at(*color)->tex, b, !*bumps ? RELIEF_NONE : mine ? RELIEF_HELD : !model ? RELIEF : RELIEF_SKIN, &type, normal);
         surface_held = mine && type & SURFACE_HELD;
         if (type == (SURFACE_HELD | 20) && !surface_held) type = 0;       /* the gun of a soldier, or one that lies about */
-        if (lit && type & SURFACE_SKIN) { ran[RAN_PBR]++; return 3; }
+        surface_clothed = type & SURFACE_BARE;
+        if (lit && type & (SURFACE_SKIN | SURFACE_BARE)) { ran[RAN_PBR]++; return 3; }
         type &= SURFACE_HELD - 1;
         if (surface_held && D.material_map) {
             view.held = true;

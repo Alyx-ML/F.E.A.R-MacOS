@@ -60,6 +60,11 @@ enum { GP_ENH_PLAIN, GP_ENH_CASTER, GP_ENH_MASKED, GP_ENH_LIT, GP_ENH_SKIP };
    gp_enh_caster instead of encoding it. MASKED: a shadowed light: multiply by gp_enh_mask() instead of the stencil test.
    LIT: a light without shadows, whose stencil test and destination alpha say nothing. SKIP: nothing to draw. */
 int gp_enh_draw_begin(void);
+/* skin under that mask: the pixels that it is made for, and how many of them a unit covers at view depth 1; 0: not known */
+float gp_enh_skin_shadow(float rect[4]);
+/* and the light that shines through it from behind: the shadow map, nil: none; from the pixel to its place there (sm_ps_misc.through) */
+bool gp_enh_clothed(void);           /* after gp_enh_surface(): the skin is part of a texture of clothes */
+id<MTLTexture> gp_enh_skin_through(float v[4][4]);
 id<MTLTexture> gp_enh_mask(void);
 /* The surface about to be drawn gets light from the game's fill lamps, and these have shadows: the first pixel shader constant with their
    colors, and the mask of each in gp_enh_lamp_masks(); more than 7: none. Negative: draw it as it is. */

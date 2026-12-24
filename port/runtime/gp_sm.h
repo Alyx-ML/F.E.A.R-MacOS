@@ -39,7 +39,10 @@ typedef struct {
     bool lit;                         /* pixel, with soft: smoke takes the light of the place it is in from texture(20) (gp_enhance.m, smoke) */
     bool calm;                        /* pixel: highlights narrower than a pixel become wider and darker instead of sparkling */
     uint8_t pbr;                      /* pixel: physically based light on surfaces with a normal and a specular map (texture(17)); 2: of metal,
-                                         3: faces and hands, both with the diffuse map in texture(18) */
+                                         3: faces and hands, both with the diffuse map in texture(18); with shadow_mask
+                                         3 also reads the depth in texture(19), as soft does */
+    bool clothed;                     /* pixel, pbr 3: clothes with some skin */
+    uint8_t through;                  /* pixel, pbr 3 with shadow_mask: light also shines through skin. The shadow map is in texture(23), 1: a cube, 2: flat */
     bool motion;                      /* vertex: where the vertex is and where it was in the last frame, whose constants are in buffer(19) */
     bool float_target;                /* pixel: the render target is floating point: keep alpha in 0..1 as an 8-bit target does */
 } sm_key;
@@ -61,8 +64,12 @@ typedef struct {
     float bumpenv[8][4];              /* ps_1_x texbem matrices (00 01 10 11) */
     float view[4];                    /* sm_key.bump: pixel -> view space at depth 1: x * [0] - [1], [2] - y * [3] */
     uint32_t lamp[4];                 /* sm_key.lamps: the mask of each fill lamp, 0 to 7; more: it has none */
+    float rect[4];                    /* sm_key.pbr 3 with shadow_mask: the pixels that the mask is made for: left, top, right, bottom */
+    float per_unit, pad[3];           /* and how many pixels a unit covers at view depth 1 */
+    float through[4][4];              /* sm_key.through: pixel x, y, 1 (times the view depth) and 1 -> the light's space; .w: near and far plane, how much larger
+                                         the map shows what is along its axis, size of a texel. Flat: .w of the first is the length of the map's depth, of the second 1 / its width */
 } sm_ps_misc;
-_Static_assert(offsetof(sm_ps_misc, fog_color) == 32 && offsetof(sm_ps_misc, lod_bias) == 48 && offsetof(sm_ps_misc, bumpenv) == 112 && sizeof(sm_ps_misc) == 272,
+_Static_assert(offsetof(sm_ps_misc, fog_color) == 32 && offsetof(sm_ps_misc, lod_bias) == 48 && offsetof(sm_ps_misc, bumpenv) == 112 && offsetof(sm_ps_misc, rect) == 272 && offsetof(sm_ps_misc, through) == 304 && sizeof(sm_ps_misc) == 368,
                "sm_ps_misc differs from the shader's struct");
 
 /* usage/index of each vertex shader input register (from dcl), filled by sm_translate */

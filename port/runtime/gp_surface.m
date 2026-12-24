@@ -148,7 +148,7 @@ static bool run_network(const uint8_t *rgba, uint32_t w, uint32_t h, uint8_t *xy
 /* ------------------------------------------------------------- the game's material files (worker thread) */
 static struct type_of { uint64_t hash; int type; } *types;     /* sorted by hash */
 static size_t ntypes;
-static struct color_of { uint64_t hash; int kind; } *colors;   /* the color textures of all materials but those of effects; sorted, people first */
+static struct color_of { uint64_t hash; int kind; bool bare; } *colors;   /* the color textures of all materials but those of effects; sorted, people first */
 static size_t ncolors;
 uint64_t gp_surface_hash(const void *data, size_t n, uint32_t w, uint32_t h)
 {
@@ -298,6 +298,14 @@ static int kind_of(NSString *c)
     for (NSString *skin in @[@"head", @"face", @"hand", @"hair", @"alma", @"driver", @"jackowski", @"scientist_d", @"spectral"]) if ([name containsString:skin]) return SURFACE_PERSON;
     return SURFACE_CLOTHED;
 }
+/* and those of clothes that show some skin as well */
+static bool bare(NSString *c)
+{
+    static NSString *const with[] = { @"alice_bod_", @"malebystander_", @"corpse_1_body_", @"deadhostage_d", @"deltaforce", @"harlan_d", @"ianhives_", @"krige_", @"moody_body_",
+                                      @"nortonmapes_torso_", @"rowdy_field_", @"rowdy_office_" };
+    if (kind_of(c) == SURFACE_CLOTHED) for (size_t i = 0; i < sizeof with / sizeof *with; i++) if ([c containsString:with[i]]) return true;
+    return false;
+}
 static void read_types_once(void)
 {
     NSMutableDictionary *materials = [NSMutableDictionary new], *textures = [NSMutableDictionary new];
@@ -314,7 +322,7 @@ static void read_types_once(void)
     if (*gp_files_models_used()) read_archive(@(gp_files_models_used()), materials, textures, named);        /* last, as in the engine: it replaces the game's */
     [glows minusSet:named];
     colors = calloc(named.count + glows.count + 1, sizeof *colors);
-    for (NSString *c in named) if (textures[c]) colors[ncolors++] = (struct color_of){ [textures[c] unsignedLongLongValue], kind_of(c) };
+    for (NSString *c in named) if (textures[c]) colors[ncolors++] = (struct color_of){ [textures[c] unsignedLongLongValue], kind_of(c), bare(c) };
     for (NSString *c in glows) if (textures[c]) colors[ncolors++] = (struct color_of){ [textures[c] unsignedLongLongValue], SURFACE_THING };
     if (places) {
         for (NSString *c in places) places[c]->kind = [named containsObject:c] ? kind_of(c) : [glows containsObject:c] ? SURFACE_THING : SURFACE_OTHER;
@@ -371,6 +379,13 @@ int gp_surface_colors(id<MTLTexture> t)
     const uint64_t x = small_hash(t);
     const struct color_of *found = x && ncolors ? bsearch(&x, colors, ncolors, sizeof *colors, by_value) : NULL;
     return found ? found->kind : SURFACE_OTHER;
+}
+
+static bool shows_skin(id<MTLTexture> t)                      /* after gp_surface_colors() */
+{
+    const uint64_t x = small_hash(t);
+    const struct color_of *found = x && ncolors ? bsearch(&x, colors, ncolors, sizeof *colors, by_value) : NULL;
+    return found && found->bare;
 }
 
 NSArray<GPTextureFile *> *gp_surface_library(void)
@@ -609,6 +624,7 @@ void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, int detail, int *
             const bool ready = make_network();
             read_types();
             const int whose = ready ? gp_surface_colors(color) : SURFACE_OTHER, kind = whose == SURFACE_GUN ? 20 : ready ? type_of(color) : 0;
+            const bool skin = whose == SURFACE_CLOTHED && shows_skin(color);
             const bool held = whose == SURFACE_GUN || whose == SURFACE_ARMS, relief = detail == RELIEF_HELD ? held : detail == RELIEF_SKIN ? whose == SURFACE_PERSON && bumps : detail == RELIEF;
             /* pictures, screens and glass stay flat */
             const bool flat = (kind >= 40 && kind <= 43) || kind == 62 || kind == 70 || kind == 72;
@@ -636,7 +652,7 @@ void gp_surface_of(id<MTLTexture> color, id<MTLTexture> bumps, int detail, int *
                 entry *x = &entries[i];
                 if (x->key == key && x->bumps == bk && x->detail == detail && x->state == WAITING) {
                     if (n && n != x->normal) { x->old = x->normal; x->normal = n; }
-                    x->type = kind | (held ? SURFACE_HELD : 0) | (whose == SURFACE_PERSON ? SURFACE_SKIN : 0); x->hash = held ? hash : 0; x->state = DONE;
+                    x->type = kind | (held ? SURFACE_HELD : 0) | (whose == SURFACE_PERSON ? SURFACE_SKIN : 0) | (skin ? SURFACE_BARE : 0); x->hash = held ? hash : 0; x->state = DONE;
                 }
             }
             const bool last = !--waiting;

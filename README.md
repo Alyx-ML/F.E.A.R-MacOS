@@ -118,8 +118,10 @@ catch the light in their own way. How shiny a surface is comes from the game's o
 game's material files. Walls, floors and objects also get finer relief, which a small neural network makes from the game's
 textures on your Mac. This happens while you play, so the relief appears bit by bit the first time you visit a place; it is
 then kept in `~/Library/Caches/FEAR Native`. Glass, screens and paper keep the game's own relief.
-Faces, arms and hands get fine pores and a natural sheen, the edge of a shadow turns warm where light goes through the skin, and
-eyes that a lamp reaches have a small wet glint.
+Faces, arms and hands get fine pores and a natural sheen, and eyes that a lamp reaches have a small wet glint.
+Light also spreads inside skin (subsurface scattering): relief softens, the edge of a shadow turns soft and warm, and an ear or a
+nostril with a lamp behind it glows red, the more the thinner it is. The shadow edges and the glow need
+Contact-Hardening Shadows (PCSS).
 
 The weapon in your hands and your sleeves and gloves get more: finer relief, a weave in the cloth, and worn edges and bare steel
 that shine where polymer and rubber stay matte. With Ambient Occlusion on, the gaps between hand, weapon and sleeve are darker;
